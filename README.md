@@ -1,11 +1,49 @@
-# Service Request System
-This repository is for the development and deployment of an internal servicing request system to be used by the VPA and corresponding units under them.  
+# CPU Centralized Service Request and Task Monitoring System
 
-## Basic Developer Environment Configuration
-```powershell 
-powershell
+Internal service request and task monitoring system for **Central Philippine University (CPU)** — **VPA / Facilities Management Services (V1)**.
 
+---
+
+## Tech Stack
+
+- **Language:** Python 3.13+ (`.python-version`: `3.13`)
+- **Framework:** Django 6.1+
+- **Database:** Neon PostgreSQL (`psycopg[binary]`, `dj-database-url`)
+- **Configuration:** `python-dotenv`
+- **Package Manager:** `uv`
+
+---
+
+## Repository Structure
+
+```text
+cpu-service-request-system/
+├── config/                 # Django project configuration
+│   ├── settings.py         # Neon PostgreSQL, dotenv, and INSTALLED_APPS config
+│   ├── urls.py             # Root URL routing (currently admin/)
+│   ├── asgi.py
+│   └── wsgi.py
+├── core/                   # Core domain application
+│   ├── migrations/         # Database migrations (0001_initial.py)
+│   ├── models.py           # 11-entity SRS data schema
+│   ├── tests.py            # Model validator, constraint, and PROTECT tests
+│   ├── admin.py
+│   ├── apps.py
+│   └── views.py
+├── manage.py
+├── pyproject.toml
+└── uv.lock
+```
+
+---
+
+## Developer Onboarding & Setup
+
+### 1. Clone and Sync Dependencies
+
+```powershell
 git clone <URL>
+cd cpu-service-request-system
 git checkout -b <branch>
 git pull origin <branch>
 git branch --set-upstream-to=origin/<branch> <branch>
@@ -14,3 +52,78 @@ uv lock
 uv sync
 .venv/Scripts/activate
 ```
+
+Optionally activate the virtual environment directly (or prefix commands with `uv run`):
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+### 2. Configure Environment Variables
+
+Create a `.env` file in the repository root (`BASE_DIR / ".env"`). **Never commit `.env` or secret connection strings.**
+
+Required keys:
+
+- `DATABASE_URL` — Pooled Neon PostgreSQL connection string (`postgresql://...`), used for normal runtime with `conn_max_age=600`, `conn_health_checks=True`, and `ssl_require=True`.
+- `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string, automatically used by `config/settings.py` when running `manage.py test` (`conn_max_age=0`, `ssl_require=True`) so test database creation and teardown bypass PgBouncer session locks.
+
+### 3. Verify Database & Apply Migrations
+
+```powershell
+uv run python manage.py check --database default
+uv run python manage.py migrate
+uv run python manage.py showmigrations core
+```
+
+### 4. Run Tests & Local Server
+
+```powershell
+uv run python manage.py test
+uv run python manage.py runserver
+```
+
+---
+
+## Data Schema Overview (`core/models.py`)
+
+The database implements the **11-entity SRS schema** (`DR-001` through `DR-088`):
+
+| Model | Table | Purpose |
+| :--- | :--- | :--- |
+| `Office` | `office` | Requesting university offices/departments |
+| `Building` | `building` | Campus buildings with optional plumbing area (`A`, `B`, `None`) |
+| `UserAccount` | `user_account` | Standalone user accounts (`Requester`, `Unit Secretary or Supervisor`, `VPA`) |
+| `Unit` | `unit` | Maintenance units under the VPA with budget limits and intake form details |
+| `CrewMember` | `crew_member` | Maintenance personnel assigned to a unit (`Plumbing`, `Carpentry`, `General`) |
+| `ServiceRequest` | `service_request` | Submitted web/phone maintenance requests (`SR-YYYY-NNNNN`) |
+| `RequestPhoto` | `request_photo` | Supporting photo metadata (`JPG`/`PNG`, `1..5120` KB, Cloudinary URL) |
+| `Task` | `task` | Scheduled maintenance task (`1:1` with `ServiceRequest`) |
+| `TaskAssignment` | `task_assignment` | Links tasks to assigned/released `CrewMember` records |
+| `AuditLogEntry` | `audit_log_entry` | Immutable audit trail for state transitions and security events |
+| `Notification` | `notification` | In-app notifications tied to a user and service request |
+
+### Key Architectural Rules & Constraints
+
+- **Immutability (`FR-041`, `BR-17`, `DR-009`):** Every `ForeignKey` and `OneToOneField` uses `on_delete=models.PROTECT`. Accounts and records are never hard-deleted (`UserAccount.is_active` is used for soft deactivation).
+- **Explicit Scope Exclusions:** No student accounts (`CON-04`), no inventory/procurement tables (`CON-05`), no QR feedback tables (`CON-06`), and no external auditor roles (`AS-07`).
+- **Database Check Constraints & Indexes:**
+  - `unit_budget_limit_non_negative`: `budget_limit >= 0.00`
+  - `crew_maintenance_level_range`: `maintenance_level` in `1..4`
+  - `request_photo_size_kb_range`: `file_size_kb` in `1..5120`
+  - `task_priority_level_range`: `priority_level` in `1..4`
+  - `task_estimated_cost_non_negative`: `estimated_total_cost >= 0.00`
+  - `task_planned_end_after_start`: `planned_end >= planned_start`
+  - Indexes: `idx_sr_unit_status`, `idx_sr_requester_submitted`, and `idx_task_queue_priority`
+
+---
+
+## Common Commands
+
+| Command | Description |
+| :--- | :--- |
+| `uv run python manage.py check` | Run Django system checks |
+| `uv run python manage.py makemigrations core` | Generate new migrations for `core` |
+| `uv run python manage.py migrate` | Apply migrations to Neon PostgreSQL |
+| `uv run python manage.py showmigrations core` | Inspect applied migrations in `core` |
+| `uv run python manage.py test` | Run the test suite (uses `DIRECT_URL`) |
