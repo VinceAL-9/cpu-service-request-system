@@ -5,14 +5,16 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.http import HttpResponse
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, Unit, UserAccount
+from core.models import AuditLogEntry, Notification, Unit, UserAccount
 from vpa.services import (
+    APPROVAL_NOT_SAVED_MESSAGE,
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
     UNIT_BUDGET_DEFAULT,
@@ -443,3 +445,193 @@ class VPAUnitRegistrationTC004Tests(TestCase):
                     ).count(),
                     2,
                 )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPARequesterApprovalTC009Tests(TestCase):
+    """TC-009: VPA approves pending requester registration (FR-009, DR-013, CON-02, UC-09, AS-14)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Approve0009"
+        self.requester_passcode = "FacultyPass2026"  # 15 chars per FR-011/FR-013
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc009",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.pending_requester = UserAccount.objects.create(
+            login_id="fac_tc009",
+            full_name="Prof. Rosa Delgado",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Computer Studies",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_tc009",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
+        self.approve_url = reverse(
+            "vpa:requester_approve",
+            kwargs={"user_id": self.pending_requester.user_id},
+        )
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.requester_dashboard_url = reverse("requester:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc009_vpa_approves_pending_requester_and_enables_login(self) -> None:
+        # Pending requester cannot log in before VPA approval (CON-02)
+        pre_login = self.client.post(
+            self.login_url,
+            data={
+                "login_id": self.pending_requester.login_id,
+                "passcode": self.requester_passcode,
+            },
+            secure=True,
+        )
+        self.assertEqual(pre_login.status_code, 401)
+
+        # VPA sees pending requester on IF-001 dashboard and approves it
+        self._login_as_vpa()
+        dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, self.pending_requester.login_id)
+        self.assertContains(dash_resp, self.approve_url)
+
+        approve_resp = self.client.post(
+            self.approve_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(approve_resp.status_code, 302)
+        self.assertEqual(approve_resp["Location"], self.vpa_dashboard_url)
+
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(
+            self.pending_requester.account_status,
+            UserAccount.AccountStatus.ACTIVE,
+        )
+
+        # Audit log records VPA_DECISION (FR-042); no in-app notification sent (AS-14)
+        audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            user=self.vpa,
+        ).order_by("-log_id").first()
+        self.assertIsNotNone(audit)
+        assert audit is not None
+        self.assertEqual(audit.old_value, UserAccount.AccountStatus.PENDING)
+        self.assertEqual(audit.new_value, UserAccount.AccountStatus.ACTIVE)
+        self.assertEqual(Notification.objects.count(), 0)
+
+        # Approved requester can now log in (FR-013)
+        self.client.post(self.logout_url, secure=True)
+        post_login = self.client.post(
+            self.login_url,
+            data={
+                "login_id": self.pending_requester.login_id,
+                "passcode": self.requester_passcode,
+            },
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(post_login.status_code, 302)
+        self.assertEqual(post_login["Location"], self.requester_dashboard_url)
+
+    def test_tc009_save_failure_preserves_pending_status_and_shows_exact_error(self) -> None:
+        self._login_as_vpa()
+
+        failure_targets = [
+            "core.models.UserAccount.save",
+            "core.models.AuditLogEntry.objects.create",
+        ]
+        for target in failure_targets:
+            with self.subTest(failure_target=target):
+                with patch(target, side_effect=DatabaseError("simulated DB failure")):
+                    resp = self.client.post(self.approve_url, secure=True)
+
+                self.assertEqual(resp.status_code, 500)
+                self.assertIn(APPROVAL_NOT_SAVED_MESSAGE, resp.content.decode("utf-8"))
+
+                self.pending_requester.refresh_from_db()
+                self.assertEqual(
+                    self.pending_requester.account_status,
+                    UserAccount.AccountStatus.PENDING,
+                )
+
+        # Still cannot log in after failed approval
+        self.client.post(self.logout_url, secure=True)
+        blocked_login = self.client.post(
+            self.login_url,
+            data={
+                "login_id": self.pending_requester.login_id,
+                "passcode": self.requester_passcode,
+            },
+            secure=True,
+        )
+        self.assertEqual(blocked_login.status_code, 401)
+
+    def test_tc009_invalid_state_not_found_and_role_guards(self) -> None:
+        # Unauthenticated redirects to login
+        anon_resp = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        # Non-VPA user receives 403 "Access denied." and status remains PENDING
+        self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        forbidden = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(
+            self.pending_requester.account_status,
+            UserAccount.AccountStatus.PENDING,
+        )
+
+        # VPA checks: GET not allowed (405), non-existent ID (404), non-requester ID (404)
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+        self.assertEqual(self.client.get(self.approve_url, secure=True).status_code, 405)
+
+        missing_url = reverse("vpa:requester_approve", kwargs={"user_id": 999999})
+        self.assertEqual(self.client.post(missing_url, secure=True).status_code, 404)
+
+        staff_url = reverse(
+            "vpa:requester_approve",
+            kwargs={"user_id": self.unit_staff.user_id},
+        )
+        self.assertEqual(self.client.post(staff_url, secure=True).status_code, 404)
+
+        # Already-active requester returns 409 Conflict
+        self.pending_requester.account_status = UserAccount.AccountStatus.ACTIVE
+        self.pending_requester.save(update_fields=["account_status"])
+        self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)

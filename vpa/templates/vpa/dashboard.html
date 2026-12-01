@@ -7,6 +7,44 @@
     <h2 id="vpa-dashboard-heading">VPA Oversight Dashboard ({{ interface_id }})</h2>
     <p>Signed in as: {{ user_account.full_name }} ({{ user_account.role }})</p>
     <p><a href="{% url 'vpa:unit_register' %}">Register New Service Unit</a></p>
+    {% if error_message %}
+    <p role="alert">{{ error_message }}</p>
+    {% endif %}
+</section>
+
+<section aria-labelledby="pending-requesters-heading">
+    <h3 id="pending-requesters-heading">Pending Requester Registrations</h3>
+    {% if pending_requesters %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Faculty ID</th>
+                <th scope="col">Full Name</th>
+                <th scope="col">Affiliation</th>
+                <th scope="col">Status</th>
+                <th scope="col">Action</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for requester in pending_requesters %}
+            <tr>
+                <td>{{ requester.login_id }}</td>
+                <td>{{ requester.full_name }}</td>
+                <td>{{ requester.affiliation }}</td>
+                <td>{{ requester.account_status }}</td>
+                <td>
+                    <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">
+                        {% csrf_token %}
+                        <button type="submit">Approve</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No pending requester registrations.</p>
+    {% endif %}
 </section>
 
 <section aria-labelledby="registered-units-heading">

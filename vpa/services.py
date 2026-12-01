@@ -8,12 +8,12 @@ import math
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import Unit, UserAccount
+from core.models import AuditLogEntry, Unit, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +30,20 @@ UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH = 2000
 
 UNIT_ALREADY_EXISTS_MESSAGE = "Unit Already Exists"
 INVALID_VALUES_MESSAGE = "Invalid Values"
+APPROVAL_NOT_SAVED_MESSAGE = "Approval not saved. Try again."
 
 
 class UnitRegistrationError(Exception):
     """Domain validation error raised when unit registration violates FR-004 / DR constraints."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class RequesterApprovalError(Exception):
+    """Domain or persistence error raised when approving a pending requester fails (FR-009)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -292,3 +302,79 @@ def register_unit(
         },
     )
     return unit
+
+
+def list_pending_requesters() -> QuerySet[UserAccount]:
+    """Return active requester accounts awaiting VPA approval (FR-009, DR-013)."""
+    return (
+        UserAccount.objects.select_related("office")
+        .filter(
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        .order_by("user_id")
+    )
+
+
+def approve_requester_registration(
+    *,
+    vpa_user: UserAccount,
+    requester_id: int,
+) -> UserAccount:
+    """Atomically activate a PENDING requester account and write a VPA_DECISION audit entry (FR-009, FR-042, AS-14)."""
+    try:
+        with transaction.atomic():
+            requester = (
+                UserAccount.objects.select_for_update()
+                .filter(
+                    user_id=requester_id,
+                    role=UserAccount.Role.REQUESTER,
+                    is_active=True,
+                )
+                .first()
+            )
+            if requester is None:
+                raise RequesterApprovalError(
+                    "not_found",
+                    "Pending requester account not found.",
+                )
+
+            if requester.account_status != UserAccount.AccountStatus.PENDING:
+                raise RequesterApprovalError(
+                    "invalid_state",
+                    "Requester account is not pending approval.",
+                )
+
+            previous_status = requester.account_status
+            requester.account_status = UserAccount.AccountStatus.ACTIVE
+            requester.save(update_fields=["account_status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=previous_status,
+                new_value=UserAccount.AccountStatus.ACTIVE,
+                reason=f"Approved requester registration for {requester.login_id}"[:300],
+                user=vpa_user,
+            )
+    except RequesterApprovalError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save requester registration approval",
+            extra={
+                "vpa_user_id": vpa_user.user_id,
+                "requester_id": requester_id,
+            },
+        )
+        raise RequesterApprovalError("save_failed", APPROVAL_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Requester registration approved",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "requester_id": requester.user_id,
+            "login_id": requester.login_id,
+        },
+    )
+    return requester

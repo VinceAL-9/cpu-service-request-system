@@ -4,7 +4,7 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.cache import add_never_cache_headers
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -18,8 +18,11 @@ from vpa.forms import UnitRegistrationForm, VPALoginForm
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
+    RequesterApprovalError,
     UnitRegistrationError,
+    approve_requester_registration,
     authenticate_vpa_passcode,
+    list_pending_requesters,
     list_registered_units,
     register_unit,
 )
@@ -77,11 +80,13 @@ def vpa_login_view(request: HttpRequest) -> HttpResponse:
     return response
 
 
-@require_GET
-@role_required(UserAccount.Role.VPA)
-def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """IF-001: VPA role landing screen showing registered service units."""
-    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+def _render_vpa_dashboard(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
     response = render(
         request,
         "vpa/dashboard.html",
@@ -89,11 +94,52 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
             "interface_id": "IF-001",
             "user_account": user,
             "units": list_registered_units(),
+            "pending_requesters": list_pending_requesters(),
+            "error_message": error_message,
         },
-        status=200,
+        status=status,
     )
     add_never_cache_headers(response)
     return response
+
+
+@require_GET
+@role_required(UserAccount.Role.VPA)
+def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
+    """IF-001: VPA role landing screen showing registered units and pending requester registrations."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return _render_vpa_dashboard(request, user=user)
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
+    """IF-001 / FR-009 / UC-09: Approve a PENDING requester registration and set status to ACTIVE."""
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        requester = approve_requester_registration(
+            vpa_user=vpa_user,
+            requester_id=user_id,
+        )
+    except RequesterApprovalError as exc:
+        status_map = {
+            "not_found": 404,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        status_code = status_map.get(exc.error_code, 500)
+        return _render_vpa_dashboard(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_code,
+        )
+
+    messages.success(
+        request,
+        f"Requester '{requester.full_name}' ({requester.login_id}) is now ACTIVE.",
+    )
+    return redirect("vpa:dashboard")
 
 
 @require_http_methods(["GET", "POST"])
