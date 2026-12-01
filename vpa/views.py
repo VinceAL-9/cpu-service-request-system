@@ -1,7 +1,9 @@
-"""HTTP views for the VPA user-class application (IF-001)."""
+"""HTTP views for the VPA user-class application (IF-001, FR-002, FR-004, BR-01)."""
 
+from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_http_methods
 
 from core.auth import (
@@ -11,9 +13,16 @@ from core.auth import (
     role_required,
 )
 from core.models import UserAccount
-from core.responses import plain_text_response, render_role_screen
-from vpa.forms import VPALoginForm
-from vpa.services import authenticate_vpa_passcode
+from core.responses import plain_text_response
+from vpa.forms import UnitRegistrationForm, VPALoginForm
+from vpa.services import (
+    INVALID_VALUES_MESSAGE,
+    UNIT_ALREADY_EXISTS_MESSAGE,
+    UnitRegistrationError,
+    authenticate_vpa_passcode,
+    list_registered_units,
+    register_unit,
+)
 
 
 @require_http_methods(["GET", "POST"])
@@ -31,11 +40,20 @@ def vpa_login_view(request: HttpRequest) -> HttpResponse:
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
 
     if request.method == "GET":
-        return plain_text_response("VPA Login", status=200, never_cache=True)
+        response = render(request, "vpa/login.html", {"error_message": ""}, status=200)
+        add_never_cache_headers(response)
+        return response
 
     form = VPALoginForm(request.POST)
     if not form.is_valid():
-        return plain_text_response("Invalid login request.", status=400, never_cache=False)
+        response = render(
+            request,
+            "vpa/login.html",
+            {"error_message": "Invalid login request."},
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
 
     result = authenticate_vpa_passcode(
         passcode=form.cleaned_data.get("passcode", ""),
@@ -47,15 +65,86 @@ def vpa_login_view(request: HttpRequest) -> HttpResponse:
         return redirect("vpa:dashboard")
 
     status_code = 429 if result.error_code == "cooldown_active" else 401
-    response = plain_text_response(result.message, status=status_code, never_cache=True)
+    response = render(
+        request,
+        "vpa/login.html",
+        {"error_message": result.message},
+        status=status_code,
+    )
     if result.cooldown_remaining_seconds > 0:
         response["Retry-After"] = str(result.cooldown_remaining_seconds)
+    add_never_cache_headers(response)
     return response
 
 
 @require_GET
 @role_required(UserAccount.Role.VPA)
 def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """IF-001: VPA role landing screen."""
+    """IF-001: VPA role landing screen showing registered service units."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    return render_role_screen(user, interface_id="IF-001")
+    response = render(
+        request,
+        "vpa/dashboard.html",
+        {
+            "interface_id": "IF-001",
+            "user_account": user,
+            "units": list_registered_units(),
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.VPA)
+def unit_register_view(request: HttpRequest) -> HttpResponse:
+    """IF-001 / FR-004 / BR-01: Register a new Service Unit (VPA-only)."""
+    if request.method == "GET":
+        response = render(
+            request,
+            "vpa/unit_register.html",
+            {"form": UnitRegistrationForm(), "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = UnitRegistrationForm(request.POST)
+    if not form.is_valid():
+        is_duplicate = (
+            form.error_code == "duplicate_unit"
+            or UNIT_ALREADY_EXISTS_MESSAGE in form.errors.get("name", [])
+        )
+        error_message = UNIT_ALREADY_EXISTS_MESSAGE if is_duplicate else INVALID_VALUES_MESSAGE
+        status_code = 409 if is_duplicate else 400
+        response = render(
+            request,
+            "vpa/unit_register.html",
+            {"form": form, "error_message": error_message},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        unit = register_unit(
+            name=form.cleaned_data["name"],
+            supervisor=form.cleaned_data["supervisor"],
+            secretary=form.cleaned_data["secretary"],
+            budget_limit=form.cleaned_data["budget_limit"],
+            request_form_details=form.cleaned_data["request_form_details"],
+        )
+    except UnitRegistrationError as exc:
+        status_code = 409 if exc.error_code == "duplicate_unit" else 400
+        response = render(
+            request,
+            "vpa/unit_register.html",
+            {"form": form, "error_message": exc.message},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Unit '{unit.name}' registered successfully.")
+    return redirect("vpa:dashboard")

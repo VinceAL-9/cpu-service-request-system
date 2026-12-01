@@ -1,16 +1,19 @@
-"""VPA domain services: 20-character passcode login and cooldown enforcement (AS-09, DR-081)."""
+"""VPA domain services: 20-character passcode login, cooldown enforcement, and unit registration (AS-09, DR-001 to DR-003, DR-078 to DR-081, FR-004)."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 import logging
 import math
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import UserAccount
+from core.models import Unit, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +21,24 @@ VPA_PASSCODE_LENGTH: int = getattr(settings, "VPA_PASSCODE_LENGTH", 20)
 VPA_COOLDOWN_SECONDS: int = getattr(settings, "VPA_COOLDOWN_SECONDS", 5)
 VPA_COOLDOWN_CACHE_TTL: int = getattr(settings, "VPA_COOLDOWN_CACHE_TTL", 60)
 _VPA_COOLDOWN_CACHE_PREFIX = "vpa_login_cooldown"
+
+UNIT_NAME_MAX_LENGTH = 80
+UNIT_BUDGET_MIN = Decimal("0.00")
+UNIT_BUDGET_MAX = Decimal("10000000.00")
+UNIT_BUDGET_DEFAULT = Decimal("100000.00")
+UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH = 2000
+
+UNIT_ALREADY_EXISTS_MESSAGE = "Unit Already Exists"
+INVALID_VALUES_MESSAGE = "Invalid Values"
+
+
+class UnitRegistrationError(Exception):
+    """Domain validation error raised when unit registration violates FR-004 / DR constraints."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,3 +194,101 @@ def authenticate_vpa_passcode(
         error_code="",
         message="",
     )
+
+
+def get_eligible_unit_staff() -> QuerySet[UserAccount]:
+    """Return active Unit Secretary/Supervisor accounts eligible for unit assignment (DR-078, DR-079)."""
+    return UserAccount.objects.filter(
+        role=UserAccount.Role.UNIT_STAFF,
+        is_active=True,
+        account_status=UserAccount.AccountStatus.ACTIVE,
+    ).order_by("full_name", "user_id")
+
+
+def list_registered_units() -> QuerySet[Unit]:
+    """Return all registered service units with related supervisor and secretary loaded."""
+    return Unit.objects.select_related("supervisor", "secretary").order_by("name", "unit_id")
+
+
+def _is_eligible_unit_staff(account: UserAccount | None) -> bool:
+    return (
+        account is not None
+        and account.role == UserAccount.Role.UNIT_STAFF
+        and account.is_active
+        and account.account_status == UserAccount.AccountStatus.ACTIVE
+    )
+
+
+def _has_valid_decimal_places(value: Decimal, max_places: int = 2) -> bool:
+    exponent = value.as_tuple().exponent
+    if not isinstance(exponent, int):
+        return False
+    return exponent >= -max_places
+
+
+def register_unit(
+    *,
+    name: str,
+    supervisor: UserAccount,
+    secretary: UserAccount | None,
+    budget_limit: Decimal,
+    request_form_details: str,
+) -> Unit:
+    """Validate and persist a new Service Unit record (FR-004, DR-001 to DR-003, DR-078 to DR-080)."""
+    normalized_name = name.strip()
+    normalized_details = request_form_details.strip()
+
+    if not normalized_name or len(normalized_name) > UNIT_NAME_MAX_LENGTH:
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if not normalized_details or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH:
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if not _is_eligible_unit_staff(supervisor):
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if secretary is not None and not _is_eligible_unit_staff(secretary):
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if (
+        not isinstance(budget_limit, Decimal)
+        or not budget_limit.is_finite()
+        or not _has_valid_decimal_places(budget_limit, max_places=2)
+        or budget_limit < UNIT_BUDGET_MIN
+        or budget_limit > UNIT_BUDGET_MAX
+    ):
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    quantized_budget = budget_limit.quantize(Decimal("0.01"))
+
+    if Unit.objects.filter(name__iexact=normalized_name).exists():
+        raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            unit = Unit.objects.create(
+                name=normalized_name,
+                supervisor=supervisor,
+                secretary=secretary,
+                budget_limit=quantized_budget,
+                request_form_details=normalized_details,
+            )
+            if supervisor.unit_id is None:
+                supervisor.unit = unit
+                supervisor.save(update_fields=["unit"])
+            if secretary is not None and secretary.unit_id is None:
+                secretary.unit = unit
+                secretary.save(update_fields=["unit"])
+    except IntegrityError as exc:
+        raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE) from exc
+
+    logger.info(
+        "Service unit registered",
+        extra={
+            "unit_id": unit.unit_id,
+            "unit_name": unit.name,
+            "supervisor_id": supervisor.user_id,
+            "secretary_id": secretary.user_id if secretary is not None else None,
+        },
+    )
+    return unit

@@ -1,0 +1,43 @@
+{% extends "vpa/base.html" %}
+
+{% block title %}VPA Dashboard — IF-001{% endblock %}
+
+{% block content %}
+<section aria-labelledby="vpa-dashboard-heading">
+    <h2 id="vpa-dashboard-heading">VPA Oversight Dashboard ({{ interface_id }})</h2>
+    <p>Signed in as: {{ user_account.full_name }} ({{ user_account.role }})</p>
+    <p><a href="{% url 'vpa:unit_register' %}">Register New Service Unit</a></p>
+</section>
+
+<section aria-labelledby="registered-units-heading">
+    <h3 id="registered-units-heading">Registered Service Units</h3>
+    {% if units %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Unit ID</th>
+                <th scope="col">Unit Name</th>
+                <th scope="col">Supervisor</th>
+                <th scope="col">Secretary</th>
+                <th scope="col">Budget Limit (PHP)</th>
+                <th scope="col">Request Form Details</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for unit in units %}
+            <tr>
+                <td>{{ unit.unit_id }}</td>
+                <td>{{ unit.name }}</td>
+                <td>{{ unit.supervisor.full_name }}</td>
+                <td>{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
+                <td>{{ unit.budget_limit|floatformat:2 }}</td>
+                <td>{{ unit.request_form_details }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No service units registered yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

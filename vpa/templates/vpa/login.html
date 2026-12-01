@@ -1,0 +1,29 @@
+{% extends "vpa/base.html" %}
+
+{% block title %}VPA Login — IF-001{% endblock %}
+
+{% block content %}
+<section aria-labelledby="vpa-login-heading">
+    <h2 id="vpa-login-heading">VPA Login</h2>
+
+    {% if error_message %}
+    <p role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <form method="post" action="{% url 'vpa:login' %}">
+        {% csrf_token %}
+        <div>
+            <label for="id_passcode">20-Character Passcode</label>
+            <input
+                id="id_passcode"
+                name="passcode"
+                type="password"
+                maxlength="20"
+                autocomplete="current-password"
+                required
+            >
+        </div>
+        <button type="submit">Log In</button>
+    </form>
+</section>
+{% endblock %}
