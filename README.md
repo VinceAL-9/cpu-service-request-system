@@ -19,17 +19,48 @@ Internal service request and task monitoring system for **Central Philippine Uni
 ```text
 cpu-service-request-system/
 ├── config/                 # Django project configuration
-│   ├── settings.py         # Neon PostgreSQL, dotenv, and INSTALLED_APPS config
-│   ├── urls.py             # Root URL routing (currently admin/)
+│   ├── settings.py         # Neon PostgreSQL, dotenv, INSTALLED_APPS, role & app settings
+│   ├── urls.py             # Root URL routing mounting core, vpa, unit, requester, crew
 │   ├── asgi.py
 │   └── wsgi.py
-├── core/                   # Core domain application
+├── core/                   # Shared domain foundation (models, auth/RBAC, middleware, entry routes)
 │   ├── migrations/         # Database migrations (0001_initial.py)
 │   ├── models.py           # 11-entity SRS data schema
-│   ├── tests.py            # Model validator, constraint, and PROTECT tests
+│   ├── auth.py             # Shared session auth, RBAC guards, and audit logging
+│   ├── middleware.py       # UserAccountSessionMiddleware
+│   ├── responses.py        # Shared HTTP response helpers
+│   ├── forms.py            # Shared LoginForm
+│   ├── views.py            # Shared home/login/logout views
+│   ├── urls.py             # Shared routes ("/", "/login/", "/logout/")
+│   ├── tests.py            # Schema, RBAC (TC-001), and app-isolation boundary tests
 │   ├── admin.py
+│   └── apps.py
+├── vpa/                    # VPA user-class application (IF-001, "/vpa/")
 │   ├── apps.py
-│   └── views.py
+│   ├── forms.py            # VPALoginForm
+│   ├── services.py         # VPA 20-char passcode auth & 5-second cooldown
+│   ├── views.py            # vpa_login_view, vpa_dashboard_view
+│   ├── urls.py
+│   └── tests.py            # TC-002 VPA authentication & isolation tests
+├── unit/                   # Unit Secretary/Supervisor user-class application (IF-002, "/unit/")
+│   ├── apps.py
+│   ├── services.py
+│   ├── views.py            # unit_dashboard_view
+│   ├── urls.py
+│   └── tests.py
+├── requester/              # Requester user-class application (IF-003, "/requester/")
+│   ├── apps.py
+│   ├── services.py
+│   ├── views.py            # requester_dashboard_view
+│   ├── urls.py
+│   └── tests.py
+├── crew/                   # Crew user-class application ("/crew/")
+│   ├── apps.py
+│   ├── forms.py            # CrewFilterForm
+│   ├── services.py         # Unit-scoped, bounded crew roster & detail services
+│   ├── views.py            # crew_dashboard_view, crew_detail_view
+│   ├── urls.py
+│   └── tests.py
 ├── manage.py
 ├── pyproject.toml
 └── uv.lock
@@ -66,7 +97,7 @@ Create a `.env` file in the repository root (`BASE_DIR / ".env"`). **Never commi
 Required keys:
 
 - `DATABASE_URL` — Pooled Neon PostgreSQL connection string (`postgresql://...`), used for normal runtime with `conn_max_age=600`, `conn_health_checks=True`, and `ssl_require=True`.
-- `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string, automatically used by `config/settings.py` when running `manage.py test` (`conn_max_age=0`, `ssl_require=True`) so test database creation and teardown bypass PgBouncer session locks.
+- `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string, automatically used by `config/settings.py` when running `manage.py test` (`conn_max_age=0`, `ssl_require=True`) so test database creation and teardown bypass PgBouncer session locks. It is also primarily used for migrations.
 
 ### 3. Verify Database & Apply Migrations
 

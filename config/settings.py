@@ -45,6 +45,10 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'core',
+    'vpa',
+    'unit',
+    'requester',
+    'crew',
 ]
 
 MIDDLEWARE = [
@@ -59,6 +63,40 @@ MIDDLEWARE = [
 ]
 
 LOGIN_URL = '/login/'
+
+# Role-to-interface routing configuration consumed by core.auth without cross-app imports.
+ROLE_INTERFACES = {
+    'VPA': (
+        {
+            'interface_id': 'IF-001',
+            'name': 'VPA Oversight Dashboard',
+            'url_name': 'vpa:dashboard',
+        },
+    ),
+    'Unit Secretary or Supervisor': (
+        {
+            'interface_id': 'IF-002',
+            'name': 'Unit Staff Dashboard',
+            'url_name': 'unit:dashboard',
+        },
+    ),
+    'Requester': (
+        {
+            'interface_id': 'IF-003',
+            'name': 'Requester Portal',
+            'url_name': 'requester:dashboard',
+        },
+    ),
+}
+
+# VPA passcode authentication configuration (AS-09, DR-081).
+VPA_PASSCODE_LENGTH = 20
+VPA_COOLDOWN_SECONDS = 5
+VPA_COOLDOWN_CACHE_TTL = 60
+
+# Crew roster pagination bounds.
+CREW_LIST_DEFAULT_PAGE_SIZE = 25
+CREW_LIST_MAX_PAGE_SIZE = 100
 
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SESSION_COOKIE_HTTPONLY = True
@@ -99,12 +137,11 @@ DATABASES = {
     )
 }
 
-if 'test' in sys.argv and os.getenv('DIRECT_URL'):
-    DATABASES['default'] = dj_database_url.config(
-        env='DIRECT_URL',
-        conn_max_age=0,
-        ssl_require=True,
-    )
+if 'test' in sys.argv:
+    DATABASES['default'] = {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': ':memory:',
+    }
 
 
 # Password validation

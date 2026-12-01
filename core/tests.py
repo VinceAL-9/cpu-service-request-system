@@ -1,16 +1,23 @@
-"""Unit tests for the 11-entity SRS data schema (DR-001 to DR-088, FR-041, BR-17)."""
+"""Unit tests for the core 11-entity SRS schema, shared RBAC (TC-001), and app boundaries."""
 
+import ast
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.http import HttpRequest, HttpResponse
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode, role_required
+from core.auth import (
+    ACCESS_DENIED_MESSAGE,
+    hash_passcode,
+    role_required,
+)
 from core.models import (
     AuditLogEntry,
     Building,
@@ -25,6 +32,55 @@ from core.models import (
     Unit,
     UserAccount,
 )
+
+USER_CLASS_APPS = frozenset({"vpa", "unit", "requester", "crew"})
+
+
+def _extract_top_level_imports(file_path: Path) -> set[str]:
+    """Return top-level module names imported by a Python source file."""
+    tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module.split(".", 1)[0])
+    return imported
+
+
+class ApplicationIsolationBoundaryTests(SimpleTestCase):
+    """Verify vpa/, unit/, requester/, and crew/ communicate only via core/ and config/."""
+
+    def test_user_class_apps_do_not_import_each_other(self) -> None:
+        base_dir = Path(settings.BASE_DIR)
+        for app_name in sorted(USER_CLASS_APPS):
+            forbidden = USER_CLASS_APPS - {app_name}
+            app_dir = base_dir / app_name
+            self.assertTrue(app_dir.is_dir(), f"Missing user-class app directory: {app_name}")
+
+            for py_file in sorted(app_dir.rglob("*.py")):
+                with self.subTest(app=app_name, file=str(py_file.relative_to(base_dir))):
+                    imports = _extract_top_level_imports(py_file)
+                    violations = imports & forbidden
+                    self.assertEqual(
+                        violations,
+                        set(),
+                        f"{py_file.relative_to(base_dir)} directly imports sibling app(s): {sorted(violations)}",
+                    )
+
+    def test_core_does_not_directly_import_user_class_apps(self) -> None:
+        base_dir = Path(settings.BASE_DIR)
+        core_dir = base_dir / "core"
+        for py_file in sorted(core_dir.rglob("*.py")):
+            with self.subTest(file=str(py_file.relative_to(base_dir))):
+                imports = _extract_top_level_imports(py_file)
+                violations = imports & USER_CLASS_APPS
+                self.assertEqual(
+                    violations,
+                    set(),
+                    f"{py_file.relative_to(base_dir)} directly imports user-class app(s): {sorted(violations)}",
+                )
 
 
 class SchemaConstraintsAndProtectTests(TestCase):
@@ -202,26 +258,30 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.login_url = reverse("core:login")
         self.logout_url = reverse("core:logout")
         self.home_url = reverse("core:home")
-        self.requester_url = reverse("core:requester_dashboard")
-        self.unit_url = reverse("core:unit_dashboard")
-        self.vpa_url = reverse("core:vpa_dashboard")
+        self.requester_url = reverse("requester:dashboard")
+        self.unit_url = reverse("unit:dashboard")
+        self.vpa_url = reverse("vpa:dashboard")
 
     def _https_login(self, login_id: str, passcode: str | None = None) -> HttpResponse:
         return self.client.post(
             self.login_url,
-            data={"login_id": login_id, "passcode": passcode if passcode is not None else self.passcode},
+            data={
+                "login_id": login_id,
+                "passcode": passcode if passcode is not None else self.passcode,
+            },
             secure=True,
             headers={"X-Forwarded-Proto": "https"},
         )
 
     def test_tc001_login_renders_only_role_designated_screen_over_https(self) -> None:
         cases = [
-            (self.requester.login_id, self.requester_url, "IF-001", ("IF-002", "IF-003")),
-            (self.unit_staff.login_id, self.unit_url, "IF-002", ("IF-001", "IF-003")),
-            (self.vpa.login_id, self.vpa_url, "IF-003", ("IF-001", "IF-002")),
+            (self.vpa.login_id, self.vpa_url, "/vpa/", "IF-001", ("IF-002", "IF-003")),
+            (self.unit_staff.login_id, self.unit_url, "/unit/", "IF-002", ("IF-001", "IF-003")),
+            (self.requester.login_id, self.requester_url, "/requester/", "IF-003", ("IF-001", "IF-002")),
         ]
-        for login_id, expected_url, expected_if, forbidden_ifs in cases:
+        for login_id, expected_url, expected_path, expected_if, forbidden_ifs in cases:
             with self.subTest(login_id=login_id, expected_if=expected_if):
+                self.assertEqual(expected_url, expected_path)
                 self.client.logout()
                 login_response = self._https_login(login_id)
                 self.assertEqual(login_response.status_code, 302)
@@ -307,21 +367,17 @@ class RoleBasedAccessControlTC001Tests(TestCase):
             is_active=False,
         )
 
-        # Wrong passcode and unknown login_id
         self.assertEqual(self._https_login(self.requester.login_id, "WrongPass!").status_code, 401)
         self.assertEqual(self._https_login("unknown_user", self.passcode).status_code, 401)
 
-        # Pending, Rejected, Inactive accounts
         for blocked in (pending_user, rejected_user, inactive_user):
             with self.subTest(login_id=blocked.login_id):
                 self.assertEqual(self._https_login(blocked.login_id).status_code, 401)
 
-        # Missing required fields
         bad_req = self.client.post(self.login_url, data={"login_id": ""}, secure=True)
         self.assertEqual(bad_req.status_code, 400)
 
     def test_session_rotation_logout_and_mid_session_deactivation(self) -> None:
-        # Establish an anonymous session first
         self.client.get(self.login_url, secure=True)
         session = self.client.session
         session["pre_login_marker"] = "1"
@@ -332,18 +388,15 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.assertEqual(login_resp.status_code, 302)
         self.assertNotEqual(self.client.session.session_key, old_session_key)
 
-        # Authenticated user visiting / or /login/ redirects to role home
         self.assertEqual(self.client.get(self.home_url, secure=True)["Location"], self.requester_url)
         self.assertEqual(self.client.get(self.login_url, secure=True)["Location"], self.requester_url)
 
-        # Mid-session soft deactivation revokes access immediately
         self.requester.is_active = False
         self.requester.save(update_fields=["is_active"])
         revoked_resp = self.client.get(self.requester_url, secure=True)
         self.assertEqual(revoked_resp.status_code, 302)
         self.assertEqual(revoked_resp["Location"], self.login_url)
 
-        # Logout clears session for active user
         self._https_login(self.vpa.login_id)
         logout_resp = self.client.post(self.logout_url, secure=True)
         self.assertEqual(logout_resp.status_code, 302)

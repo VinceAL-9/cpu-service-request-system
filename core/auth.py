@@ -1,6 +1,6 @@
-"""Authentication, session management, and role-based route guards (DR-011, DR-012, NFR-005)."""
+"""Shared authentication, session management, and role-based route guards (DR-011, DR-012, NFR-005)."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import wraps
 import logging
@@ -29,33 +29,33 @@ class RoleScreen:
     url_name: str
 
 
-ROLE_INTERFACE_MAP: dict[str, tuple[RoleScreen, ...]] = {
-    UserAccount.Role.REQUESTER: (
-        RoleScreen(
-            interface_id="IF-001",
-            name="Requester Portal",
-            url_name="core:requester_dashboard",
-        ),
+DEFAULT_ROLE_INTERFACES: dict[str, tuple[dict[str, str], ...]] = {
+    UserAccount.Role.VPA: (
+        {
+            "interface_id": "IF-001",
+            "name": "VPA Oversight Dashboard",
+            "url_name": "vpa:dashboard",
+        },
     ),
     UserAccount.Role.UNIT_STAFF: (
-        RoleScreen(
-            interface_id="IF-002",
-            name="Unit Staff Dashboard",
-            url_name="core:unit_dashboard",
-        ),
+        {
+            "interface_id": "IF-002",
+            "name": "Unit Staff Dashboard",
+            "url_name": "unit:dashboard",
+        },
     ),
-    UserAccount.Role.VPA: (
-        RoleScreen(
-            interface_id="IF-003",
-            name="VPA Oversight Dashboard",
-            url_name="core:vpa_dashboard",
-        ),
+    UserAccount.Role.REQUESTER: (
+        {
+            "interface_id": "IF-003",
+            "name": "Requester Portal",
+            "url_name": "requester:dashboard",
+        },
     ),
 }
 
 
 def hash_passcode(raw_passcode: str) -> str:
-    """Return a salted cryptographic hash for a user passcode (NFR-005)."""
+    """Return a salted cryptographic hash for a user passcode (NFR-005, DR-081)."""
     return make_password(raw_passcode)
 
 
@@ -66,11 +66,16 @@ def verify_passcode(raw_passcode: str, passcode_hash: str) -> bool:
     return check_password(raw_passcode, passcode_hash)
 
 
+def verify_dummy_passcode(raw_passcode: str = "invalid") -> None:
+    """Perform a constant-work dummy hash check to preserve authentication timing parity."""
+    check_password(raw_passcode or "invalid", _DUMMY_PASSCODE_HASH)
+
+
 def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
     """Authenticate an active, approved UserAccount by login_id and passcode."""
     normalized_login_id = login_id.strip()
     if not normalized_login_id or not passcode:
-        check_password("invalid", _DUMMY_PASSCODE_HASH)
+        verify_dummy_passcode("invalid")
         return None
 
     user = (
@@ -79,7 +84,7 @@ def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
         .first()
     )
     if user is None:
-        check_password(passcode, _DUMMY_PASSCODE_HASH)
+        verify_dummy_passcode(passcode)
         return None
 
     passcode_valid = verify_passcode(passcode, user.passcode_hash)
@@ -127,11 +132,26 @@ def get_user_from_session(request: HttpRequest) -> UserAccount | None:
 
 
 def get_screens_for_role(role: str) -> tuple[RoleScreen, ...]:
-    """Return the immutable tuple of screens designated for the given role."""
-    screens = ROLE_INTERFACE_MAP.get(role)
-    if screens is None:
+    """Return the immutable tuple of screens configured in settings for the given role."""
+    configured: Mapping[str, Sequence[RoleScreen | Mapping[str, str]]] = getattr(
+        settings,
+        "ROLE_INTERFACES",
+        DEFAULT_ROLE_INTERFACES,
+    )
+    raw_screens = configured.get(role)
+    if raw_screens is None:
         raise ValueError(f"Unrecognized role: {role!r}")
-    return screens
+
+    return tuple(
+        screen
+        if isinstance(screen, RoleScreen)
+        else RoleScreen(
+            interface_id=screen["interface_id"],
+            name=screen["name"],
+            url_name=screen["url_name"],
+        )
+        for screen in raw_screens
+    )
 
 
 def get_role_home_url(role: str) -> str:
@@ -140,17 +160,23 @@ def get_role_home_url(role: str) -> str:
     return reverse(screens[0].url_name)
 
 
-def record_denied_access(user: UserAccount, path: str, method: str) -> AuditLogEntry:
+def record_denied_access(
+    user: UserAccount,
+    path: str,
+    method: str,
+    reason: str | None = None,
+) -> AuditLogEntry:
     """Persist an immutable DENIED_ACCESS audit entry and emit a warning log."""
+    resolved_reason = reason or f"Cross-role {method} access denied for {path}"
     entry = AuditLogEntry.objects.create(
         action=AuditLogEntry.Action.DENIED_ACCESS,
         old_value=user.role,
         new_value=path[:500],
-        reason=f"Cross-role {method} access denied for {path}"[:300],
+        reason=resolved_reason[:300],
         user=user,
     )
     logger.warning(
-        "Cross-role access denied",
+        "Access denied",
         extra={
             "user_id": user.user_id,
             "role": user.role,
@@ -170,7 +196,10 @@ def role_required(
         raise ValueError("role_required requires at least one allowed role.")
 
     valid_roles = set(UserAccount.Role.values)
-    normalized_roles = frozenset(role.value if isinstance(role, UserAccount.Role) else role for role in allowed_roles)
+    normalized_roles = frozenset(
+        role.value if isinstance(role, UserAccount.Role) else role
+        for role in allowed_roles
+    )
     invalid = normalized_roles - valid_roles
     if invalid:
         raise ValueError(f"Invalid role(s) passed to role_required: {sorted(invalid)}")

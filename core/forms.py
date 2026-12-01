@@ -1,4 +1,4 @@
-"""Django forms for validating authentication inputs at the HTTP boundary."""
+"""Shared Django forms for validating authentication inputs at the HTTP boundary."""
 
 from django import forms
 
