@@ -130,3 +130,12 @@ class UnitRegistrationForm(forms.Form):
             self.error_code = self.error_code or "invalid_values"
             raise ValidationError(INVALID_VALUES_MESSAGE, code="invalid_values")
         return details
+
+
+class RequesterRejectionForm(forms.Form):
+    """Validate VPA requester rejection reason input (FR-010, DR-083)."""
+
+    rejection_reason = forms.CharField(
+        required=False,
+        strip=True,
+    )

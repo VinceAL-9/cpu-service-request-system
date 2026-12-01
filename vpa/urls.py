@@ -15,4 +15,9 @@ urlpatterns = [
         views.requester_approve_view,
         name="requester_approve",
     ),
+    path(
+        "requesters/<int:user_id>/reject/",
+        views.requester_reject_view,
+        name="requester_reject",
+    ),
 ]

@@ -16,6 +16,10 @@ from core.models import AuditLogEntry, Notification, Unit, UserAccount
 from vpa.services import (
     APPROVAL_NOT_SAVED_MESSAGE,
     INVALID_VALUES_MESSAGE,
+    REJECTION_NOT_SAVED_MESSAGE,
+    REJECTION_REASON_MAX_LENGTH,
+    REJECTION_REASON_REQUIRED_MESSAGE,
+    REJECTION_REASON_TOO_LONG_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
     UNIT_BUDGET_DEFAULT,
     VPA_COOLDOWN_SECONDS,
@@ -635,3 +639,217 @@ class VPARequesterApprovalTC009Tests(TestCase):
         self.pending_requester.account_status = UserAccount.AccountStatus.ACTIVE
         self.pending_requester.save(update_fields=["account_status"])
         self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPARequesterRejectionTC010Tests(TestCase):
+    """TC-010: VPA rejects pending requester registration with mandatory reason (FR-010, DR-013, DR-083)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Reject00010"
+        self.requester_passcode = "FacultyPass2026"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc010",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.pending_requester = UserAccount.objects.create(
+            login_id="fac_tc010",
+            full_name="Prof. Tomas Reyes",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Arts and Sciences",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_tc010",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
+        self.reject_url = reverse(
+            "vpa:requester_reject",
+            kwargs={"user_id": self.pending_requester.user_id},
+        )
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc010_vpa_rejects_pending_requester_records_reason_and_blocks_login(self) -> None:
+        self._login_as_vpa()
+
+        dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, self.reject_url)
+
+        reason = "Faculty ID does not match HR roster."
+        reject_resp = self.client.post(
+            self.reject_url,
+            data={"rejection_reason": reason},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(reject_resp.status_code, 302)
+        self.assertEqual(reject_resp["Location"], self.vpa_dashboard_url)
+
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(
+            self.pending_requester.account_status,
+            UserAccount.AccountStatus.REJECTED,
+        )
+        self.assertEqual(self.pending_requester.rejection_reason, reason)
+
+        # Audit log records VPA_DECISION with rejection reason
+        audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            user=self.vpa,
+        ).order_by("-log_id").first()
+        self.assertIsNotNone(audit)
+        assert audit is not None
+        self.assertEqual(audit.old_value, UserAccount.AccountStatus.PENDING)
+        self.assertEqual(audit.new_value, UserAccount.AccountStatus.REJECTED)
+        self.assertEqual(audit.reason, reason)
+
+        # Rejected requester cannot log in
+        self.client.post(self.logout_url, secure=True)
+        blocked_login = self.client.post(
+            self.login_url,
+            data={
+                "login_id": self.pending_requester.login_id,
+                "passcode": self.requester_passcode,
+            },
+            secure=True,
+        )
+        self.assertEqual(blocked_login.status_code, 401)
+
+    def test_tc010_empty_or_overlong_reason_preserves_pending_and_prompts_vpa(self) -> None:
+        self._login_as_vpa()
+
+        for empty_reason in ("", "   ", "\t\n"):
+            with self.subTest(empty_reason=repr(empty_reason)):
+                resp = self.client.post(
+                    self.reject_url,
+                    data={"rejection_reason": empty_reason},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(REJECTION_REASON_REQUIRED_MESSAGE, resp.content.decode("utf-8"))
+
+                self.pending_requester.refresh_from_db()
+                self.assertEqual(
+                    self.pending_requester.account_status,
+                    UserAccount.AccountStatus.PENDING,
+                )
+                self.assertEqual(self.pending_requester.rejection_reason, "")
+
+        # Over 300 characters rejected
+        too_long = "R" * (REJECTION_REASON_MAX_LENGTH + 1)
+        resp_long = self.client.post(
+            self.reject_url,
+            data={"rejection_reason": too_long},
+            secure=True,
+        )
+        self.assertEqual(resp_long.status_code, 400)
+        self.assertIn(REJECTION_REASON_TOO_LONG_MESSAGE, resp_long.content.decode("utf-8"))
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(
+            self.pending_requester.account_status,
+            UserAccount.AccountStatus.PENDING,
+        )
+
+        # Exact 300-character boundary succeeds
+        exact_300 = "R" * REJECTION_REASON_MAX_LENGTH
+        resp_ok = self.client.post(
+            self.reject_url,
+            data={"rejection_reason": exact_300},
+            secure=True,
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.REJECTED)
+        self.assertEqual(self.pending_requester.rejection_reason, exact_300)
+
+    def test_tc010_db_failure_rollback_invalid_state_and_role_guards(self) -> None:
+        # Unauthenticated redirects to login
+        anon_resp = self.client.post(
+            self.reject_url,
+            data={"rejection_reason": "Valid reason"},
+            secure=True,
+        )
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        # Non-VPA role gets 403 "Access denied."
+        self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        forbidden = self.client.post(
+            self.reject_url,
+            data={"rejection_reason": "Unauthorized attempt"},
+            secure=True,
+        )
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.PENDING)
+
+        # VPA checks: DB failure rollback
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+        with patch(
+            "core.models.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated DB failure"),
+        ):
+            fail_resp = self.client.post(
+                self.reject_url,
+                data={"rejection_reason": "Valid reason"},
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(REJECTION_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+        self.pending_requester.refresh_from_db()
+        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.PENDING)
+        self.assertEqual(self.pending_requester.rejection_reason, "")
+
+        # Method guard (405), missing/non-requester ID (404), already-active conflict (409)
+        self.assertEqual(self.client.get(self.reject_url, secure=True).status_code, 405)
+        missing_url = reverse("vpa:requester_reject", kwargs={"user_id": 999999})
+        self.assertEqual(
+            self.client.post(missing_url, data={"rejection_reason": "Reason"}, secure=True).status_code,
+            404,
+        )
+        self.pending_requester.account_status = UserAccount.AccountStatus.ACTIVE
+        self.pending_requester.save(update_fields=["account_status"])
+        self.assertEqual(
+            self.client.post(
+                self.reject_url,
+                data={"rejection_reason": "Too late"},
+                secure=True,
+            ).status_code,
+            409,
+        )

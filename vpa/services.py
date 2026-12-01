@@ -31,6 +31,10 @@ UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH = 2000
 UNIT_ALREADY_EXISTS_MESSAGE = "Unit Already Exists"
 INVALID_VALUES_MESSAGE = "Invalid Values"
 APPROVAL_NOT_SAVED_MESSAGE = "Approval not saved. Try again."
+REJECTION_REASON_MAX_LENGTH = 300
+REJECTION_REASON_REQUIRED_MESSAGE = "Please enter a rejection reason."
+REJECTION_REASON_TOO_LONG_MESSAGE = "Rejection reason must be at most 300 characters."
+REJECTION_NOT_SAVED_MESSAGE = "Rejection not saved. Try again."
 
 
 class UnitRegistrationError(Exception):
@@ -44,6 +48,15 @@ class UnitRegistrationError(Exception):
 
 class RequesterApprovalError(Exception):
     """Domain or persistence error raised when approving a pending requester fails (FR-009)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class RequesterRejectionError(Exception):
+    """Domain or persistence error raised when rejecting a pending requester fails (FR-010, DR-083)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -371,6 +384,77 @@ def approve_requester_registration(
 
     logger.info(
         "Requester registration approved",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "requester_id": requester.user_id,
+            "login_id": requester.login_id,
+        },
+    )
+    return requester
+
+
+def reject_requester_registration(
+    *,
+    vpa_user: UserAccount,
+    requester_id: int,
+    rejection_reason: str,
+) -> UserAccount:
+    """Atomically reject a PENDING requester with a mandatory reason and VPA_DECISION audit (FR-010, DR-013, DR-083, FR-042)."""
+    normalized_reason = rejection_reason.strip()
+    if not normalized_reason:
+        raise RequesterRejectionError("reason_required", REJECTION_REASON_REQUIRED_MESSAGE)
+    if len(normalized_reason) > REJECTION_REASON_MAX_LENGTH:
+        raise RequesterRejectionError("reason_too_long", REJECTION_REASON_TOO_LONG_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            requester = (
+                UserAccount.objects.select_for_update()
+                .filter(
+                    user_id=requester_id,
+                    role=UserAccount.Role.REQUESTER,
+                    is_active=True,
+                )
+                .first()
+            )
+            if requester is None:
+                raise RequesterRejectionError(
+                    "not_found",
+                    "Pending requester account not found.",
+                )
+
+            if requester.account_status != UserAccount.AccountStatus.PENDING:
+                raise RequesterRejectionError(
+                    "invalid_state",
+                    "Requester account is not pending approval.",
+                )
+
+            previous_status = requester.account_status
+            requester.account_status = UserAccount.AccountStatus.REJECTED
+            requester.rejection_reason = normalized_reason
+            requester.save(update_fields=["account_status", "rejection_reason"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=previous_status,
+                new_value=UserAccount.AccountStatus.REJECTED,
+                reason=normalized_reason,
+                user=vpa_user,
+            )
+    except RequesterRejectionError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save requester registration rejection",
+            extra={
+                "vpa_user_id": vpa_user.user_id,
+                "requester_id": requester_id,
+            },
+        )
+        raise RequesterRejectionError("save_failed", REJECTION_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Requester registration rejected",
         extra={
             "vpa_user_id": vpa_user.user_id,
             "requester_id": requester.user_id,

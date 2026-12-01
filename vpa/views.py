@@ -14,17 +14,19 @@ from core.auth import (
 )
 from core.models import UserAccount
 from core.responses import plain_text_response
-from vpa.forms import UnitRegistrationForm, VPALoginForm
+from vpa.forms import RequesterRejectionForm, UnitRegistrationForm, VPALoginForm
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
     RequesterApprovalError,
+    RequesterRejectionError,
     UnitRegistrationError,
     approve_requester_registration,
     authenticate_vpa_passcode,
     list_pending_requesters,
     list_registered_units,
     register_unit,
+    reject_requester_registration,
 )
 
 
@@ -138,6 +140,44 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
     messages.success(
         request,
         f"Requester '{requester.full_name}' ({requester.login_id}) is now ACTIVE.",
+    )
+    return redirect("vpa:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
+    """IF-001 / FR-010 / UC-09: Reject a PENDING requester registration with mandatory reason."""
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = RequesterRejectionForm(request.POST)
+    form.is_valid()
+    rejection_reason: str = form.cleaned_data.get("rejection_reason", "")
+
+    try:
+        requester = reject_requester_registration(
+            vpa_user=vpa_user,
+            requester_id=user_id,
+            rejection_reason=rejection_reason,
+        )
+    except RequesterRejectionError as exc:
+        status_map = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "not_found": 404,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        status_code = status_map.get(exc.error_code, 500)
+        return _render_vpa_dashboard(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_code,
+        )
+
+    messages.success(
+        request,
+        f"Requester '{requester.full_name}' ({requester.login_id}) registration rejected.",
     )
     return redirect("vpa:dashboard")
 

@@ -37,6 +37,17 @@
                         {% csrf_token %}
                         <button type="submit">Approve</button>
                     </form>
+                    <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
+                        {% csrf_token %}
+                        <input
+                            type="text"
+                            name="rejection_reason"
+                            maxlength="300"
+                            aria-label="Rejection reason"
+                            placeholder="Rejection reason"
+                        >
+                        <button type="submit">Reject</button>
+                    </form>
                 </td>
             </tr>
             {% endfor %}
