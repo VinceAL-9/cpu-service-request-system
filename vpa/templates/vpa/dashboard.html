@@ -3,19 +3,31 @@
 {% block title %}VPA Dashboard — IF-001{% endblock %}
 
 {% block content %}
-<section aria-labelledby="vpa-dashboard-heading">
-    <h2 id="vpa-dashboard-heading">VPA Oversight Dashboard ({{ interface_id }})</h2>
-    <p>Signed in as: {{ user_account.full_name }} ({{ user_account.role }})</p>
-    <p><a href="{% url 'vpa:unit_register' %}">Register New Service Unit</a></p>
-    {% if error_message %}
-    <p role="alert">{{ error_message }}</p>
-    {% endif %}
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Administration · {{ interface_id }}</p>
+        <h1 id="vpa-dashboard-heading">VPA oversight</h1>
+        <p class="page-description">Manage requester onboarding, service units, and requests that need routing.</p>
+    </div>
+    <a class="button" href="{% url 'vpa:unit_register' %}">Register a service unit</a>
+</div>
+{% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
+
+<section class="stats-grid" aria-label="VPA overview counts">
+    <div class="stat-card"><span>Pending requester registrations</span><strong>{{ pending_requesters|length }}</strong></div>
+    <div class="stat-card"><span>Registered service units</span><strong>{{ units|length }}</strong></div>
+    <div class="stat-card"><span>Held unrouted requests</span><strong>{{ held_requests|length }}</strong></div>
 </section>
 
-<section aria-labelledby="pending-requesters-heading">
-    <h3 id="pending-requesters-heading">Pending Requester Registrations</h3>
+<section class="panel" aria-labelledby="pending-requesters-heading">
+    <div class="panel-heading">
+        <div>
+            <h2 id="pending-requesters-heading">Requester approvals</h2>
+            <p class="muted">Approve eligible registrations or reject with a reason.</p>
+        </div>
+    </div>
     {% if pending_requesters %}
-    <table>
+    <div class="table-wrap"><table>
         <thead>
             <tr>
                 <th scope="col">Faculty ID</th>
@@ -45,25 +57,31 @@
                             type="text"
                             name="rejection_reason"
                             maxlength="300"
+                            required
                             aria-label="Rejection reason"
                             placeholder="Rejection reason"
                         >
-                        <button type="submit">Reject</button>
+                        <button class="button-danger" type="submit">Reject</button>
                     </form>
                 </td>
             </tr>
             {% endfor %}
         </tbody>
-    </table>
+    </table></div>
     {% else %}
-    <p>No pending requester registrations.</p>
+    <div class="empty-state"><strong>All caught up</strong>No requester registrations are waiting for review.</div>
     {% endif %}
 </section>
 
-<section aria-labelledby="registered-units-heading">
-    <h3 id="registered-units-heading">Registered Service Units</h3>
+<section class="panel" aria-labelledby="registered-units-heading">
+    <div class="panel-heading">
+        <div>
+            <h2 id="registered-units-heading">Service units</h2>
+            <p class="muted">Registered units and their assigned staff.</p>
+        </div>
+    </div>
     {% if units %}
-    <table>
+    <div class="table-wrap"><table>
         <thead>
             <tr>
                 <th scope="col">Unit ID</th>
@@ -86,16 +104,24 @@
             </tr>
             {% endfor %}
         </tbody>
-    </table>
+    </table></div>
     {% else %}
-    <p>No service units registered yet.</p>
+    <div class="empty-state">
+        <strong>No service units registered</strong>Create a unit to make it available for request routing.
+        <p class="form-actions form-actions-centered"><a class="button" href="{% url 'vpa:unit_register' %}">Register a service unit</a></p>
+    </div>
     {% endif %}
 </section>
 
-<section aria-labelledby="held-requests-heading">
-    <h3 id="held-requests-heading">Held Unrouted Service Requests</h3>
+<section class="panel" aria-labelledby="held-requests-heading">
+    <div class="panel-heading">
+        <div>
+            <h2 id="held-requests-heading">Held unrouted requests</h2>
+            <p class="muted">Requests with no registered unit mapped to their job type.</p>
+        </div>
+    </div>
     {% if held_requests %}
-    <table>
+    <div class="table-wrap"><table>
         <thead>
             <tr>
                 <th scope="col">Request Number</th>
@@ -116,9 +142,9 @@
             </tr>
             {% endfor %}
         </tbody>
-    </table>
+    </table></div>
     {% else %}
-    <p>No held service requests.</p>
+    <div class="empty-state"><strong>No held requests</strong>Requests that need unit routing will be listed here.</div>
     {% endif %}
 </section>
 {% endblock %}
