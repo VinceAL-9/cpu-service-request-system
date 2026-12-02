@@ -1,0 +1,83 @@
+{% extends "requester/base.html" %}
+
+{% block title %}New Service Request — {{ interface_id }}{% endblock %}
+
+{% block content %}
+<section aria-labelledby="new-request-heading">
+    <h2 id="new-request-heading">New Service Request ({{ interface_id }})</h2>
+
+    {% if error_message %}
+    <p role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <form method="post" action="{% url 'requester:request_create' %}" novalidate>
+        {% csrf_token %}
+
+        <div{% if form.unit.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.unit.id_for_label }}">{{ form.unit.label }}</label>
+            {{ form.unit }}
+            {% if form.unit.errors %}
+            <p id="{{ form.unit.id_for_label }}_error" role="alert">{{ form.unit.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.job_type.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.job_type.id_for_label }}">{{ form.job_type.label }}</label>
+            {{ form.job_type }}
+            {% if form.job_type.errors %}
+            <p id="{{ form.job_type.id_for_label }}_error" role="alert">{{ form.job_type.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.work_category.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.work_category.id_for_label }}">{{ form.work_category.label }}</label>
+            {{ form.work_category }}
+            {% if form.work_category.errors %}
+            <p id="{{ form.work_category.id_for_label }}_error" role="alert">{{ form.work_category.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.other_category_text.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.other_category_text.id_for_label }}">{{ form.other_category_text.label }}</label>
+            {{ form.other_category_text }}
+            {% if form.other_category_text.errors %}
+            <p id="{{ form.other_category_text.id_for_label }}_error" role="alert">{{ form.other_category_text.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.details.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.details.id_for_label }}">{{ form.details.label }}</label>
+            {{ form.details }}
+            {% if form.details.errors %}
+            <p id="{{ form.details.id_for_label }}_error" role="alert">{{ form.details.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.room_number.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.room_number.id_for_label }}">{{ form.room_number.label }}</label>
+            {{ form.room_number }}
+            {% if form.room_number.errors %}
+            <p id="{{ form.room_number.id_for_label }}_error" role="alert">{{ form.room_number.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.office.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
+            {{ form.office }}
+            {% if form.office.errors %}
+            <p id="{{ form.office.id_for_label }}_error" role="alert">{{ form.office.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div{% if form.building.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.building.id_for_label }}">{{ form.building.label }}</label>
+            {{ form.building }}
+            {% if form.building.errors %}
+            <p id="{{ form.building.id_for_label }}_error" role="alert">{{ form.building.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <button type="submit">Submit Request</button>
+    </form>
+</section>
+{% endblock %}

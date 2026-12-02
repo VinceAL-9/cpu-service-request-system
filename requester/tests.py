@@ -1,7 +1,8 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014, TC-015)."""
 
 from datetime import date, timedelta
 from decimal import Decimal
+import html
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -33,23 +34,35 @@ from core.models import (
 from requester.services import (
     AFFILIATION_REQUIRED_MESSAGE,
     AFFILIATION_TOO_LONG_MESSAGE,
+    BUILDING_REQUIRED_MESSAGE,
+    DETAILS_REQUIRED_MESSAGE,
+    DETAILS_TOO_LONG_MESSAGE,
+    DETAILS_TOO_SHORT_MESSAGE,
     DUPLICATE_FACULTY_ID_MESSAGE,
     FACULTY_ID_REQUIRED_MESSAGE,
     FACULTY_ID_TOO_LONG_MESSAGE,
     FULL_NAME_INVALID_MESSAGE,
     FULL_NAME_REQUIRED_MESSAGE,
     FULL_NAME_TOO_LONG_MESSAGE,
+    JOB_TYPE_REQUIRED_MESSAGE,
     OFFICE_REQUIRED_MESSAGE,
+    OTHER_CATEGORY_REQUIRED_MESSAGE,
     PASSCODE_LENGTH_MESSAGE,
     REGISTRATION_NOT_SUBMITTED_MESSAGE,
     REQUESTER_COOLDOWN_SECONDS,
     REQUESTER_PASSCODE_LENGTH,
+    ROOM_NUMBER_REQUIRED_MESSAGE,
+    ROOM_NUMBER_TOO_LONG_MESSAGE,
     STUDENT_EXCLUDED_MESSAGE,
+    UNIT_REQUIRED_MESSAGE,
+    WORK_CATEGORY_REQUIRED_MESSAGE,
     RequesterRegistrationError,
+    ServiceRequestSubmissionError,
     get_requester_office,
     list_requester_service_requests,
     register_requester,
     submit_pending_registration_for_vpa_approval,
+    submit_service_request,
 )
 
 
@@ -1183,4 +1196,392 @@ class RequesterDashboardTC014Tests(TestCase):
 
         with self.assertRaises(PermissionError):
             list_requester_service_requests(self.vpa)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class ServiceRequestSubmissionTC015Tests(TestCase):
+    """TC-015: Authenticated requester submits a service request with standardized validation and field highlighting (FR-015, UC-01, DR-021..025, DR-030, DR-065..067, BR-003)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "ReqPass#2026!15"
+        passcode_hash = hash_passcode(self.passcode)
+
+        self.office = Office.objects.create(name="College of Arts and Sciences")
+        self.other_office = Office.objects.create(name="College of Theology")
+        self.building = Building.objects.create(
+            name="Roblee Science Hall",
+            plumbing_area=PlumbingArea.B,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-TC015",
+            full_name="Engr. Mario Lopez",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            request_form_details="Standard FMS maintenance intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-TC015-01",
+            full_name="Dean Evelyn Chua",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Dean, College of Arts and Sciences",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.other_requester = UserAccount.objects.create(
+            login_id="FAC-TC015-02",
+            full_name="Prof. Victor Ong",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.other_office,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-TC015",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.login_url = reverse("requester:login")
+        self.core_login_url = reverse("core:login")
+        self.dashboard_url = reverse("requester:dashboard")
+        self.create_url = reverse("requester:request_create")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_requester(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def _valid_payload(self, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "unit": str(self.unit.unit_id),
+            "job_type": ServiceRequest.JobType.PLUMBING,
+            "work_category": ServiceRequest.WorkCategory.REPAIR,
+            "other_category_text": "",
+            "details": "Leaking overhead pipe near second floor restroom sink.",
+            "room_number": "RSH-204",
+            "office": str(self.office.office_id),
+            "building": str(self.building.building_id),
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_tc015_valid_submission_saves_all_fields_and_renders_on_dashboard(self) -> None:
+        self.assertEqual(self.create_url, "/requester/requests/new/")
+        self._login_requester()
+
+        get_resp = self.client.get(
+            self.create_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertIn("no-store", get_resp.get("Cache-Control", ""))
+        get_body = get_resp.content.decode("utf-8")
+        self.assertIn("IF-003", get_body)
+        self.assertNotIn("IF-001", get_body)
+        self.assertNotIn("IF-002", get_body)
+
+        before_submit = timezone.now()
+        post_resp = self.client.post(
+            self.create_url,
+            data=self._valid_payload(),
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        after_submit = timezone.now()
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertEqual(post_resp["Location"], self.dashboard_url)
+
+        self.assertEqual(ServiceRequest.objects.count(), 1)
+        sr = ServiceRequest.objects.get()
+        expected_prefix = f"SR-{sr.submitted_at.year}-00001"
+        self.assertEqual(sr.request_number, expected_prefix)
+        self.assertEqual(sr.unit_id, self.unit.unit_id)
+        self.assertEqual(sr.job_type, ServiceRequest.JobType.PLUMBING)
+        self.assertEqual(sr.work_category, ServiceRequest.WorkCategory.REPAIR)
+        self.assertEqual(sr.other_category_text, "")
+        self.assertEqual(sr.details, "Leaking overhead pipe near second floor restroom sink.")
+        self.assertEqual(sr.room_number, "RSH-204")
+        self.assertEqual(sr.office_id, self.office.office_id)
+        self.assertEqual(sr.building_id, self.building.building_id)
+        self.assertEqual(sr.requester_id, self.requester.user_id)
+        self.assertEqual(sr.source, ServiceRequest.Source.WEB)
+        self.assertFalse(sr.is_emergency)
+        self.assertEqual(sr.status, ServiceRequest.Status.SUBMITTED)
+        self.assertGreaterEqual(sr.submitted_at, before_submit - timedelta(seconds=1))
+        self.assertLessEqual(sr.submitted_at, after_submit + timedelta(seconds=1))
+
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                new_value=ServiceRequest.Status.SUBMITTED,
+                user=self.requester,
+                request=sr,
+            ).exists()
+        )
+
+        dash_resp = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        dash_body = dash_resp.content.decode("utf-8")
+        self.assertIn(sr.request_number, dash_body)
+        self.assertIn("RSH-204", dash_body)
+        self.assertIn("Roblee Science Hall", dash_body)
+
+    def test_tc015_all_job_types_and_others_work_category_rules(self) -> None:
+        self._login_requester()
+
+        for idx, job_type in enumerate(ServiceRequest.JobType.values, start=1):
+            with self.subTest(job_type=job_type):
+                resp = self.client.post(
+                    self.create_url,
+                    data=self._valid_payload(
+                        job_type=job_type,
+                        work_category=ServiceRequest.WorkCategory.INSTALLATION,
+                        other_category_text="Should be cleared",
+                    ),
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 302)
+                sr = ServiceRequest.objects.order_by("-request_id").first()
+                assert sr is not None
+                self.assertEqual(sr.job_type, job_type)
+                self.assertEqual(sr.other_category_text, "")
+                self.assertEqual(ServiceRequest.objects.count(), idx)
+
+        # Others without other_category_text fails and highlights other_category_text
+        before_count = ServiceRequest.objects.count()
+        bad_others = self.client.post(
+            self.create_url,
+            data=self._valid_payload(
+                work_category=ServiceRequest.WorkCategory.OTHERS,
+                other_category_text="   ",
+            ),
+            secure=True,
+        )
+        self.assertEqual(bad_others.status_code, 400)
+        self.assertEqual(ServiceRequest.objects.count(), before_count)
+        bad_body = bad_others.content.decode("utf-8")
+        self.assertIn(OTHER_CATEGORY_REQUIRED_MESSAGE, html.unescape(bad_body))
+        self.assertIn('id="id_other_category_text_error"', bad_body)
+
+        # Others with non-empty text succeeds
+        good_others = self.client.post(
+            self.create_url,
+            data=self._valid_payload(
+                work_category=ServiceRequest.WorkCategory.OTHERS,
+                other_category_text="Waterproofing ceiling",
+            ),
+            secure=True,
+        )
+        self.assertEqual(good_others.status_code, 302)
+        latest = ServiceRequest.objects.order_by("-request_id").first()
+        assert latest is not None
+        self.assertEqual(latest.work_category, ServiceRequest.WorkCategory.OTHERS)
+        self.assertEqual(latest.other_category_text, "Waterproofing ceiling")
+
+        # Invalid job_type / work_category choices rejected
+        for field_name, bad_val, expected_msg in (
+            ("job_type", "Electrical", JOB_TYPE_REQUIRED_MESSAGE),
+            ("work_category", "Demolition", WORK_CATEGORY_REQUIRED_MESSAGE),
+        ):
+            with self.subTest(field_name=field_name):
+                resp = self.client.post(
+                    self.create_url,
+                    data=self._valid_payload(**{field_name: bad_val}),
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(expected_msg, resp.content.decode("utf-8"))
+
+    def test_tc015_empty_required_fields_and_short_details_reject_and_highlight(self) -> None:
+        self._login_requester()
+
+        # All required fields empty -> 400, nothing saved, every required field highlighted
+        empty_resp = self.client.post(
+            self.create_url,
+            data={
+                "unit": "",
+                "job_type": "",
+                "work_category": "",
+                "other_category_text": "",
+                "details": "",
+                "room_number": "",
+                "office": "",
+                "building": "",
+            },
+            secure=True,
+        )
+        self.assertEqual(empty_resp.status_code, 400)
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+        empty_body = empty_resp.content.decode("utf-8")
+        for field_name, msg in (
+            ("unit", UNIT_REQUIRED_MESSAGE),
+            ("job_type", JOB_TYPE_REQUIRED_MESSAGE),
+            ("work_category", WORK_CATEGORY_REQUIRED_MESSAGE),
+            ("details", DETAILS_REQUIRED_MESSAGE),
+            ("room_number", ROOM_NUMBER_REQUIRED_MESSAGE),
+            ("office", OFFICE_REQUIRED_MESSAGE),
+            ("building", BUILDING_REQUIRED_MESSAGE),
+        ):
+            with self.subTest(missing_field=field_name):
+                self.assertIn(msg, empty_body)
+                self.assertIn(f'id="id_{field_name}_error"', empty_body)
+                self.assertIn(f'aria-describedby="id_{field_name}_error"', empty_body)
+
+        self.assertIn('data-invalid="true"', empty_body)
+        self.assertIn('aria-invalid="true"', empty_body)
+
+        # Details under 10 chars (9 chars and whitespace-padded 5 chars) rejected, highlights details, preserves rest
+        for short_details in ("123456789", "   short   "):
+            with self.subTest(short_details=short_details):
+                resp = self.client.post(
+                    self.create_url,
+                    data=self._valid_payload(details=short_details, room_number="RSH-309"),
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertEqual(ServiceRequest.objects.count(), 0)
+                body = resp.content.decode("utf-8")
+                self.assertIn(DETAILS_TOO_SHORT_MESSAGE, body)
+                self.assertIn('id="id_details_error"', body)
+                self.assertIn("RSH-309", body)
+
+        # Too long details (1001) and room_number (21) rejected
+        too_long_details = self.client.post(
+            self.create_url,
+            data=self._valid_payload(details="D" * 1001),
+            secure=True,
+        )
+        self.assertEqual(too_long_details.status_code, 400)
+        self.assertIn(DETAILS_TOO_LONG_MESSAGE, too_long_details.content.decode("utf-8"))
+
+        too_long_room = self.client.post(
+            self.create_url,
+            data=self._valid_payload(room_number="R" * 21),
+            secure=True,
+        )
+        self.assertEqual(too_long_room.status_code, 400)
+        self.assertIn(ROOM_NUMBER_TOO_LONG_MESSAGE, too_long_room.content.decode("utf-8"))
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+
+        # Exact boundaries: 10-char details and 1000-char details succeed
+        for exact_details in ("A" * 10, "B" * 1000):
+            with self.subTest(details_len=len(exact_details)):
+                ok_resp = self.client.post(
+                    self.create_url,
+                    data=self._valid_payload(details=exact_details),
+                    secure=True,
+                )
+                self.assertEqual(ok_resp.status_code, 302)
+
+    def test_tc015_tampering_resistance_sequential_numbering_and_role_guards(self) -> None:
+        # Unauthenticated redirects to login
+        anon_resp = self.client.get(self.create_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.core_login_url)
+
+        # Non-Requester (VPA) denied with 403 + DENIED_ACCESS audit log
+        self.client.post(
+            self.core_login_url,
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        forbidden = self.client.get(self.create_url, secure=True)
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.vpa,
+                new_value=self.create_url,
+            ).exists()
+        )
+        self.client.post(reverse("core:logout"), secure=True)
+
+        # Tampered POST fields are ignored and sequential numbering increments
+        self._login_requester()
+        resp1 = self.client.post(
+            self.create_url,
+            data=self._valid_payload(
+                requester=str(self.other_requester.user_id),
+                status=ServiceRequest.Status.PROCESSED,
+                source=ServiceRequest.Source.PHONE,
+                is_emergency="true",
+                request_number="SR-1999-99999",
+            ),
+            secure=True,
+        )
+        self.assertEqual(resp1.status_code, 302)
+        resp2 = self.client.post(
+            self.create_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+        self.assertEqual(resp2.status_code, 302)
+
+        requests = list(ServiceRequest.objects.order_by("request_id"))
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0].requester_id, self.requester.user_id)
+        self.assertEqual(requests[0].status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(requests[0].source, ServiceRequest.Source.WEB)
+        self.assertFalse(requests[0].is_emergency)
+        self.assertTrue(requests[0].request_number.endswith("-00001"))
+        self.assertTrue(requests[1].request_number.endswith("-00002"))
+
+    def test_tc015_service_layer_rejects_non_requester_and_inactive_accounts(self) -> None:
+        with self.assertRaises(PermissionError):
+            submit_service_request(
+                requester=self.vpa,
+                unit=self.unit,
+                job_type=ServiceRequest.JobType.CARPENTRY,
+                work_category=ServiceRequest.WorkCategory.REPAIR,
+                details="Valid details of sufficient length.",
+                room_number="101",
+                office=self.office,
+                building=self.building,
+            )
+
+        pending_req = UserAccount.objects.create(
+            login_id="FAC-TC015-PEND",
+            full_name="Pending User",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+        with self.assertRaises(ServiceRequestSubmissionError) as ctx:
+            submit_service_request(
+                requester=pending_req,
+                unit=self.unit,
+                job_type=ServiceRequest.JobType.CARPENTRY,
+                work_category=ServiceRequest.WorkCategory.REPAIR,
+                details="Valid details of sufficient length.",
+                room_number="101",
+                office=self.office,
+                building=self.building,
+            )
+        self.assertEqual(ctx.exception.error_code, "account_inactive")
+        self.assertEqual(ServiceRequest.objects.count(), 0)
 

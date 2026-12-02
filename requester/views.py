@@ -1,4 +1,4 @@
-"""HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011 to FR-014)."""
+"""HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011 to FR-015)."""
 
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
@@ -14,12 +14,18 @@ from core.auth import (
 )
 from core.models import UserAccount
 from core.responses import plain_text_response
-from requester.forms import RequesterLoginForm, RequesterRegistrationForm
+from requester.forms import (
+    RequesterLoginForm,
+    RequesterRegistrationForm,
+    ServiceRequestForm,
+)
 from requester.services import (
     RequesterRegistrationError,
+    ServiceRequestSubmissionError,
     authenticate_requester,
     list_requester_service_requests,
     register_requester,
+    submit_service_request,
 )
 
 _REGISTRATION_ERROR_STATUS_MAP: dict[str, int] = {
@@ -92,6 +98,83 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     )
     add_never_cache_headers(response)
     return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.REQUESTER)
+def service_request_create_view(request: HttpRequest) -> HttpResponse:
+    """IF-003 / UC-01 / FR-015: Submit a standardized ServiceRequest to a registered Unit."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+
+    if request.method == "GET":
+        initial_data = {"office": user.office_id} if user.office_id else None
+        response = render(
+            request,
+            "requester/request_create.html",
+            {
+                "interface_id": "IF-003",
+                "user_account": user,
+                "form": ServiceRequestForm(initial=initial_data),
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = ServiceRequestForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        response = render(
+            request,
+            "requester/request_create.html",
+            {
+                "interface_id": "IF-003",
+                "user_account": user,
+                "form": form,
+                "error_message": "Please correct the highlighted fields.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        service_request = submit_service_request(
+            requester=user,
+            unit=form.cleaned_data["unit"],
+            job_type=form.cleaned_data["job_type"],
+            work_category=form.cleaned_data["work_category"],
+            other_category_text=form.cleaned_data.get("other_category_text", ""),
+            details=form.cleaned_data["details"],
+            room_number=form.cleaned_data["room_number"],
+            office=form.cleaned_data["office"],
+            building=form.cleaned_data["building"],
+        )
+    except ServiceRequestSubmissionError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = 500 if exc.error_code == "save_failed" else 400
+        response = render(
+            request,
+            "requester/request_create.html",
+            {
+                "interface_id": "IF-003",
+                "user_account": user,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(
+        request,
+        f"Service request {service_request.request_number} submitted successfully.",
+    )
+    return redirect("requester:dashboard")
 
 
 @require_http_methods(["GET", "POST"])

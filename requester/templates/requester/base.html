@@ -12,6 +12,7 @@
         <nav aria-label="Requester Navigation">
             <ul>
                 <li><a href="{% url 'requester:dashboard' %}">Dashboard</a></li>
+                <li><a href="{% url 'requester:request_create' %}">New Request</a></li>
             </ul>
             <form method="post" action="{% url 'core:logout' %}">
                 {% csrf_token %}

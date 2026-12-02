@@ -21,7 +21,15 @@ from core.auth import (
     verify_dummy_passcode,
     verify_passcode,
 )
-from core.models import NAME_VALIDATOR, AuditLogEntry, Office, ServiceRequest, UserAccount
+from core.models import (
+    NAME_VALIDATOR,
+    AuditLogEntry,
+    Building,
+    Office,
+    ServiceRequest,
+    Unit,
+    UserAccount,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +66,24 @@ STUDENT_EXCLUDED_MESSAGE = (
 )
 OFFICE_REQUIRED_MESSAGE = "Please select a valid office."
 REGISTRATION_NOT_SUBMITTED_MESSAGE = "Registration not submitted. Try again."
+
+REQUEST_DETAILS_MIN_LENGTH = 10
+REQUEST_DETAILS_MAX_LENGTH = 1000
+ROOM_NUMBER_MAX_LENGTH = 20
+OTHER_CATEGORY_TEXT_MAX_LENGTH = 100
+
+UNIT_REQUIRED_MESSAGE = "Please select a registered service unit."
+JOB_TYPE_REQUIRED_MESSAGE = "Please select a valid job type."
+WORK_CATEGORY_REQUIRED_MESSAGE = "Please select a valid work category."
+OTHER_CATEGORY_REQUIRED_MESSAGE = "Please specify the work category when 'Others' is selected."
+OTHER_CATEGORY_TOO_LONG_MESSAGE = "Other category description must be at most 100 characters."
+DETAILS_REQUIRED_MESSAGE = "Request details are required."
+DETAILS_TOO_SHORT_MESSAGE = "Details must be at least 10 characters."
+DETAILS_TOO_LONG_MESSAGE = "Details must be at most 1,000 characters."
+ROOM_NUMBER_REQUIRED_MESSAGE = "Room number is required."
+ROOM_NUMBER_TOO_LONG_MESSAGE = "Room number must be at most 20 characters."
+BUILDING_REQUIRED_MESSAGE = "Please select a valid building."
+REQUEST_NOT_SAVED_MESSAGE = "Service request could not be saved. Try again."
 
 
 class RequesterRegistrationError(Exception):
@@ -460,3 +486,195 @@ def list_requester_service_requests(
         has_next=page_obj.has_next(),
         page_size=resolved_page_size,
     )
+
+
+class ServiceRequestSubmissionError(Exception):
+    """Domain or persistence error raised when submitting a service request fails (FR-015)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+def list_available_buildings() -> QuerySet[Building]:
+    """Return campus buildings ordered for service request selection (DR-067)."""
+    return Building.objects.order_by("name", "building_id")
+
+
+def list_available_units() -> QuerySet[Unit]:
+    """Return registered service units ordered for service request selection (FR-015, BR-003)."""
+    return Unit.objects.order_by("name", "unit_id")
+
+
+def _generate_next_request_number(year: int) -> str:
+    """Return the next SR-YYYY-NNNNN identifier for the given year (DR-020)."""
+    prefix = f"SR-{year}-"
+    latest = (
+        ServiceRequest.objects.filter(request_number__startswith=prefix)
+        .order_by("-request_number")
+        .values_list("request_number", flat=True)
+        .first()
+    )
+    if latest is None:
+        next_seq = 1
+    else:
+        try:
+            next_seq = int(latest.rsplit("-", 1)[-1]) + 1
+        except ValueError:
+            next_seq = 1
+    return f"{prefix}{next_seq:05d}"
+
+
+def submit_service_request(
+    *,
+    requester: UserAccount,
+    unit: Unit | None,
+    job_type: str,
+    work_category: str,
+    details: str,
+    room_number: str,
+    office: Office | None,
+    building: Building | None,
+    other_category_text: str = "",
+) -> ServiceRequest:
+    """Validate and create a SUBMITTED ServiceRequest for an ACTIVE requester (FR-015, DR-021..025, DR-030, DR-065..067, BR-003)."""
+    if requester.role != UserAccount.Role.REQUESTER:
+        raise PermissionError("Only Requester accounts may submit service requests.")
+    if not requester.is_active or requester.account_status != UserAccount.AccountStatus.ACTIVE:
+        raise ServiceRequestSubmissionError(
+            "account_inactive",
+            "Only ACTIVE requester accounts may submit service requests.",
+        )
+
+    field_errors: dict[str, str] = {}
+
+    if (
+        not isinstance(unit, Unit)
+        or unit.pk is None
+        or not Unit.objects.filter(unit_id=unit.unit_id).exists()
+    ):
+        field_errors["unit"] = UNIT_REQUIRED_MESSAGE
+
+    normalized_job_type = job_type.strip() if isinstance(job_type, str) else ""
+    if normalized_job_type not in ServiceRequest.JobType.values:
+        field_errors["job_type"] = JOB_TYPE_REQUIRED_MESSAGE
+
+    normalized_work_category = work_category.strip() if isinstance(work_category, str) else ""
+    if normalized_work_category not in ServiceRequest.WorkCategory.values:
+        field_errors["work_category"] = WORK_CATEGORY_REQUIRED_MESSAGE
+
+    normalized_other = other_category_text.strip() if isinstance(other_category_text, str) else ""
+    if normalized_work_category == ServiceRequest.WorkCategory.OTHERS:
+        if not normalized_other:
+            field_errors["other_category_text"] = OTHER_CATEGORY_REQUIRED_MESSAGE
+        elif len(normalized_other) > OTHER_CATEGORY_TEXT_MAX_LENGTH:
+            field_errors["other_category_text"] = OTHER_CATEGORY_TOO_LONG_MESSAGE
+    else:
+        normalized_other = ""
+
+    normalized_details = details.strip() if isinstance(details, str) else ""
+    if not normalized_details:
+        field_errors["details"] = DETAILS_REQUIRED_MESSAGE
+    elif len(normalized_details) < REQUEST_DETAILS_MIN_LENGTH:
+        field_errors["details"] = DETAILS_TOO_SHORT_MESSAGE
+    elif len(normalized_details) > REQUEST_DETAILS_MAX_LENGTH:
+        field_errors["details"] = DETAILS_TOO_LONG_MESSAGE
+
+    normalized_room = room_number.strip() if isinstance(room_number, str) else ""
+    if not normalized_room:
+        field_errors["room_number"] = ROOM_NUMBER_REQUIRED_MESSAGE
+    elif len(normalized_room) > ROOM_NUMBER_MAX_LENGTH:
+        field_errors["room_number"] = ROOM_NUMBER_TOO_LONG_MESSAGE
+
+    if (
+        not isinstance(office, Office)
+        or office.pk is None
+        or not Office.objects.filter(office_id=office.office_id).exists()
+    ):
+        field_errors["office"] = OFFICE_REQUIRED_MESSAGE
+
+    if (
+        not isinstance(building, Building)
+        or building.pk is None
+        or not Building.objects.filter(building_id=building.building_id).exists()
+    ):
+        field_errors["building"] = BUILDING_REQUIRED_MESSAGE
+
+    if field_errors:
+        raise ServiceRequestSubmissionError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    assert unit is not None and office is not None and building is not None
+
+    max_attempts = 5
+    for attempt in range(max_attempts):
+        try:
+            with transaction.atomic():
+                submitted_at = timezone.now()
+                request_number = _generate_next_request_number(submitted_at.year)
+                service_request = ServiceRequest.objects.create(
+                    request_number=request_number,
+                    job_type=normalized_job_type,
+                    work_category=normalized_work_category,
+                    other_category_text=normalized_other,
+                    details=normalized_details,
+                    room_number=normalized_room,
+                    source=ServiceRequest.Source.WEB,
+                    is_emergency=False,
+                    status=ServiceRequest.Status.SUBMITTED,
+                    submitted_at=submitted_at,
+                    requester=requester,
+                    office=office,
+                    building=building,
+                    unit=unit,
+                )
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value="",
+                    new_value=ServiceRequest.Status.SUBMITTED,
+                    reason=f"Service request {service_request.request_number} submitted"[:300],
+                    user=requester,
+                    request=service_request,
+                )
+            break
+        except IntegrityError as exc:
+            if attempt == max_attempts - 1:
+                logger.exception(
+                    "Failed to generate unique service request number",
+                    extra={"requester_id": requester.user_id, "unit_id": unit.unit_id},
+                )
+                raise ServiceRequestSubmissionError(
+                    "save_failed",
+                    REQUEST_NOT_SAVED_MESSAGE,
+                ) from exc
+        except DatabaseError as exc:
+            logger.exception(
+                "Failed to save service request",
+                extra={"requester_id": requester.user_id, "unit_id": unit.unit_id},
+            )
+            raise ServiceRequestSubmissionError(
+                "save_failed",
+                REQUEST_NOT_SAVED_MESSAGE,
+            ) from exc
+
+    logger.info(
+        "Service request submitted",
+        extra={
+            "request_id": service_request.request_id,
+            "request_number": service_request.request_number,
+            "requester_id": requester.user_id,
+            "unit_id": unit.unit_id,
+        },
+    )
+    return service_request
