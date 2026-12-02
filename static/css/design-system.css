@@ -1,0 +1,35 @@
+/*
+REUSABLE DESIGN
+
+When designing or implementing any feature in this project, follow this visual
+system and keep the result consistent with the existing service-management
+dashboard. Treat these notes as design guidance, not as CSS to copy verbatim.
+
+COLOR PALETTE
+- Use a blue-and-yellow visual identity.
+- Primary blue: deep royal/navy blue, starting at #2446A8.
+- Dark navy: #142B63. Use for the sidebar and dark surfaces.
+- Backgrounds may use a restrained gradient from #2446A8 to #3159C9.
+- Use #DCE5FA for light blue surfaces and #EEF2FC for cards and panels.
+- Use #FFC928 for primary actions and important highlights.
+- Use #FFFFFF for text on dark backgrounds and for clean light surfaces.
+- Use dark navy text on light panels; use muted blue-gray for secondary text.
+- Adjust shades slightly when needed for contrast and consistency.
+
+TYPOGRAPHY
+- Use Inter as the primary typeface, with a clean sans-serif fallback.
+- Keep headings bold and prominent, labels compact but readable, and
+  supporting descriptions muted.
+- Use consistent type sizes and weights across pages.
+
+UI STYLE
+- Create a modern, compact, readable service-management dashboard.
+- Use rounded cards, containers, buttons, and input fields.
+- Apply soft borders and subtle shadows, with clean spacing and alignment.
+- Maintain a clear visual hierarchy and consistent sidebar/navigation structure.
+- Keep decoration minimal. Avoid excessive animation, unnecessary gradients on
+  individual components, and overly decorative elements.
+- Prioritize usability, readability, and consistency with the rest of the
+  project over novelty.
+
+*/
