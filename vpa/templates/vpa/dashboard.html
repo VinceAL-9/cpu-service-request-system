@@ -21,6 +21,7 @@
                 <th scope="col">Faculty ID</th>
                 <th scope="col">Full Name</th>
                 <th scope="col">Affiliation</th>
+                <th scope="col">Office</th>
                 <th scope="col">Status</th>
                 <th scope="col">Action</th>
             </tr>
@@ -31,6 +32,7 @@
                 <td>{{ requester.login_id }}</td>
                 <td>{{ requester.full_name }}</td>
                 <td>{{ requester.affiliation }}</td>
+                <td>{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
                 <td>{{ requester.account_status }}</td>
                 <td>
                     <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">

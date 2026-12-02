@@ -12,6 +12,7 @@ from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from core.approvals import list_pending_requester_registrations
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
 from core.models import AuditLogEntry, Unit, UserAccount
 
@@ -318,16 +319,8 @@ def register_unit(
 
 
 def list_pending_requesters() -> QuerySet[UserAccount]:
-    """Return active requester accounts awaiting VPA approval (FR-009, DR-013)."""
-    return (
-        UserAccount.objects.select_related("office")
-        .filter(
-            role=UserAccount.Role.REQUESTER,
-            account_status=UserAccount.AccountStatus.PENDING,
-            is_active=True,
-        )
-        .order_by("user_id")
-    )
+    """Return active requester accounts awaiting VPA approval (FR-009, FR-012, DR-013)."""
+    return list_pending_requester_registrations()
 
 
 def approve_requester_registration(

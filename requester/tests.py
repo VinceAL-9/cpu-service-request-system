@@ -1,11 +1,13 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012)."""
 
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from core.approvals import list_pending_requester_registrations
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
     SESSION_USER_ID_KEY,
@@ -30,6 +32,7 @@ from requester.services import (
     RequesterRegistrationError,
     get_requester_office,
     register_requester,
+    submit_pending_registration_for_vpa_approval,
 )
 
 
@@ -456,4 +459,188 @@ class RequesterRegistrationTests(TestCase):
         self.assertTrue(AFFILIATION_REQUIRED_MESSAGE)
         self.assertTrue(AFFILIATION_TOO_LONG_MESSAGE)
         self.assertFalse(UserAccount.objects.filter(login_id__startswith="FAC-SVC-").exists())
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterVPAApprovalSubmissionTC012Tests(TestCase):
+    """TC-012: Automatic submission of PENDING requester registrations to VPA approval list (FR-012, UC-08, UC-09)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.register_url = reverse("requester:register")
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.vpa_login_url = reverse("vpa:login")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
+
+        self.office = Office.objects.create(name="College of Business and Accountancy")
+        self.vpa_passcode = "Vpa#2026!TC012Pass20"
+        self.assertEqual(len(self.vpa_passcode), 20)
+        self.vpa_user = UserAccount.objects.create(
+            login_id="VPA-TC012",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester_passcode = "ReqPasscode2026"
+        self.assertEqual(len(self.requester_passcode), 15)
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _valid_payload(self, **overrides: object) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "login_id": "FAC-TC012-01",
+            "full_name": "Dean Roberto Cruz",
+            "passcode": self.requester_passcode,
+            "affiliation": "Dean, College of Business",
+            "office": str(self.office.office_id),
+            "privacy_consent": "on",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_tc012_pending_registration_populates_vpa_approval_list_end_to_end(self) -> None:
+        reg_resp = self.client.post(
+            self.register_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+        self.assertEqual(reg_resp.status_code, 302)
+        self.assertEqual(reg_resp["Location"], self.register_url)
+
+        account = UserAccount.objects.get(login_id="FAC-TC012-01")
+        self.assertEqual(account.account_status, UserAccount.AccountStatus.PENDING)
+        self.assertIn(account, list(list_pending_requester_registrations()))
+
+        submission_audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            new_value=UserAccount.AccountStatus.PENDING,
+            user=account,
+        ).first()
+        self.assertIsNotNone(submission_audit)
+
+        # VPA logs in and sees the requester's registration details in IF-001 approval list
+        vpa_login_resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(vpa_login_resp.status_code, 302)
+
+        dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        body = dash_resp.content.decode("utf-8")
+        self.assertIn("FAC-TC012-01", body)
+        self.assertIn("Dean Roberto Cruz", body)
+        self.assertIn("Dean, College of Business", body)
+        self.assertIn("College of Business and Accountancy", body)
+        self.assertIn("Pending", body)
+
+        # VPA approves -> removed from pending queue and requester can now log in
+        approve_url = reverse("vpa:requester_approve", kwargs={"user_id": account.user_id})
+        approve_resp = self.client.post(approve_url, secure=True)
+        self.assertEqual(approve_resp.status_code, 302)
+
+        account.refresh_from_db()
+        self.assertEqual(account.account_status, UserAccount.AccountStatus.ACTIVE)
+        self.assertNotIn(account, list(list_pending_requester_registrations()))
+
+        self.client.post(self.logout_url, secure=True)
+        login_resp = self.client.post(
+            self.login_url,
+            data={"login_id": "FAC-TC012-01", "passcode": self.requester_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+        self.assertEqual(login_resp["Location"], reverse("requester:dashboard"))
+
+    def test_tc012_approval_list_failure_retains_pending_status_and_displays_exact_prompt(self) -> None:
+        failure_targets = [
+            ("requester.services.enqueue_pending_requester_for_vpa_approval", "FAC-TC012-FAIL-1"),
+            ("core.approvals.AuditLogEntry.objects.create", "FAC-TC012-FAIL-2"),
+        ]
+        for target, login_id in failure_targets:
+            with self.subTest(failure_target=target):
+                with patch(target, side_effect=DatabaseError("simulated VPA queue failure")):
+                    resp = self.client.post(
+                        self.register_url,
+                        data=self._valid_payload(login_id=login_id),
+                        secure=True,
+                    )
+
+                self.assertEqual(resp.status_code, 500)
+                self.assertIn(REGISTRATION_NOT_SUBMITTED_MESSAGE, resp.content.decode("utf-8"))
+
+                account = UserAccount.objects.get(login_id=login_id)
+                self.assertEqual(account.account_status, UserAccount.AccountStatus.PENDING)
+
+                # Pending requester still cannot log in until VPA approves (CON-02)
+                blocked_login = self.client.post(
+                    self.login_url,
+                    data={"login_id": login_id, "passcode": self.requester_passcode},
+                    secure=True,
+                )
+                self.assertEqual(blocked_login.status_code, 401)
+
+    def test_submit_pending_registration_service_layer_behaviors(self) -> None:
+        pending_user = UserAccount.objects.create(
+            login_id="FAC-TC012-SVC",
+            full_name="Prof. Clara Lim",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+        entry = submit_pending_registration_for_vpa_approval(pending_user)
+        self.assertEqual(entry.action, AuditLogEntry.Action.STATUS_CHANGE)
+        self.assertEqual(entry.new_value, UserAccount.AccountStatus.PENDING)
+        self.assertIn(pending_user, list(list_pending_requester_registrations()))
+
+        # DatabaseError keeps status PENDING and raises approval_queue_failed with exact message
+        with patch(
+            "core.approvals.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("queue write failed"),
+        ):
+            with self.assertRaises(RequesterRegistrationError) as ctx:
+                submit_pending_registration_for_vpa_approval(pending_user)
+        self.assertEqual(ctx.exception.error_code, "approval_queue_failed")
+        self.assertEqual(ctx.exception.message, REGISTRATION_NOT_SUBMITTED_MESSAGE)
+        pending_user.refresh_from_db()
+        self.assertEqual(pending_user.account_status, UserAccount.AccountStatus.PENDING)
+
+        # Invalid states (ACTIVE, REJECTED, non-Requester) rejected with invalid_state
+        for account in (
+            self.vpa_user,
+            UserAccount.objects.create(
+                login_id="FAC-TC012-ACT",
+                full_name="Active User",
+                passcode_hash=hash_passcode(self.requester_passcode),
+                role=UserAccount.Role.REQUESTER,
+                affiliation="Faculty Member",
+                account_status=UserAccount.AccountStatus.ACTIVE,
+                is_active=True,
+                office=self.office,
+            ),
+            UserAccount.objects.create(
+                login_id="FAC-TC012-REJ",
+                full_name="Rejected User",
+                passcode_hash=hash_passcode(self.requester_passcode),
+                role=UserAccount.Role.REQUESTER,
+                affiliation="Faculty Member",
+                account_status=UserAccount.AccountStatus.REJECTED,
+                rejection_reason="Not faculty",
+                is_active=True,
+                office=self.office,
+            ),
+        ):
+            with self.subTest(account=account.login_id):
+                with self.assertRaises(RequesterRegistrationError) as ctx_state:
+                    submit_pending_registration_for_vpa_approval(account)
+                self.assertEqual(ctx_state.exception.error_code, "invalid_state")
 

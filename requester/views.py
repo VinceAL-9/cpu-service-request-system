@@ -22,6 +22,7 @@ from requester.services import (
 _REGISTRATION_ERROR_STATUS_MAP: dict[str, int] = {
     "duplicate_faculty_id": 409,
     "student_excluded": 403,
+    "approval_queue_failed": 500,
     "save_failed": 500,
 }
 

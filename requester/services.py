@@ -9,8 +9,9 @@ from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from core.approvals import enqueue_pending_requester_for_vpa_approval
 from core.auth import hash_passcode
-from core.models import NAME_VALIDATOR, Office, UserAccount
+from core.models import NAME_VALIDATOR, AuditLogEntry, Office, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,45 @@ def validate_full_name(value: str) -> str:
 def is_student_affiliation(value: str) -> bool:
     """Return True if an affiliation string indicates a student (CON-004, BR-006)."""
     return bool(STUDENT_AFFILIATION_PATTERN.search(value))
+
+
+def submit_pending_registration_for_vpa_approval(requester: UserAccount) -> AuditLogEntry:
+    """Submit a PENDING requester's registration details to the VPA approval list (FR-012)."""
+    if (
+        requester.pk is None
+        or requester.role != UserAccount.Role.REQUESTER
+        or not requester.is_active
+        or requester.account_status != UserAccount.AccountStatus.PENDING
+    ):
+        raise RequesterRegistrationError(
+            "invalid_state",
+            "Only PENDING requester accounts can be submitted for VPA approval.",
+        )
+
+    try:
+        entry = enqueue_pending_requester_for_vpa_approval(requester)
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to add pending requester registration to VPA approval list",
+            extra={
+                "user_id": requester.user_id,
+                "login_id": requester.login_id,
+            },
+        )
+        raise RequesterRegistrationError(
+            "approval_queue_failed",
+            REGISTRATION_NOT_SUBMITTED_MESSAGE,
+        ) from exc
+
+    logger.info(
+        "Requester registration added to VPA approval list",
+        extra={
+            "user_id": requester.user_id,
+            "login_id": requester.login_id,
+            "audit_log_id": entry.log_id,
+        },
+    )
+    return entry
 
 
 def register_requester(
@@ -154,6 +194,8 @@ def register_requester(
             "save_failed",
             REGISTRATION_NOT_SUBMITTED_MESSAGE,
         ) from exc
+
+    submit_pending_registration_for_vpa_approval(account)
 
     logger.info(
         "Requester registration submitted",
