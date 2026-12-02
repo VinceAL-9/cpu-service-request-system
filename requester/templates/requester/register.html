@@ -3,18 +3,21 @@
 {% block title %}Requester Registration — IF-002{% endblock %}
 
 {% block content %}
-<section aria-labelledby="requester-register-heading">
-    <h2 id="requester-register-heading">Requester Registration</h2>
-    <p>Authorized for Deans, Department Heads, and Faculty Members only. Students are not eligible to register.</p>
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Requester portal · IF-003</p>
+        <h1 id="requester-register-heading">Create your requester account</h1>
+        <p class="page-description">For authorized deans, department heads, and faculty members. Student registrations are not eligible.</p>
+    </div>
+</div>
 
-    {% if error_message %}
-    <p role="alert">{{ error_message }}</p>
-    {% endif %}
+<section class="panel" aria-labelledby="requester-register-heading">
+    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
 
     <form method="post" action="{% url 'requester:register' %}" novalidate>
         {% csrf_token %}
-
-        <div>
+        <div class="form-layout">
+        <div class="field">
             <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
             <input
                 id="{{ form.login_id.id_for_label }}"
@@ -25,11 +28,11 @@
                 required
             >
             {% if form.login_id.errors %}
-            <p role="alert">{{ form.login_id.errors.0 }}</p>
+            <p class="field-error" role="alert">{{ form.login_id.errors.0 }}</p>
             {% endif %}
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.full_name.id_for_label }}">{{ form.full_name.label }}</label>
             <input
                 id="{{ form.full_name.id_for_label }}"
@@ -40,11 +43,11 @@
                 required
             >
             {% if form.full_name.errors %}
-            <p role="alert">{{ form.full_name.errors.0 }}</p>
+            <p class="field-error" role="alert">{{ form.full_name.errors.0 }}</p>
             {% endif %}
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.passcode.id_for_label }}">{{ form.passcode.label }}</label>
             <input
                 id="{{ form.passcode.id_for_label }}"
@@ -57,11 +60,12 @@
                 required
             >
             {% if form.passcode.errors %}
-            <p role="alert">{{ form.passcode.errors.0 }}</p>
+            <p class="field-error" role="alert">{{ form.passcode.errors.0 }}</p>
             {% endif %}
+            <p class="field-hint">Choose exactly 15 characters. Your passcode is stored as a secure hash.</p>
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.affiliation.id_for_label }}">{{ form.affiliation.label }}</label>
             <input
                 id="{{ form.affiliation.id_for_label }}"
@@ -72,26 +76,29 @@
                 required
             >
             {% if form.affiliation.errors %}
-            <p role="alert">{{ form.affiliation.errors.0 }}</p>
+            <p class="field-error" role="alert">{{ form.affiliation.errors.0 }}</p>
             {% endif %}
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
             {{ form.office }}
             {% if form.office.errors %}
-            <p role="alert">{{ form.office.errors.0 }}</p>
+            <p class="field-error" role="alert">{{ form.office.errors.0 }}</p>
             {% endif %}
         </div>
 
-        <div>
+        <div class="field full-width check-row">
             <label for="{{ form.privacy_consent.id_for_label }}">
                 {{ form.privacy_consent }}
                 {{ form.privacy_consent.label }}
             </label>
         </div>
-
-        <button type="submit">Register</button>
+        </div>
+        <div class="form-actions">
+            <button type="submit">Submit registration</button>
+            <a class="button button-secondary" href="{% url 'requester:login' %}">Back to sign in</a>
+        </div>
     </form>
 </section>
 {% endblock %}

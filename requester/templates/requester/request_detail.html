@@ -3,10 +3,24 @@
 {% block title %}Service Request {{ service_request.request_number }} — {{ interface_id }}{% endblock %}
 
 {% block content %}
-<section aria-labelledby="request-detail-heading">
-    <h2 id="request-detail-heading">Service Request {{ service_request.request_number }} ({{ interface_id }})</h2>
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Request details · {{ interface_id }}</p>
+        <h1 id="request-detail-heading">{{ service_request.request_number }}</h1>
+        <p class="page-description">Submitted {{ service_request.submitted_at|date:"M j, Y · g:i A" }}</p>
+    </div>
+    <a class="button button-secondary" href="{% url 'requester:dashboard' %}">Back to my requests</a>
+</div>
 
-    <dl>
+<section class="panel" aria-label="Service request status">
+    <div class="panel-heading">
+        <div>
+            <h2>Request progress</h2>
+            <p class="muted">Track the latest recorded status for this request.</p>
+        </div>
+        <span class="status-pill {% if service_request.status == 'Processed' %}success{% elif service_request.status == 'Declined' %}danger{% else %}warning{% endif %}">{{ service_request.status }}</span>
+    </div>
+    <dl class="definition-list">
         <dt>Request Number</dt>
         <dd>{{ service_request.request_number }}</dd>
 
@@ -38,7 +52,7 @@
         <dd>{{ service_request.status }}</dd>
 
         <dt>Task Status</dt>
-        <dd>{% if service_request.task %}{{ service_request.task.status }}{% else %}Not yet converted{% endif %}</dd>
+        <dd>{% if service_request.task %}<span class="status-pill">{{ service_request.task.status }}</span>{% else %}Not yet converted to a task{% endif %}</dd>
 
         <dt>Submitted At</dt>
         <dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd>
@@ -54,6 +68,5 @@
         {% endwith %}
     </dl>
 
-    <p><a href="{% url 'requester:dashboard' %}">Back to My Requests</a></p>
 </section>
 {% endblock %}
