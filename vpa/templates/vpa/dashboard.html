@@ -91,4 +91,34 @@
     <p>No service units registered yet.</p>
     {% endif %}
 </section>
+
+<section aria-labelledby="held-requests-heading">
+    <h3 id="held-requests-heading">Held Unrouted Service Requests</h3>
+    {% if held_requests %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Request Number</th>
+                <th scope="col">Job Type</th>
+                <th scope="col">Work Category</th>
+                <th scope="col">Building</th>
+                <th scope="col">Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for req in held_requests %}
+            <tr>
+                <td>{{ req.request_number }}</td>
+                <td>{{ req.job_type }}</td>
+                <td>{{ req.work_category }}</td>
+                <td>{{ req.building.name }}</td>
+                <td>{{ req.status }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No held service requests.</p>
+    {% endif %}
+</section>
 {% endblock %}

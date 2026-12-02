@@ -14,7 +14,8 @@ from django.utils import timezone
 
 from core.approvals import list_pending_requester_registrations
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import AuditLogEntry, Unit, UserAccount
+from core.models import AuditLogEntry, ServiceRequest, Unit, UserAccount
+from core.routing import list_held_unrouted_requests
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +322,11 @@ def register_unit(
 def list_pending_requesters() -> QuerySet[UserAccount]:
     """Return active requester accounts awaiting VPA approval (FR-009, FR-012, DR-013)."""
     return list_pending_requester_registrations()
+
+
+def list_held_requests() -> QuerySet[ServiceRequest]:
+    """Return SUBMITTED service requests held awaiting VPA unit routing (FR-017)."""
+    return list_held_unrouted_requests()
 
 
 def approve_requester_registration(

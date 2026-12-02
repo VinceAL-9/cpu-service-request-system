@@ -40,7 +40,7 @@
                 </td>
                 <td>{{ req.details }}</td>
                 <td>{{ req.building.name }}, Room {{ req.room_number }} ({{ req.office.name }})</td>
-                <td>{{ req.unit.name }}</td>
+                <td>{% if req.unit %}{{ req.unit.name }}{% else %}Held (VPA Alerted){% endif %}</td>
                 <td>{{ req.source }}{% if req.is_emergency %} (Emergency){% endif %}</td>
                 <td>{{ req.status }}</td>
                 <td>{% if req.task %}{{ req.task.status }}{% else %}Not yet converted{% endif %}</td>

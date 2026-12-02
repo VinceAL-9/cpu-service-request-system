@@ -107,6 +107,14 @@ CREW_LIST_MAX_PAGE_SIZE = 100
 REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE = 25
 REQUESTER_REQUESTS_MAX_PAGE_SIZE = 100
 
+# Job-type to responsible Service Unit mapping (FR-017, CON-03, DR-068).
+JOB_TYPE_UNIT_MAPPING = {
+    'Carpentry': ('Facilities Maintenance and Services', 'FMS'),
+    'Plumbing': ('Facilities Maintenance and Services', 'FMS'),
+    'Repainting': ('Facilities Maintenance and Services', 'FMS'),
+    'Office Renovation': ('Facilities Maintenance and Services', 'FMS'),
+}
+
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'

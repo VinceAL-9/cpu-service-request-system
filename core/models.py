@@ -300,8 +300,10 @@ class ServiceRequest(models.Model):
     unit = models.ForeignKey(
         Unit,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="service_requests",
-    )  # DR-084
+    )  # DR-084 / FR-017: nullable when held pending VPA unit routing
 
     class Meta:
         db_table = "service_request"

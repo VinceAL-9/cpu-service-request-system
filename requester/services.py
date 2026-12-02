@@ -30,6 +30,11 @@ from core.models import (
     Unit,
     UserAccount,
 )
+from core.routing import (
+    alert_vpa_for_unrouted_request,
+    generate_next_request_number,
+    resolve_responsible_unit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -514,29 +519,10 @@ def list_available_units() -> QuerySet[Unit]:
     return Unit.objects.order_by("name", "unit_id")
 
 
-def _generate_next_request_number(year: int) -> str:
-    """Return the next SR-YYYY-NNNNN identifier for the given year (DR-020)."""
-    prefix = f"SR-{year}-"
-    latest = (
-        ServiceRequest.objects.filter(request_number__startswith=prefix)
-        .order_by("-request_number")
-        .values_list("request_number", flat=True)
-        .first()
-    )
-    if latest is None:
-        next_seq = 1
-    else:
-        try:
-            next_seq = int(latest.rsplit("-", 1)[-1]) + 1
-        except ValueError:
-            next_seq = 1
-    return f"{prefix}{next_seq:05d}"
-
-
 def submit_service_request(
     *,
     requester: UserAccount,
-    unit: Unit | None,
+    unit: Unit | None = None,
     job_type: str,
     work_category: str,
     details: str,
@@ -545,7 +531,7 @@ def submit_service_request(
     building: Building | None,
     other_category_text: str = "",
 ) -> ServiceRequest:
-    """Validate and create a SUBMITTED ServiceRequest for an ACTIVE requester (FR-015, DR-021..025, DR-030, DR-065..067, BR-003)."""
+    """Validate, generate SR-YYYY-NNNNN, route by job_type (or hold & alert VPA), and save SUBMITTED ServiceRequest (FR-015, FR-017, DR-020..025, DR-029..030, DR-065..068, BR-003)."""
     if requester.role != UserAccount.Role.REQUESTER:
         raise PermissionError("Only Requester accounts may submit service requests.")
     if not requester.is_active or requester.account_status != UserAccount.AccountStatus.ACTIVE:
@@ -556,7 +542,7 @@ def submit_service_request(
 
     field_errors: dict[str, str] = {}
 
-    if (
+    if unit is not None and (
         not isinstance(unit, Unit)
         or unit.pk is None
         or not Unit.objects.filter(unit_id=unit.unit_id).exists()
@@ -615,14 +601,15 @@ def submit_service_request(
             field_errors=field_errors,
         )
 
-    assert unit is not None and office is not None and building is not None
+    assert office is not None and building is not None
+    routed_unit = resolve_responsible_unit(normalized_job_type)
 
     max_attempts = 5
     for attempt in range(max_attempts):
         try:
             with transaction.atomic():
                 submitted_at = timezone.now()
-                request_number = _generate_next_request_number(submitted_at.year)
+                request_number = generate_next_request_number(submitted_at.year)
                 service_request = ServiceRequest.objects.create(
                     request_number=request_number,
                     job_type=normalized_job_type,
@@ -637,22 +624,42 @@ def submit_service_request(
                     requester=requester,
                     office=office,
                     building=building,
-                    unit=unit,
+                    unit=routed_unit,
                 )
-                AuditLogEntry.objects.create(
-                    action=AuditLogEntry.Action.STATUS_CHANGE,
-                    old_value="",
-                    new_value=ServiceRequest.Status.SUBMITTED,
-                    reason=f"Service request {service_request.request_number} submitted"[:300],
-                    user=requester,
-                    request=service_request,
-                )
+                if routed_unit is not None:
+                    AuditLogEntry.objects.create(
+                        action=AuditLogEntry.Action.STATUS_CHANGE,
+                        old_value="",
+                        new_value=ServiceRequest.Status.SUBMITTED,
+                        reason=(
+                            f"Service request {service_request.request_number} submitted "
+                            f"and routed to {routed_unit.name}"
+                        )[:300],
+                        user=requester,
+                        request=service_request,
+                    )
+                else:
+                    alert_vpa_for_unrouted_request(service_request)
+                    AuditLogEntry.objects.create(
+                        action=AuditLogEntry.Action.STATUS_CHANGE,
+                        old_value="",
+                        new_value="Held: awaiting VPA routing",
+                        reason=(
+                            f"No registered unit handles job type '{normalized_job_type}'; "
+                            "VPA alerted."
+                        )[:300],
+                        user=requester,
+                        request=service_request,
+                    )
             break
         except IntegrityError as exc:
             if attempt == max_attempts - 1:
                 logger.exception(
                     "Failed to generate unique service request number",
-                    extra={"requester_id": requester.user_id, "unit_id": unit.unit_id},
+                    extra={
+                        "requester_id": requester.user_id,
+                        "unit_id": routed_unit.unit_id if routed_unit else None,
+                    },
                 )
                 raise ServiceRequestSubmissionError(
                     "save_failed",
@@ -661,7 +668,10 @@ def submit_service_request(
         except DatabaseError as exc:
             logger.exception(
                 "Failed to save service request",
-                extra={"requester_id": requester.user_id, "unit_id": unit.unit_id},
+                extra={
+                    "requester_id": requester.user_id,
+                    "unit_id": routed_unit.unit_id if routed_unit else None,
+                },
             )
             raise ServiceRequestSubmissionError(
                 "save_failed",
@@ -674,7 +684,8 @@ def submit_service_request(
             "request_id": service_request.request_id,
             "request_number": service_request.request_number,
             "requester_id": requester.user_id,
-            "unit_id": unit.unit_id,
+            "unit_id": routed_unit.unit_id if routed_unit else None,
+            "held": routed_unit is None,
         },
     )
     return service_request

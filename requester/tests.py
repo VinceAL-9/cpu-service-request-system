@@ -1,6 +1,6 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014, TC-015)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014, TC-015, TC-017)."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 import html
 from unittest.mock import patch
@@ -23,6 +23,7 @@ from core.auth import (
 from core.models import (
     AuditLogEntry,
     Building,
+    Notification,
     Office,
     PlumbingArea,
     RequestPhoto,
@@ -31,6 +32,7 @@ from core.models import (
     Unit,
     UserAccount,
 )
+from core.routing import generate_next_request_number
 from requester.services import (
     AFFILIATION_REQUIRED_MESSAGE,
     AFFILIATION_TOO_LONG_MESSAGE,
@@ -1584,4 +1586,251 @@ class ServiceRequestSubmissionTC015Tests(TestCase):
             )
         self.assertEqual(ctx.exception.error_code, "account_inactive")
         self.assertEqual(ServiceRequest.objects.count(), 0)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class ServiceRequestRoutingTC017Tests(TestCase):
+    """TC-017: Atomic SR-YYYY-NNNNN ID generation, SUBMITTED status, job-type routing, and unmapped hold-and-alert VPA (FR-017, DR-020, DR-029, DR-030, DR-068)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.requester_passcode = "ReqPass#2026!15"
+        self.vpa_passcode = "Vpa#2026!TC017Pass20"
+        self.assertEqual(len(self.vpa_passcode), 20)
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(
+            name="Engineering Building",
+            plumbing_area=PlumbingArea.A,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-TC017",
+            full_name="Engr. Mario Lopez",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.fms_unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            request_form_details="Standard FMS maintenance intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-TC017-01",
+            full_name="Prof. Rosa Aguilar",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-TC017",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester_login_url = reverse("requester:login")
+        self.dashboard_url = reverse("requester:dashboard")
+        self.create_url = reverse("requester:request_create")
+        self.vpa_login_url = reverse("vpa:login")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_requester(self) -> None:
+        resp = self.client.post(
+            self.requester_login_url,
+            data={"login_id": self.requester.login_id, "passcode": self.requester_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc017_generates_sequential_id_sets_submitted_and_routes_by_job_type(self) -> None:
+        # Direct service call without specifying unit routes automatically by job_type
+        sr1 = submit_service_request(
+            requester=self.requester,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair wooden door frame in room 202.",
+            room_number="EB-202",
+            office=self.office,
+            building=self.building,
+        )
+        self.assertEqual(len(sr1.request_number), 13)
+        self.assertRegex(sr1.request_number, r"^SR-\d{4}-00001$")
+        self.assertEqual(sr1.status, ServiceRequest.Status.SUBMITTED)
+        self.assertIsNotNone(sr1.submitted_at)
+        self.assertEqual(sr1.unit_id, self.fms_unit.unit_id)
+
+        # HTTP POST routes all remaining JobTypes to FMS and increments sequence
+        self._login_requester()
+        for seq, job_type in enumerate(
+            (
+                ServiceRequest.JobType.PLUMBING,
+                ServiceRequest.JobType.REPAINTING,
+                ServiceRequest.JobType.OFFICE_RENOVATION,
+            ),
+            start=2,
+        ):
+            with self.subTest(job_type=job_type, seq=seq):
+                resp = self.client.post(
+                    self.create_url,
+                    data={
+                        "unit": str(self.fms_unit.unit_id),
+                        "job_type": job_type,
+                        "work_category": ServiceRequest.WorkCategory.REPAIR,
+                        "other_category_text": "",
+                        "details": f"Standardized request details for {job_type} concern.",
+                        "room_number": f"EB-10{seq}",
+                        "office": str(self.office.office_id),
+                        "building": str(self.building.building_id),
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 302)
+                latest = ServiceRequest.objects.order_by("-request_id").first()
+                assert latest is not None
+                self.assertEqual(len(latest.request_number), 13)
+                self.assertTrue(latest.request_number.endswith(f"-{seq:05d}"))
+                self.assertEqual(latest.status, ServiceRequest.Status.SUBMITTED)
+                self.assertEqual(latest.unit_id, self.fms_unit.unit_id)
+
+        # Year rollover starts at 00001 for the new year
+        next_year = timezone.now().year + 1
+        with patch(
+            "requester.services.timezone.now",
+            return_value=datetime(next_year, 1, 5, 9, 0, tzinfo=dt_timezone.utc),
+        ):
+            sr_next_year = submit_service_request(
+                requester=self.requester,
+                job_type=ServiceRequest.JobType.PLUMBING,
+                work_category=ServiceRequest.WorkCategory.INSPECTION,
+                details="Inspect water line pressure in new wing.",
+                room_number="EB-401",
+                office=self.office,
+                building=self.building,
+            )
+        self.assertEqual(sr_next_year.request_number, f"SR-{next_year}-00001")
+        self.assertEqual(Notification.objects.count(), 0)
+
+    @override_settings(
+        JOB_TYPE_UNIT_MAPPING={
+            ServiceRequest.JobType.CARPENTRY: ("Facilities Maintenance and Services",),
+        }
+    )
+    def test_tc017_unmapped_job_type_holds_request_and_alerts_vpa(self) -> None:
+        self._login_requester()
+        resp = self.client.post(
+            self.create_url,
+            data={
+                "unit": str(self.fms_unit.unit_id),
+                "job_type": ServiceRequest.JobType.OFFICE_RENOVATION,
+                "work_category": ServiceRequest.WorkCategory.INSTALLATION,
+                "other_category_text": "",
+                "details": "Install acoustic panels in dean conference room.",
+                "room_number": "EB-301",
+                "office": str(self.office.office_id),
+                "building": str(self.building.building_id),
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.dashboard_url)
+
+        held = ServiceRequest.objects.get()
+        self.assertRegex(held.request_number, r"^SR-\d{4}-00001$")
+        self.assertEqual(held.status, ServiceRequest.Status.SUBMITTED)
+        self.assertIsNone(held.unit_id)
+
+        # VPA receives in-app notification alert and audit entry records hold
+        notif = Notification.objects.get(user=self.vpa, request=held)
+        self.assertIn(held.request_number, notif.message)
+        self.assertIn(ServiceRequest.JobType.OFFICE_RENOVATION, notif.message)
+
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                new_value="Held: awaiting VPA routing",
+                user=self.requester,
+                request=held,
+            ).exists()
+        )
+
+        # Requester dashboard reflects held state
+        req_dash = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(req_dash.status_code, 200)
+        self.assertIn("Held (VPA Alerted)", req_dash.content.decode("utf-8"))
+
+        # VPA logs in and sees the held request without requester PII (NFR-008)
+        self.client.post(self.logout_url, secure=True)
+        vpa_login = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(vpa_login.status_code, 302)
+
+        vpa_dash = self.client.get(self.vpa_dashboard_url, secure=True)
+        self.assertEqual(vpa_dash.status_code, 200)
+        vpa_body = vpa_dash.content.decode("utf-8")
+        self.assertIn(held.request_number, vpa_body)
+        self.assertIn(ServiceRequest.JobType.OFFICE_RENOVATION, vpa_body)
+        self.assertNotIn(self.requester.full_name, vpa_body)
+        self.assertNotIn(self.requester.login_id, vpa_body)
+
+    def test_tc017_missing_registered_unit_in_db_holds_request_and_alerts_vpa(self) -> None:
+        # Replace FMS unit assignment by creating only an unrelated unit (after deleting FMS isn't needed;
+        # override mapping to point to a non-existent unit name)
+        with override_settings(
+            JOB_TYPE_UNIT_MAPPING={
+                ServiceRequest.JobType.PLUMBING: ("Nonexistent Plumbing Unit",),
+            }
+        ):
+            held = submit_service_request(
+                requester=self.requester,
+                job_type=ServiceRequest.JobType.PLUMBING,
+                work_category=ServiceRequest.WorkCategory.REPAIR,
+                details="Pipe burst outside engineering main lobby.",
+                room_number="EB-100",
+                office=self.office,
+                building=self.building,
+            )
+
+        self.assertIsNone(held.unit_id)
+        self.assertEqual(held.status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(Notification.objects.filter(user=self.vpa, request=held).count(), 1)
+
+    def test_tc017_integrity_error_retry_generates_unique_request_number(self) -> None:
+        real_create = ServiceRequest.objects.create
+        attempts = {"count": 0}
+
+        def flaky_create(*args: object, **kwargs: object) -> ServiceRequest:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise IntegrityError("simulated concurrent request_number collision")
+            return real_create(*args, **kwargs)
+
+        with patch("requester.services.ServiceRequest.objects.create", side_effect=flaky_create):
+            sr = submit_service_request(
+                requester=self.requester,
+                job_type=ServiceRequest.JobType.CARPENTRY,
+                work_category=ServiceRequest.WorkCategory.REPAIR,
+                details="Fix loose wooden handrail on main staircase.",
+                room_number="EB-STAIR",
+                office=self.office,
+                building=self.building,
+            )
+
+        self.assertEqual(attempts["count"], 2)
+        self.assertRegex(sr.request_number, r"^SR-\d{4}-00001$")
+        self.assertEqual(generate_next_request_number(sr.submitted_at.year), f"SR-{sr.submitted_at.year}-00002")
 

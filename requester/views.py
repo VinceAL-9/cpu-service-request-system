@@ -170,10 +170,17 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
         add_never_cache_headers(response)
         return response
 
-    messages.success(
-        request,
-        f"Service request {service_request.request_number} submitted successfully.",
-    )
+    if service_request.unit_id is None:
+        messages.warning(
+            request,
+            f"Service request {service_request.request_number} is held because no registered unit "
+            f"handles '{service_request.job_type}'. The VPA has been alerted.",
+        )
+    else:
+        messages.success(
+            request,
+            f"Service request {service_request.request_number} submitted successfully.",
+        )
     return redirect("requester:dashboard")
 
 
