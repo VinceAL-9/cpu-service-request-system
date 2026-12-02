@@ -21,8 +21,10 @@ from requester.forms import (
 )
 from requester.services import (
     RequesterRegistrationError,
+    ServiceRequestAccessError,
     ServiceRequestSubmissionError,
     authenticate_requester,
+    get_requester_service_request,
     list_requester_service_requests,
     register_requester,
     submit_service_request,
@@ -93,6 +95,36 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
             "user_account": user,
             "request_page": request_page,
             "service_requests": request_page.requests,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_GET
+@role_required(UserAccount.Role.REQUESTER)
+def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-003 / FR-018 / BR-018: View details of a single ServiceRequest strictly owned by the logged-in requester."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        service_request = get_requester_service_request(
+            user,
+            request_id=request_id,
+            path=request.path,
+        )
+    except ServiceRequestAccessError as exc:
+        if exc.error_code == "forbidden":
+            return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+        return plain_text_response(exc.message, status=404, never_cache=True)
+
+    response = render(
+        request,
+        "requester/request_detail.html",
+        {
+            "interface_id": "IF-003",
+            "user_account": user,
+            "service_request": service_request,
         },
         status=200,
     )

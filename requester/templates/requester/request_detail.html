@@ -1,0 +1,59 @@
+{% extends "requester/base.html" %}
+
+{% block title %}Service Request {{ service_request.request_number }} — {{ interface_id }}{% endblock %}
+
+{% block content %}
+<section aria-labelledby="request-detail-heading">
+    <h2 id="request-detail-heading">Service Request {{ service_request.request_number }} ({{ interface_id }})</h2>
+
+    <dl>
+        <dt>Request Number</dt>
+        <dd>{{ service_request.request_number }}</dd>
+
+        <dt>Job Type</dt>
+        <dd>{{ service_request.job_type }}</dd>
+
+        <dt>Work Category</dt>
+        <dd>{{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</dd>
+
+        <dt>Details</dt>
+        <dd>{{ service_request.details }}</dd>
+
+        <dt>Building</dt>
+        <dd>{{ service_request.building.name }}</dd>
+
+        <dt>Room Number</dt>
+        <dd>{{ service_request.room_number }}</dd>
+
+        <dt>Office</dt>
+        <dd>{{ service_request.office.name }}</dd>
+
+        <dt>Assigned Unit</dt>
+        <dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}Held (VPA Alerted){% endif %}</dd>
+
+        <dt>Source</dt>
+        <dd>{{ service_request.source }}{% if service_request.is_emergency %} (Emergency){% endif %}</dd>
+
+        <dt>Request Status</dt>
+        <dd>{{ service_request.status }}</dd>
+
+        <dt>Task Status</dt>
+        <dd>{% if service_request.task %}{{ service_request.task.status }}{% else %}Not yet converted{% endif %}</dd>
+
+        <dt>Submitted At</dt>
+        <dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd>
+
+        {% if service_request.decline_reason %}
+        <dt>Decline Reason</dt>
+        <dd>{{ service_request.decline_reason }}</dd>
+        {% endif %}
+
+        {% with photos=service_request.photos.all %}
+        <dt>Attached Photos</dt>
+        <dd>{{ photos|length }}</dd>
+        {% endwith %}
+    </dl>
+
+    <p><a href="{% url 'requester:dashboard' %}">Back to My Requests</a></p>
+</section>
+{% endblock %}

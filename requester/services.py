@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from core.approvals import enqueue_pending_requester_for_vpa_approval
 from core.auth import (
+    ACCESS_DENIED_MESSAGE,
     hash_passcode,
     record_denied_access,
     verify_dummy_passcode,
@@ -491,6 +492,46 @@ def list_requester_service_requests(
         has_next=page_obj.has_next(),
         page_size=resolved_page_size,
     )
+
+
+class ServiceRequestAccessError(Exception):
+    """Access or lookup error raised when retrieving a requester's service request fails (FR-018, NFR-011)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+def get_requester_service_request(
+    user: UserAccount,
+    *,
+    request_id: int,
+    path: str = "",
+) -> ServiceRequest:
+    """Return a single ServiceRequest strictly owned by user, or audit and deny cross-requester access (FR-018, BR-018, DR-065, NFR-011)."""
+    if user.role != UserAccount.Role.REQUESTER:
+        raise PermissionError("Only Requester accounts can view requester service request details.")
+
+    service_request = (
+        ServiceRequest.objects.select_related("office", "building", "unit", "task")
+        .prefetch_related("photos")
+        .filter(request_id=request_id)
+        .first()
+    )
+    if service_request is None:
+        raise ServiceRequestAccessError("not_found", "Service request not found.")
+
+    if service_request.requester_id != user.user_id:
+        record_denied_access(
+            user=user,
+            path=path or f"/requester/requests/{request_id}/",
+            method="GET",
+            reason=f"Cross-requester IDOR access denied for request_id={request_id}",
+        )
+        raise ServiceRequestAccessError("forbidden", ACCESS_DENIED_MESSAGE)
+
+    return service_request
 
 
 class ServiceRequestSubmissionError(Exception):

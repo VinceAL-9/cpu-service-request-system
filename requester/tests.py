@@ -1,4 +1,4 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014, TC-015, TC-017)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014, TC-015, TC-017, TC-018)."""
 
 from datetime import date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
@@ -59,8 +59,10 @@ from requester.services import (
     UNIT_REQUIRED_MESSAGE,
     WORK_CATEGORY_REQUIRED_MESSAGE,
     RequesterRegistrationError,
+    ServiceRequestAccessError,
     ServiceRequestSubmissionError,
     get_requester_office,
+    get_requester_service_request,
     list_requester_service_requests,
     register_requester,
     submit_pending_registration_for_vpa_approval,
@@ -1833,4 +1835,262 @@ class ServiceRequestRoutingTC017Tests(TestCase):
         self.assertEqual(attempts["count"], 2)
         self.assertRegex(sr.request_number, r"^SR-\d{4}-00001$")
         self.assertEqual(generate_next_request_number(sr.submitted_at.year), f"SR-{sr.submitted_at.year}-00002")
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterPrivacyIsolationTC018Tests(TestCase):
+    """TC-018: Requester privacy isolation and anti-IDOR enforcement across list and detail views (FR-018, BR-018, DR-065, NFR-011)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "ReqPass#2026!15"
+        passcode_hash = hash_passcode(self.passcode)
+
+        self.office_a = Office.objects.create(name="College of Arts and Sciences")
+        self.office_b = Office.objects.create(name="College of Pharmacy")
+        self.building = Building.objects.create(
+            name="Old Valentine Hall",
+            plumbing_area=PlumbingArea.A,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-TC018",
+            full_name="Engr. Mario Lopez",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            request_form_details="Standard FMS maintenance intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester_a = UserAccount.objects.create(
+            login_id="FAC-TC018-A",
+            full_name="Prof. Alice Santos",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office_a,
+        )
+        self.requester_b = UserAccount.objects.create(
+            login_id="FAC-TC018-B",
+            full_name="Prof. Bruno Mercado",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Department Head",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office_b,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-TC018",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.req_a = ServiceRequest.objects.create(
+            request_number="SR-2026-00301",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Alice private office door lock repair details.",
+            room_number="OVH-101",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester_a,
+            office=self.office_a,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.req_b = ServiceRequest.objects.create(
+            request_number="SR-2026-00302",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPLACEMENT,
+            details="Bruno confidential laboratory sink valve replacement.",
+            room_number="OVH-209",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester_b,
+            office=self.office_b,
+            building=self.building,
+            unit=self.unit,
+        )
+
+        self.requester_login_url = reverse("requester:login")
+        self.core_login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.dashboard_url = reverse("requester:dashboard")
+        self.detail_a_url = reverse(
+            "requester:request_detail",
+            kwargs={"request_id": self.req_a.request_id},
+        )
+        self.detail_b_url = reverse(
+            "requester:request_detail",
+            kwargs={"request_id": self.req_b.request_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_requester(self, login_id: str) -> None:
+        resp = self.client.post(
+            self.requester_login_url,
+            data={"login_id": login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc018_dashboard_shows_only_logged_in_requesters_own_submissions(self) -> None:
+        self._login_requester(self.requester_a.login_id)
+        resp_a = self.client.get(
+            f"{self.dashboard_url}?requester_id={self.requester_b.user_id}&user_id={self.requester_b.user_id}",
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp_a.status_code, 200)
+        body_a = resp_a.content.decode("utf-8")
+        self.assertIn(self.req_a.request_number, body_a)
+        self.assertIn(self.detail_a_url, body_a)
+        self.assertNotIn(self.req_b.request_number, body_a)
+        self.assertNotIn(self.req_b.details, body_a)
+        self.assertNotIn(self.detail_b_url, body_a)
+
+        self.client.post(self.logout_url, secure=True)
+        self._login_requester(self.requester_b.login_id)
+        resp_b = self.client.get(
+            f"{self.dashboard_url}?requester_id={self.requester_a.user_id}",
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp_b.status_code, 200)
+        body_b = resp_b.content.decode("utf-8")
+        self.assertIn(self.req_b.request_number, body_b)
+        self.assertIn(self.detail_b_url, body_b)
+        self.assertNotIn(self.req_a.request_number, body_b)
+        self.assertNotIn(self.req_a.details, body_b)
+        self.assertNotIn(self.detail_a_url, body_b)
+
+    def test_tc018_requester_can_open_own_request_detail_only(self) -> None:
+        self._login_requester(self.requester_a.login_id)
+        own_resp = self.client.get(
+            self.detail_a_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(own_resp.status_code, 200)
+        self.assertIn("no-store", own_resp.get("Cache-Control", ""))
+        own_body = own_resp.content.decode("utf-8")
+        self.assertIn("IF-003", own_body)
+        self.assertIn(self.req_a.request_number, own_body)
+        self.assertIn(self.req_a.details, own_body)
+        self.assertIn("OVH-101", own_body)
+
+    def test_tc018_cross_requester_idor_access_is_denied_and_audited(self) -> None:
+        # Requester A attempts direct URL tampering to Requester B's request
+        self._login_requester(self.requester_a.login_id)
+        before_a = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+            user=self.requester_a,
+        ).count()
+
+        idor_a = self.client.get(
+            self.detail_b_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(idor_a.status_code, 403)
+        self.assertEqual(idor_a.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertNotIn(self.req_b.request_number, idor_a.content.decode("utf-8"))
+        self.assertNotIn(self.req_b.details, idor_a.content.decode("utf-8"))
+        self.assertEqual(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.requester_a,
+                new_value=self.detail_b_url,
+            ).count(),
+            before_a + 1,
+        )
+
+        # Symmetric check: Requester B attempts to access Requester A's request
+        self.client.post(self.logout_url, secure=True)
+        self._login_requester(self.requester_b.login_id)
+        idor_b = self.client.get(
+            self.detail_a_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(idor_b.status_code, 403)
+        self.assertEqual(idor_b.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.requester_b,
+                new_value=self.detail_a_url,
+            ).exists()
+        )
+
+    def test_tc018_not_found_unauthenticated_and_cross_role_guards_on_detail_route(self) -> None:
+        # Unauthenticated redirects to login
+        anon = self.client.get(self.detail_a_url, secure=True)
+        self.assertEqual(anon.status_code, 302)
+        self.assertEqual(anon["Location"], self.core_login_url)
+
+        # Non-Requester (VPA / Unit Staff) receives 403 + DENIED_ACCESS audit log
+        for staff in (self.vpa, self.supervisor):
+            with self.subTest(role=staff.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.core_login_url,
+                    data={"login_id": staff.login_id, "passcode": self.passcode},
+                    secure=True,
+                )
+                denied = self.client.get(self.detail_a_url, secure=True)
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(denied.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                        user=staff,
+                        new_value=self.detail_a_url,
+                    ).exists()
+                )
+
+        # Missing request_id returns 404 for authenticated requester
+        self.client.post(self.logout_url, secure=True)
+        self._login_requester(self.requester_a.login_id)
+        missing_url = reverse("requester:request_detail", kwargs={"request_id": 999999})
+        missing = self.client.get(missing_url, secure=True)
+        self.assertEqual(missing.status_code, 404)
+
+    def test_tc018_service_layer_enforces_strict_ownership(self) -> None:
+        own = get_requester_service_request(
+            self.requester_a,
+            request_id=self.req_a.request_id,
+        )
+        self.assertEqual(own.request_id, self.req_a.request_id)
+
+        with self.assertRaises(ServiceRequestAccessError) as ctx_forbidden:
+            get_requester_service_request(
+                self.requester_a,
+                request_id=self.req_b.request_id,
+            )
+        self.assertEqual(ctx_forbidden.exception.error_code, "forbidden")
+        self.assertEqual(ctx_forbidden.exception.message, ACCESS_DENIED_MESSAGE)
+
+        with self.assertRaises(ServiceRequestAccessError) as ctx_missing:
+            get_requester_service_request(
+                self.requester_a,
+                request_id=999999,
+            )
+        self.assertEqual(ctx_missing.exception.error_code, "not_found")
+
+        with self.assertRaises(PermissionError):
+            get_requester_service_request(
+                self.vpa,
+                request_id=self.req_a.request_id,
+            )
 

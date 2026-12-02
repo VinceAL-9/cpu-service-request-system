@@ -33,7 +33,7 @@
         <tbody>
             {% for req in service_requests %}
             <tr>
-                <td>{{ req.request_number }}</td>
+                <td><a href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a></td>
                 <td>{{ req.job_type }}</td>
                 <td>
                     {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}
