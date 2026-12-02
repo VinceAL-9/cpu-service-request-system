@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Requester Web Interface (IF-002){% endblock %}</title>
+</head>
+<body>
+    <header>
+        <h1>Requester Web Interface (IF-002)</h1>
+    </header>
+
+    <main>
+        {% if messages %}
+        <section aria-label="Status Messages">
+            {% for message in messages %}
+            <p role="status">{{ message }}</p>
+            {% endfor %}
+        </section>
+        {% endif %}
+
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

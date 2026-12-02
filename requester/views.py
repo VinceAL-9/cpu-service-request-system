@@ -1,11 +1,58 @@
-"""HTTP views for the Requester user-class application (IF-003)."""
+"""HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011, FR-012)."""
 
+from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
-from django.views.decorators.http import require_GET
+from django.shortcuts import redirect, render
+from django.utils.cache import add_never_cache_headers
+from django.views.decorators.http import require_GET, require_http_methods
 
-from core.auth import role_required
+from core.auth import (
+    ACCESS_DENIED_MESSAGE,
+    record_denied_access,
+    role_required,
+)
 from core.models import UserAccount
-from core.responses import render_role_screen
+from core.responses import plain_text_response, render_role_screen
+from requester.forms import RequesterRegistrationForm
+from requester.services import (
+    RequesterRegistrationError,
+    register_requester,
+)
+
+_REGISTRATION_ERROR_STATUS_MAP: dict[str, int] = {
+    "duplicate_faculty_id": 409,
+    "student_excluded": 403,
+    "save_failed": 500,
+}
+
+
+def _first_form_error_message(form: RequesterRegistrationForm) -> str:
+    """Return the first validation error message from form errors."""
+    for field_errors in form.errors.values():
+        if field_errors:
+            return str(field_errors[0])
+    return "Invalid registration submission."
+
+
+def _render_register_page(
+    request: HttpRequest,
+    *,
+    form: RequesterRegistrationForm,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    response = render(
+        request,
+        "requester/register.html",
+        {
+            "interface_id": "IF-002",
+            "form": form,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
 
 
 @require_GET
@@ -14,3 +61,56 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-003: Requester role landing screen."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return render_role_screen(user, interface_id="IF-003")
+
+
+@require_http_methods(["GET", "POST"])
+def requester_register_view(request: HttpRequest) -> HttpResponse:
+    """IF-002 / UC-08 / FR-011 / FR-012: Public registration screen for authorized faculty."""
+    existing_user: UserAccount | None = getattr(request, "user_account", None)
+    if existing_user is not None:
+        if existing_user.role == UserAccount.Role.REQUESTER:
+            return redirect("requester:dashboard")
+        record_denied_access(
+            user=existing_user,
+            path=request.path,
+            method=request.method or "GET",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        return _render_register_page(request, form=RequesterRegistrationForm(), status=200)
+
+    form = RequesterRegistrationForm(request.POST)
+    if not form.is_valid():
+        status_code = _REGISTRATION_ERROR_STATUS_MAP.get(form.error_code, 400)
+        return _render_register_page(
+            request,
+            form=form,
+            error_message=_first_form_error_message(form),
+            status=status_code,
+        )
+
+    try:
+        account = register_requester(
+            login_id=form.cleaned_data["login_id"],
+            full_name=form.cleaned_data["full_name"],
+            passcode=form.cleaned_data["passcode"],
+            affiliation=form.cleaned_data["affiliation"],
+            office=form.cleaned_data["office"],
+            privacy_consent=bool(form.cleaned_data.get("privacy_consent", False)),
+        )
+    except RequesterRegistrationError as exc:
+        status_code = _REGISTRATION_ERROR_STATUS_MAP.get(exc.error_code, 400)
+        return _render_register_page(
+            request,
+            form=form,
+            error_message=exc.message,
+            status=status_code,
+        )
+
+    messages.success(
+        request,
+        f"Registration submitted for '{account.full_name}' ({account.login_id}). "
+        "Your account is PENDING VPA approval.",
+    )
+    return redirect("requester:register")

@@ -1,6 +1,170 @@
 """Requester domain services communicating strictly through core models."""
 
-from core.models import Office, UserAccount
+import logging
+import re
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import DatabaseError, IntegrityError, transaction
+from django.db.models import QuerySet
+from django.utils import timezone
+
+from core.auth import hash_passcode
+from core.models import NAME_VALIDATOR, Office, UserAccount
+
+logger = logging.getLogger(__name__)
+
+REQUESTER_PASSCODE_LENGTH: int = getattr(settings, "REQUESTER_PASSCODE_LENGTH", 15)
+FACULTY_ID_MAX_LENGTH = 20
+FULL_NAME_MAX_LENGTH = 100
+AFFILIATION_MAX_LENGTH = 100
+STUDENT_AFFILIATION_PATTERN = re.compile(
+    r"\b(students?|undergraduates?|freshm[ae]n|sophomores?|pupils?)\b",
+    re.IGNORECASE,
+)
+
+FACULTY_ID_REQUIRED_MESSAGE = "Faculty ID is required."
+FACULTY_ID_TOO_LONG_MESSAGE = "Faculty ID must be at most 20 characters."
+DUPLICATE_FACULTY_ID_MESSAGE = "An account with this Faculty ID already exists."
+FULL_NAME_REQUIRED_MESSAGE = "Full name is required."
+FULL_NAME_TOO_LONG_MESSAGE = "Full name must be at most 100 characters."
+FULL_NAME_INVALID_MESSAGE = "Full name may only contain letters, spaces, periods, and hyphens."
+PASSCODE_LENGTH_MESSAGE = "Passcode must be exactly 15 characters long."
+AFFILIATION_REQUIRED_MESSAGE = "Affiliation is required."
+AFFILIATION_TOO_LONG_MESSAGE = "Affiliation must be at most 100 characters."
+STUDENT_EXCLUDED_MESSAGE = (
+    "Students are not eligible to register. "
+    "Only deans, department heads, and faculty members may register."
+)
+OFFICE_REQUIRED_MESSAGE = "Please select a valid office."
+REGISTRATION_NOT_SUBMITTED_MESSAGE = "Registration not submitted. Try again."
+
+
+class RequesterRegistrationError(Exception):
+    """Domain or persistence error raised when requester registration fails (FR-011, FR-012)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+def _get_requester_passcode_length() -> int:
+    return int(getattr(settings, "REQUESTER_PASSCODE_LENGTH", REQUESTER_PASSCODE_LENGTH))
+
+
+def list_available_offices() -> QuerySet[Office]:
+    """Return university offices ordered for requester registration selection (DR-063)."""
+    return Office.objects.order_by("name", "office_id")
+
+
+def validate_full_name(value: str) -> str:
+    """Validate DR-010 full name characters and ensure at least one letter."""
+    normalized = value.strip()
+    if not normalized:
+        raise RequesterRegistrationError("full_name_required", FULL_NAME_REQUIRED_MESSAGE)
+    if len(normalized) > FULL_NAME_MAX_LENGTH:
+        raise RequesterRegistrationError("full_name_too_long", FULL_NAME_TOO_LONG_MESSAGE)
+    try:
+        NAME_VALIDATOR(normalized)
+    except ValidationError as exc:
+        raise RequesterRegistrationError("full_name_invalid", FULL_NAME_INVALID_MESSAGE) from exc
+    if not re.search(r"[A-Za-z]", normalized):
+        raise RequesterRegistrationError("full_name_invalid", FULL_NAME_INVALID_MESSAGE)
+    return normalized
+
+
+def is_student_affiliation(value: str) -> bool:
+    """Return True if an affiliation string indicates a student (CON-004, BR-006)."""
+    return bool(STUDENT_AFFILIATION_PATTERN.search(value))
+
+
+def register_requester(
+    *,
+    login_id: str,
+    full_name: str,
+    passcode: str,
+    affiliation: str,
+    office: Office | None,
+    privacy_consent: bool = False,
+) -> UserAccount:
+    """Validate and register a PENDING Requester account with a salted passcode hash (FR-011, FR-012, NFR-005)."""
+    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
+    if not normalized_login_id:
+        raise RequesterRegistrationError("faculty_id_required", FACULTY_ID_REQUIRED_MESSAGE)
+    if len(normalized_login_id) > FACULTY_ID_MAX_LENGTH:
+        raise RequesterRegistrationError("faculty_id_too_long", FACULTY_ID_TOO_LONG_MESSAGE)
+
+    raw_full_name = full_name if isinstance(full_name, str) else ""
+    normalized_full_name = validate_full_name(raw_full_name)
+
+    expected_passcode_length = _get_requester_passcode_length()
+    if not isinstance(passcode, str) or len(passcode) != expected_passcode_length:
+        raise RequesterRegistrationError("invalid_passcode_length", PASSCODE_LENGTH_MESSAGE)
+
+    normalized_affiliation = affiliation.strip() if isinstance(affiliation, str) else ""
+    if not normalized_affiliation:
+        raise RequesterRegistrationError("affiliation_required", AFFILIATION_REQUIRED_MESSAGE)
+    if len(normalized_affiliation) > AFFILIATION_MAX_LENGTH:
+        raise RequesterRegistrationError("affiliation_too_long", AFFILIATION_TOO_LONG_MESSAGE)
+    if is_student_affiliation(normalized_affiliation):
+        raise RequesterRegistrationError("student_excluded", STUDENT_EXCLUDED_MESSAGE)
+
+    if (
+        not isinstance(office, Office)
+        or office.pk is None
+        or not Office.objects.filter(office_id=office.office_id).exists()
+    ):
+        raise RequesterRegistrationError("office_required", OFFICE_REQUIRED_MESSAGE)
+
+    if UserAccount.objects.filter(login_id__iexact=normalized_login_id).exists():
+        raise RequesterRegistrationError("duplicate_faculty_id", DUPLICATE_FACULTY_ID_MESSAGE)
+
+    passcode_hash = hash_passcode(passcode)
+
+    try:
+        with transaction.atomic():
+            account = UserAccount.objects.create(
+                login_id=normalized_login_id,
+                full_name=normalized_full_name,
+                passcode_hash=passcode_hash,
+                role=UserAccount.Role.REQUESTER,
+                affiliation=normalized_affiliation,
+                account_status=UserAccount.AccountStatus.PENDING,
+                is_active=True,
+                office=office,
+                unit=None,
+                rejection_reason="",
+                privacy_consent_at=timezone.now() if privacy_consent else None,
+            )
+    except IntegrityError as exc:
+        raise RequesterRegistrationError(
+            "duplicate_faculty_id",
+            DUPLICATE_FACULTY_ID_MESSAGE,
+        ) from exc
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save requester registration",
+            extra={
+                "login_id": normalized_login_id,
+                "office_id": office.office_id,
+            },
+        )
+        raise RequesterRegistrationError(
+            "save_failed",
+            REGISTRATION_NOT_SUBMITTED_MESSAGE,
+        ) from exc
+
+    logger.info(
+        "Requester registration submitted",
+        extra={
+            "user_id": account.user_id,
+            "login_id": account.login_id,
+            "office_id": office.office_id,
+            "account_status": account.account_status,
+        },
+    )
+    return account
 
 
 def get_requester_office(user: UserAccount) -> Office | None:

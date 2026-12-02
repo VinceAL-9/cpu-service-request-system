@@ -94,6 +94,9 @@ VPA_PASSCODE_LENGTH = 20
 VPA_COOLDOWN_SECONDS = 5
 VPA_COOLDOWN_CACHE_TTL = 60
 
+# Requester registration & passcode configuration (FR-011, DR-081, NFR-005).
+REQUESTER_PASSCODE_LENGTH = 15
+
 # Crew roster pagination bounds.
 CREW_LIST_DEFAULT_PAGE_SIZE = 25
 CREW_LIST_MAX_PAGE_SIZE = 100

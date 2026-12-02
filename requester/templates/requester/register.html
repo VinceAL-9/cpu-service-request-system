@@ -1,0 +1,97 @@
+{% extends "requester/base.html" %}
+
+{% block title %}Requester Registration — IF-002{% endblock %}
+
+{% block content %}
+<section aria-labelledby="requester-register-heading">
+    <h2 id="requester-register-heading">Requester Registration</h2>
+    <p>Authorized for Deans, Department Heads, and Faculty Members only. Students are not eligible to register.</p>
+
+    {% if error_message %}
+    <p role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <form method="post" action="{% url 'requester:register' %}" novalidate>
+        {% csrf_token %}
+
+        <div>
+            <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
+            <input
+                id="{{ form.login_id.id_for_label }}"
+                name="{{ form.login_id.html_name }}"
+                type="text"
+                maxlength="20"
+                value="{{ form.login_id.value|default_if_none:'' }}"
+                required
+            >
+            {% if form.login_id.errors %}
+            <p role="alert">{{ form.login_id.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div>
+            <label for="{{ form.full_name.id_for_label }}">{{ form.full_name.label }}</label>
+            <input
+                id="{{ form.full_name.id_for_label }}"
+                name="{{ form.full_name.html_name }}"
+                type="text"
+                maxlength="100"
+                value="{{ form.full_name.value|default_if_none:'' }}"
+                required
+            >
+            {% if form.full_name.errors %}
+            <p role="alert">{{ form.full_name.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div>
+            <label for="{{ form.passcode.id_for_label }}">{{ form.passcode.label }}</label>
+            <input
+                id="{{ form.passcode.id_for_label }}"
+                name="{{ form.passcode.html_name }}"
+                type="password"
+                minlength="15"
+                maxlength="15"
+                autocomplete="new-password"
+                value=""
+                required
+            >
+            {% if form.passcode.errors %}
+            <p role="alert">{{ form.passcode.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div>
+            <label for="{{ form.affiliation.id_for_label }}">{{ form.affiliation.label }}</label>
+            <input
+                id="{{ form.affiliation.id_for_label }}"
+                name="{{ form.affiliation.html_name }}"
+                type="text"
+                maxlength="100"
+                value="{{ form.affiliation.value|default_if_none:'' }}"
+                required
+            >
+            {% if form.affiliation.errors %}
+            <p role="alert">{{ form.affiliation.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div>
+            <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
+            {{ form.office }}
+            {% if form.office.errors %}
+            <p role="alert">{{ form.office.errors.0 }}</p>
+            {% endif %}
+        </div>
+
+        <div>
+            <label for="{{ form.privacy_consent.id_for_label }}">
+                {{ form.privacy_consent }}
+                {{ form.privacy_consent.label }}
+            </label>
+        </div>
+
+        <button type="submit">Register</button>
+    </form>
+</section>
+{% endblock %}
