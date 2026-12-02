@@ -1,4 +1,4 @@
-"""HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011, FR-012)."""
+"""HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011 to FR-014)."""
 
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
@@ -13,11 +13,12 @@ from core.auth import (
     role_required,
 )
 from core.models import UserAccount
-from core.responses import plain_text_response, render_role_screen
+from core.responses import plain_text_response
 from requester.forms import RequesterLoginForm, RequesterRegistrationForm
 from requester.services import (
     RequesterRegistrationError,
     authenticate_requester,
+    list_requester_service_requests,
     register_requester,
 )
 
@@ -58,12 +59,39 @@ def _render_register_page(
     return response
 
 
+def _parse_positive_int(raw_value: str | None, default: int | None) -> int | None:
+    """Parse a positive integer query parameter or return default."""
+    if raw_value is None:
+        return default
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
 @require_GET
 @role_required(UserAccount.Role.REQUESTER)
 def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """IF-003: Requester role landing screen."""
+    """IF-003 / FR-014: Requester role landing screen with submitted service request list."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    return render_role_screen(user, interface_id="IF-003")
+    page = _parse_positive_int(request.GET.get("page"), 1) or 1
+    page_size = _parse_positive_int(request.GET.get("page_size"), None)
+    request_page = list_requester_service_requests(user, page=page, page_size=page_size)
+
+    response = render(
+        request,
+        "requester/dashboard.html",
+        {
+            "interface_id": "IF-003",
+            "user_account": user,
+            "request_page": request_page,
+            "service_requests": request_page.requests,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
 
 
 @require_http_methods(["GET", "POST"])

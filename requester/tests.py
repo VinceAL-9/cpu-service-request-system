@@ -1,6 +1,7 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013, TC-014)."""
 
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -18,7 +19,17 @@ from core.auth import (
     hash_passcode,
     verify_passcode,
 )
-from core.models import AuditLogEntry, Office, UserAccount
+from core.models import (
+    AuditLogEntry,
+    Building,
+    Office,
+    PlumbingArea,
+    RequestPhoto,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
 from requester.services import (
     AFFILIATION_REQUIRED_MESSAGE,
     AFFILIATION_TOO_LONG_MESSAGE,
@@ -36,6 +47,7 @@ from requester.services import (
     STUDENT_EXCLUDED_MESSAGE,
     RequesterRegistrationError,
     get_requester_office,
+    list_requester_service_requests,
     register_requester,
     submit_pending_registration_for_vpa_approval,
 )
@@ -903,4 +915,272 @@ class RequesterLoginTC013Tests(TestCase):
                 new_value=self.requester_login_url,
             ).exists()
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterDashboardTC014Tests(TestCase):
+    """TC-014: Logged-in requester views own submitted requests with complete details/statuses or empty list (FR-014, FR-018, BR-011, BR-018)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "ReqPass#2026!15"
+        passcode_hash = hash_passcode(self.passcode)
+
+        self.office = Office.objects.create(name="College of Computer Studies")
+        self.other_office = Office.objects.create(name="College of Law")
+        self.building = Building.objects.create(
+            name="Uy Building",
+            plumbing_area=PlumbingArea.A,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-TC014",
+            full_name="Engr. Noel Garcia",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            request_form_details="Standard FMS maintenance intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-TC014-01",
+            full_name="Prof. Liza Mendoza",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.empty_requester = UserAccount.objects.create(
+            login_id="FAC-TC014-02",
+            full_name="Prof. Marco Villanueva",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Department Head",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.other_office,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-TC014",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.login_url = reverse("requester:login")
+        self.dashboard_url = reverse("requester:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_requester(self, login_id: str) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc014_requester_views_all_own_requests_with_complete_details_and_statuses(self) -> None:
+        now = timezone.now()
+        sr_submitted = ServiceRequest.objects.create(
+            request_number="SR-2026-00101",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Leaking faucet in faculty lounge sink.",
+            room_number="UB-201",
+            source=ServiceRequest.Source.WEB,
+            is_emergency=False,
+            status=ServiceRequest.Status.SUBMITTED,
+            submitted_at=now - timedelta(hours=3),
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        sr_processed = ServiceRequest.objects.create(
+            request_number="SR-2026-00102",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPLACEMENT,
+            details="Broken cabinet hinges in laboratory room.",
+            room_number="UB-305",
+            source=ServiceRequest.Source.WEB,
+            is_emergency=False,
+            status=ServiceRequest.Status.PROCESSED,
+            submitted_at=now - timedelta(hours=2),
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Replace cabinet hinges",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1200.00"),
+            planned_start=date(2026, 12, 3),
+            planned_end=date(2026, 12, 4),
+            status=Task.Status.IN_PROGRESS,
+            request=sr_processed,
+        )
+        RequestPhoto.objects.create(
+            file_type=RequestPhoto.FileType.JPG,
+            file_size_kb=256,
+            image_url="https://example.com/photo1.jpg",
+            request=sr_processed,
+        )
+        sr_declined = ServiceRequest.objects.create(
+            request_number="SR-2026-00103",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.OTHERS,
+            other_category_text="Partition realignment",
+            details="Requesting full office partition reconfiguration.",
+            room_number="UB-102",
+            source=ServiceRequest.Source.WEB,
+            is_emergency=False,
+            status=ServiceRequest.Status.DECLINED,
+            decline_reason="Deferred to next fiscal quarter.",
+            submitted_at=now - timedelta(hours=1),
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        # Another requester's request must NEVER appear (FR-018, BR-18)
+        ServiceRequest.objects.create(
+            request_number="SR-2026-00999",
+            job_type=ServiceRequest.JobType.REPAINTING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repaint hallway near moot court.",
+            room_number="CL-101",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.empty_requester,
+            office=self.other_office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+        self._login_requester(self.requester.login_id)
+        with self.assertNumQueries(5):
+            resp = self.client.get(
+                self.dashboard_url,
+                secure=True,
+                headers={"X-Forwarded-Proto": "https"},
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("no-store", resp.get("Cache-Control", ""))
+        body = resp.content.decode("utf-8")
+        self.assertIn("IF-003", body)
+        self.assertNotIn("IF-001", body)
+        self.assertNotIn("IF-002", body)
+
+        for req in (sr_submitted, sr_processed, sr_declined):
+            self.assertIn(req.request_number, body)
+            self.assertIn(req.job_type, body)
+            self.assertIn(req.work_category, body)
+            self.assertIn(req.details, body)
+            self.assertIn(req.room_number, body)
+            self.assertIn(req.status, body)
+
+        self.assertIn("Uy Building", body)
+        self.assertIn("College of Computer Studies", body)
+        self.assertIn("Facilities Maintenance and Services", body)
+        self.assertIn("Not yet converted", body)
+        self.assertIn("In Progress", body)
+        self.assertIn("Partition realignment", body)
+        self.assertIn("Deferred to next fiscal quarter.", body)
+        self.assertIn("Photos: 1", body)
+        self.assertNotIn("SR-2026-00999", body)
+        self.assertNotIn("Repaint hallway near moot court.", body)
+
+    def test_tc014_empty_request_list_keeps_interface_layout_intact(self) -> None:
+        ServiceRequest.objects.create(
+            request_number="SR-2026-00888",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Other requester request that must stay hidden.",
+            room_number="UB-110",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+        self._login_requester(self.empty_requester.login_id)
+        resp = self.client.get(
+            self.dashboard_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("no-store", resp.get("Cache-Control", ""))
+        body = resp.content.decode("utf-8")
+        self.assertIn("IF-003", body)
+        self.assertNotIn("IF-001", body)
+        self.assertNotIn("IF-002", body)
+        self.assertIn("My Submitted Service Requests", body)
+        self.assertIn("No service requests submitted yet.", body)
+        self.assertIn("Log Out", body)
+        self.assertNotIn("SR-2026-00888", body)
+
+    def test_tc014_pagination_and_service_role_enforcement(self) -> None:
+        now = timezone.now()
+        for idx in range(1, 4):
+            ServiceRequest.objects.create(
+                request_number=f"SR-2026-0020{idx}",
+                job_type=ServiceRequest.JobType.CARPENTRY,
+                work_category=ServiceRequest.WorkCategory.REPAIR,
+                details=f"Repair chair set number {idx} in room.",
+                room_number=f"UB-40{idx}",
+                status=ServiceRequest.Status.SUBMITTED,
+                submitted_at=now + timedelta(minutes=idx),
+                requester=self.requester,
+                office=self.office,
+                building=self.building,
+                unit=self.unit,
+            )
+
+        self._login_requester(self.requester.login_id)
+        page1 = self.client.get(
+            f"{self.dashboard_url}?page=1&page_size=2",
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(page1.status_code, 200)
+        body1 = page1.content.decode("utf-8")
+        self.assertIn("SR-2026-00203", body1)
+        self.assertIn("SR-2026-00202", body1)
+        self.assertNotIn("SR-2026-00201", body1)
+        self.assertIn("Page 1 of 2 (3 total)", body1)
+
+        page2 = self.client.get(
+            f"{self.dashboard_url}?page=2&page_size=2",
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(page2.status_code, 200)
+        body2 = page2.content.decode("utf-8")
+        self.assertIn("SR-2026-00201", body2)
+        self.assertIn("Page 2 of 2 (3 total)", body2)
+
+        # Invalid/oversized query params clamp or fall back safely
+        invalid_params = self.client.get(
+            f"{self.dashboard_url}?page=abc&page_size=99999",
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(invalid_params.status_code, 200)
+
+        with self.assertRaises(PermissionError):
+            list_requester_service_requests(self.vpa)
 

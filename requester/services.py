@@ -9,6 +9,7 @@ import re
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -20,7 +21,7 @@ from core.auth import (
     verify_dummy_passcode,
     verify_passcode,
 )
-from core.models import NAME_VALIDATOR, AuditLogEntry, Office, UserAccount
+from core.models import NAME_VALIDATOR, AuditLogEntry, Office, ServiceRequest, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,12 @@ REQUESTER_PASSCODE_LENGTH: int = getattr(settings, "REQUESTER_PASSCODE_LENGTH", 
 REQUESTER_COOLDOWN_SECONDS: int = getattr(settings, "REQUESTER_COOLDOWN_SECONDS", 5)
 REQUESTER_COOLDOWN_CACHE_TTL: int = getattr(settings, "REQUESTER_COOLDOWN_CACHE_TTL", 60)
 _REQUESTER_COOLDOWN_CACHE_PREFIX = "requester_login_cooldown"
+REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE: int = getattr(
+    settings, "REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE", 25
+)
+REQUESTER_REQUESTS_MAX_PAGE_SIZE: int = getattr(
+    settings, "REQUESTER_REQUESTS_MAX_PAGE_SIZE", 100
+)
 FACULTY_ID_MAX_LENGTH = 20
 FULL_NAME_MAX_LENGTH = 100
 AFFILIATION_MAX_LENGTH = 100
@@ -401,4 +408,55 @@ def authenticate_requester(
         cooldown_remaining_seconds=0,
         error_code="",
         message="",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RequesterRequestListPage:
+    """Bounded page of service requests submitted by a Requester (FR-014, FR-018)."""
+
+    requests: tuple[ServiceRequest, ...]
+    total_count: int
+    page_number: int
+    total_pages: int
+    has_previous: bool
+    has_next: bool
+    page_size: int
+
+
+def list_requester_service_requests(
+    user: UserAccount,
+    *,
+    page: int = 1,
+    page_size: int | None = None,
+) -> RequesterRequestListPage:
+    """Return a bounded, owner-scoped page of ServiceRequests submitted by user (FR-014, FR-018, BR-11, BR-18)."""
+    if user.role != UserAccount.Role.REQUESTER:
+        raise PermissionError("Only Requester accounts can list their submitted service requests.")
+
+    default_size = int(
+        getattr(settings, "REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE", REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE)
+    )
+    max_size = int(
+        getattr(settings, "REQUESTER_REQUESTS_MAX_PAGE_SIZE", REQUESTER_REQUESTS_MAX_PAGE_SIZE)
+    )
+    resolved_page_size = default_size if page_size is None or page_size <= 0 else min(page_size, max_size)
+
+    queryset = (
+        ServiceRequest.objects.select_related("office", "building", "unit", "task")
+        .prefetch_related("photos")
+        .filter(requester=user)
+        .order_by("-submitted_at", "-request_id")
+    )
+    paginator = Paginator(queryset, resolved_page_size)
+    page_obj = paginator.get_page(page)
+
+    return RequesterRequestListPage(
+        requests=tuple(page_obj.object_list),
+        total_count=paginator.count,
+        page_number=page_obj.number,
+        total_pages=paginator.num_pages,
+        has_previous=page_obj.has_previous(),
+        has_next=page_obj.has_next(),
+        page_size=resolved_page_size,
     )

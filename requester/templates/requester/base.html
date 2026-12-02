@@ -3,11 +3,22 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Requester Web Interface (IF-002){% endblock %}</title>
+    <title>{% block title %}Requester Web Interface ({{ interface_id|default:'IF-002' }}){% endblock %}</title>
 </head>
 <body>
     <header>
-        <h1>Requester Web Interface (IF-002)</h1>
+        <h1>Requester Web Interface ({{ interface_id|default:'IF-002' }})</h1>
+        {% if request.user_account %}
+        <nav aria-label="Requester Navigation">
+            <ul>
+                <li><a href="{% url 'requester:dashboard' %}">Dashboard</a></li>
+            </ul>
+            <form method="post" action="{% url 'core:logout' %}">
+                {% csrf_token %}
+                <button type="submit">Log Out</button>
+            </form>
+        </nav>
+        {% endif %}
     </header>
 
     <main>

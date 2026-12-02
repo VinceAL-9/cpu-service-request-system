@@ -1,0 +1,73 @@
+{% extends "requester/base.html" %}
+
+{% block title %}Requester Portal — {{ interface_id }}{% endblock %}
+
+{% block content %}
+<section aria-labelledby="requester-dashboard-heading">
+    <h2 id="requester-dashboard-heading">Requester Portal ({{ interface_id }})</h2>
+    <p>Signed in as: {{ user_account.full_name }} ({{ user_account.login_id }} — {{ user_account.role }})</p>
+    {% if user_account.office %}
+    <p>Office: {{ user_account.office.name }}</p>
+    {% endif %}
+</section>
+
+<section aria-labelledby="my-requests-heading">
+    <h3 id="my-requests-heading">My Submitted Service Requests</h3>
+    {% if service_requests %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Request Number</th>
+                <th scope="col">Job Type</th>
+                <th scope="col">Work Category</th>
+                <th scope="col">Details</th>
+                <th scope="col">Location</th>
+                <th scope="col">Unit</th>
+                <th scope="col">Source</th>
+                <th scope="col">Request Status</th>
+                <th scope="col">Task Status</th>
+                <th scope="col">Submitted At</th>
+                <th scope="col">Notes / Photos</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for req in service_requests %}
+            <tr>
+                <td>{{ req.request_number }}</td>
+                <td>{{ req.job_type }}</td>
+                <td>
+                    {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}
+                </td>
+                <td>{{ req.details }}</td>
+                <td>{{ req.building.name }}, Room {{ req.room_number }} ({{ req.office.name }})</td>
+                <td>{{ req.unit.name }}</td>
+                <td>{{ req.source }}{% if req.is_emergency %} (Emergency){% endif %}</td>
+                <td>{{ req.status }}</td>
+                <td>{% if req.task %}{{ req.task.status }}{% else %}Not yet converted{% endif %}</td>
+                <td>{{ req.submitted_at|date:"Y-m-d H:i" }}</td>
+                <td>
+                    {% if req.decline_reason %}Decline reason: {{ req.decline_reason }}{% endif %}
+                    {% with photo_count=req.photos.all|length %}
+                    {% if photo_count > 0 %}{% if req.decline_reason %} | {% endif %}Photos: {{ photo_count }}{% endif %}
+                    {% endwith %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if request_page.total_pages > 1 %}
+    <nav aria-label="Pagination">
+        <p>Page {{ request_page.page_number }} of {{ request_page.total_pages }} ({{ request_page.total_count }} total)</p>
+        {% if request_page.has_previous %}
+        <a href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
+        {% endif %}
+        {% if request_page.has_next %}
+        <a href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
+        {% endif %}
+    </nav>
+    {% endif %}
+    {% else %}
+    <p>No service requests submitted yet.</p>
+    {% endif %}
+</section>
+{% endblock %}
