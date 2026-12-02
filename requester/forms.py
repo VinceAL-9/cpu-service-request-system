@@ -26,6 +26,23 @@ from requester.services import (
 )
 
 
+class RequesterLoginForm(forms.Form):
+    """Validate requester faculty ID and 15-character passcode submission (FR-013, DR-081)."""
+
+    login_id = forms.CharField(
+        max_length=FACULTY_ID_MAX_LENGTH,
+        strip=True,
+        required=False,
+        label="Faculty ID",
+    )
+    passcode = forms.CharField(
+        required=False,
+        strip=False,
+        label="15-Character Passcode",
+        widget=forms.PasswordInput(render_value=False),
+    )
+
+
 class RequesterRegistrationForm(forms.Form):
     """Validate requester self-registration inputs (FR-011, DR-010 to DR-013, DR-063, DR-081, DR-082, CON-004, BR-006)."""
 

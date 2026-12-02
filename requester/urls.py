@@ -8,5 +8,6 @@ app_name = "requester"
 
 urlpatterns = [
     path("", views.requester_dashboard_view, name="dashboard"),
+    path("login/", views.requester_login_view, name="login"),
     path("register/", views.requester_register_view, name="register"),
 ]

@@ -1,21 +1,33 @@
 """Requester domain services communicating strictly through core models."""
 
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 import logging
+import math
 import re
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.approvals import enqueue_pending_requester_for_vpa_approval
-from core.auth import hash_passcode
+from core.auth import (
+    hash_passcode,
+    record_denied_access,
+    verify_dummy_passcode,
+    verify_passcode,
+)
 from core.models import NAME_VALIDATOR, AuditLogEntry, Office, UserAccount
 
 logger = logging.getLogger(__name__)
 
 REQUESTER_PASSCODE_LENGTH: int = getattr(settings, "REQUESTER_PASSCODE_LENGTH", 15)
+REQUESTER_COOLDOWN_SECONDS: int = getattr(settings, "REQUESTER_COOLDOWN_SECONDS", 5)
+REQUESTER_COOLDOWN_CACHE_TTL: int = getattr(settings, "REQUESTER_COOLDOWN_CACHE_TTL", 60)
+_REQUESTER_COOLDOWN_CACHE_PREFIX = "requester_login_cooldown"
 FACULTY_ID_MAX_LENGTH = 20
 FULL_NAME_MAX_LENGTH = 100
 AFFILIATION_MAX_LENGTH = 100
@@ -216,3 +228,177 @@ def get_requester_office(user: UserAccount) -> Office | None:
     if user.office_id is None:
         return None
     return user.office
+
+
+@dataclass(frozen=True, slots=True)
+class RequesterAuthResult:
+    """Outcome of a Requester faculty ID and 15-character passcode authentication attempt."""
+
+    authenticated: bool
+    user: UserAccount | None
+    cooldown_remaining_seconds: int
+    error_code: str
+    message: str
+
+
+def _get_requester_cooldown_seconds() -> int:
+    return int(getattr(settings, "REQUESTER_COOLDOWN_SECONDS", REQUESTER_COOLDOWN_SECONDS))
+
+
+def _get_requester_cooldown_cache_ttl() -> int:
+    return int(getattr(settings, "REQUESTER_COOLDOWN_CACHE_TTL", REQUESTER_COOLDOWN_CACHE_TTL))
+
+
+def _requester_cooldown_cache_key(account_key: str) -> str:
+    return f"{_REQUESTER_COOLDOWN_CACHE_PREFIX}:{account_key}"
+
+
+def get_requester_cooldown_remaining(account_key: str) -> int:
+    """Return whole seconds remaining in an active Requester login cooldown, or 0."""
+    cache_key = _requester_cooldown_cache_key(account_key)
+    cooldown_until: datetime | None = cache.get(cache_key)
+    if cooldown_until is None:
+        return 0
+
+    now = timezone.now()
+    remaining_seconds = (cooldown_until - now).total_seconds()
+    if remaining_seconds <= 0:
+        cache.delete(cache_key)
+        return 0
+    return max(1, math.ceil(remaining_seconds))
+
+
+def trigger_requester_cooldown(account_key: str) -> int:
+    """Start the configured login cooldown for the given Requester account key."""
+    cooldown_seconds = _get_requester_cooldown_seconds()
+    cooldown_until = timezone.now() + timedelta(seconds=cooldown_seconds)
+    cache.set(
+        _requester_cooldown_cache_key(account_key),
+        cooldown_until,
+        timeout=_get_requester_cooldown_cache_ttl(),
+    )
+    return cooldown_seconds
+
+
+def clear_requester_cooldown(account_key: str) -> None:
+    """Clear any stored Requester cooldown state for the given account key."""
+    cache.delete(_requester_cooldown_cache_key(account_key))
+
+
+def authenticate_requester(
+    *,
+    login_id: str,
+    passcode: str,
+    path: str = "/requester/login/",
+) -> RequesterAuthResult:
+    """Authenticate an ACTIVE Requester by faculty ID and 15-character passcode with 5-second cooldown (FR-013, CON-002, NFR-005, NFR-010)."""
+    passcode_length = _get_requester_passcode_length()
+    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
+
+    user: UserAccount | None = None
+    if normalized_login_id:
+        user = (
+            UserAccount.objects.select_related("unit", "office")
+            .filter(
+                login_id=normalized_login_id,
+                role=UserAccount.Role.REQUESTER,
+            )
+            .first()
+        )
+
+    account_key = (
+        str(user.user_id)
+        if user is not None
+        else f"missing:{normalized_login_id.lower() or 'blank'}"
+    )
+
+    remaining = get_requester_cooldown_remaining(account_key)
+    if remaining > 0:
+        logger.warning(
+            "Requester login blocked by active cooldown",
+            extra={
+                "account_key": account_key,
+                "cooldown_remaining_seconds": remaining,
+                "path": path,
+            },
+        )
+        return RequesterAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=remaining,
+            error_code="cooldown_active",
+            message=f"Too many attempts. Please wait {remaining} second(s) before trying again.",
+        )
+
+    if not normalized_login_id or not isinstance(passcode, str) or len(passcode) != passcode_length:
+        verify_dummy_passcode(passcode if isinstance(passcode, str) and passcode else "invalid")
+        cooldown_seconds = trigger_requester_cooldown(account_key)
+        if user is not None:
+            record_denied_access(
+                user=user,
+                path=path,
+                method="POST",
+                reason=f"Requester login failed: passcode must be exactly {passcode_length} characters.",
+            )
+        return RequesterAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=cooldown_seconds,
+            error_code="invalid_length",
+            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
+        )
+
+    if user is None:
+        verify_dummy_passcode(passcode)
+        cooldown_seconds = trigger_requester_cooldown(account_key)
+        return RequesterAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=cooldown_seconds,
+            error_code="invalid_credentials",
+            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
+        )
+
+    if not verify_passcode(passcode, user.passcode_hash):
+        cooldown_seconds = trigger_requester_cooldown(account_key)
+        record_denied_access(
+            user=user,
+            path=path,
+            method="POST",
+            reason="Requester login failed: passcode mismatch.",
+        )
+        return RequesterAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=cooldown_seconds,
+            error_code="invalid_credentials",
+            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
+        )
+
+    if not user.is_active or user.account_status != UserAccount.AccountStatus.ACTIVE:
+        cooldown_seconds = trigger_requester_cooldown(account_key)
+        record_denied_access(
+            user=user,
+            path=path,
+            method="POST",
+            reason=(
+                f"Requester login failed: account status is {user.account_status} "
+                f"(is_active={user.is_active})."
+            ),
+        )
+        return RequesterAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=cooldown_seconds,
+            error_code="account_inactive",
+            message=f"Account is not active. Please wait {cooldown_seconds} seconds before trying again.",
+        )
+
+    clear_requester_cooldown(account_key)
+    return RequesterAuthResult(
+        authenticated=True,
+        user=user,
+        cooldown_remaining_seconds=0,
+        error_code="",
+        message="",
+    )

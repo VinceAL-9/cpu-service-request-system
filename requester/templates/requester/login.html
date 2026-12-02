@@ -1,0 +1,47 @@
+{% extends "requester/base.html" %}
+
+{% block title %}Requester Login — IF-002{% endblock %}
+
+{% block content %}
+<section aria-labelledby="requester-login-heading">
+    <h2 id="requester-login-heading">Requester Login</h2>
+
+    {% if error_message %}
+    <p role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <form method="post" action="{% url 'requester:login' %}" novalidate>
+        {% csrf_token %}
+
+        <div>
+            <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
+            <input
+                id="{{ form.login_id.id_for_label }}"
+                name="{{ form.login_id.html_name }}"
+                type="text"
+                maxlength="20"
+                autocomplete="username"
+                value="{{ form.login_id.value|default_if_none:'' }}"
+                required
+            >
+        </div>
+
+        <div>
+            <label for="{{ form.passcode.id_for_label }}">{{ form.passcode.label }}</label>
+            <input
+                id="{{ form.passcode.id_for_label }}"
+                name="{{ form.passcode.html_name }}"
+                type="password"
+                maxlength="15"
+                autocomplete="current-password"
+                value=""
+                required
+            >
+        </div>
+
+        <button type="submit">Log In</button>
+    </form>
+
+    <p><a href="{% url 'requester:register' %}">Register a Requester account</a></p>
+</section>
+{% endblock %}

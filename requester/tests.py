@@ -1,11 +1,14 @@
-"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012)."""
+"""Unit tests for the Requester user-class application (IF-002 / IF-003, TC-011, TC-012, TC-013)."""
 
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError
+from django.http import HttpResponse
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from core.approvals import list_pending_requester_registrations
 from core.auth import (
@@ -28,6 +31,8 @@ from requester.services import (
     OFFICE_REQUIRED_MESSAGE,
     PASSCODE_LENGTH_MESSAGE,
     REGISTRATION_NOT_SUBMITTED_MESSAGE,
+    REQUESTER_COOLDOWN_SECONDS,
+    REQUESTER_PASSCODE_LENGTH,
     STUDENT_EXCLUDED_MESSAGE,
     RequesterRegistrationError,
     get_requester_office,
@@ -643,4 +648,259 @@ class RequesterVPAApprovalSubmissionTC012Tests(TestCase):
                 with self.assertRaises(RequesterRegistrationError) as ctx_state:
                     submit_pending_registration_for_vpa_approval(account)
                 self.assertEqual(ctx_state.exception.error_code, "invalid_state")
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterLoginTC013Tests(TestCase):
+    """TC-013: Requester login with faculty ID, 15-char passcode, ACTIVE status, and 5-second cooldown (FR-013, CON-002, NFR-005, NFR-010)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.valid_passcode = "ReqPass#2026!15"
+        self.assertEqual(len(self.valid_passcode), REQUESTER_PASSCODE_LENGTH)
+
+        self.office = Office.objects.create(name="College of Education")
+        self.active_requester = UserAccount.objects.create(
+            login_id="FAC-TC013-ACT",
+            full_name="Prof. Elena Cruz",
+            passcode_hash=hash_passcode(self.valid_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.pending_requester = UserAccount.objects.create(
+            login_id="FAC-TC013-PEN",
+            full_name="Prof. Mateo Lim",
+            passcode_hash=hash_passcode(self.valid_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+        self.rejected_requester = UserAccount.objects.create(
+            login_id="FAC-TC013-REJ",
+            full_name="Prof. Sofia Tan",
+            passcode_hash=hash_passcode(self.valid_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.REJECTED,
+            rejection_reason="Unverified faculty ID",
+            is_active=True,
+            office=self.office,
+        )
+        self.inactive_requester = UserAccount.objects.create(
+            login_id="FAC-TC013-OFF",
+            full_name="Prof. Marco Diaz",
+            passcode_hash=hash_passcode(self.valid_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty Member",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=False,
+            office=self.office,
+        )
+        self.vpa_passcode = "Vpa#2026!TC013Pass20"
+        self.vpa_user = UserAccount.objects.create(
+            login_id="VPA-TC013",
+            full_name="Dr. Ramon Sy",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_passcode = "UnitPass#202615"
+        self.unit_staff = UserAccount.objects.create(
+            login_id="UNIT-TC013",
+            full_name="Ana Reyes",
+            passcode_hash=hash_passcode(self.unit_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.requester_login_url = reverse("requester:login")
+        self.requester_dashboard_url = reverse("requester:dashboard")
+        self.core_login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _submit_login(self, login_id: str, passcode: str) -> HttpResponse:
+        return self.client.post(
+            self.requester_login_url,
+            data={"login_id": login_id, "passcode": passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+
+    def test_tc013_active_requester_authenticates_and_opens_requester_interface(self) -> None:
+        self.assertEqual(self.requester_login_url, "/requester/login/")
+        self.assertEqual(self.requester_dashboard_url, "/requester/")
+
+        get_resp = self.client.get(self.requester_login_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertIn("no-store", get_resp.get("Cache-Control", ""))
+        self.assertIn("IF-002", get_resp.content.decode("utf-8"))
+
+        login_resp = self._submit_login(self.active_requester.login_id, self.valid_passcode)
+        self.assertEqual(login_resp.status_code, 302)
+        self.assertEqual(login_resp["Location"], self.requester_dashboard_url)
+        self.assertEqual(
+            self.client.session.get(SESSION_USER_ID_KEY),
+            self.active_requester.user_id,
+        )
+
+        dashboard_resp = self.client.get(
+            self.requester_dashboard_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(dashboard_resp.status_code, 200)
+        self.assertIn("IF-003", dashboard_resp.content.decode("utf-8"))
+
+        revisit_resp = self.client.get(self.requester_login_url, secure=True)
+        self.assertEqual(revisit_resp.status_code, 302)
+        self.assertEqual(revisit_resp["Location"], self.requester_dashboard_url)
+
+    def test_tc013_wrong_passcode_lengths_deny_and_enforce_5s_cooldown(self) -> None:
+        for bad_passcode in ("", "ShortPass12345", "TooLongPasscode1"):
+            with self.subTest(passcode_len=len(bad_passcode)):
+                self.client.post(self.logout_url, secure=True)
+                cache.clear()
+                t0 = timezone.now()
+                with patch("requester.services.timezone.now", return_value=t0):
+                    resp = self._submit_login(self.active_requester.login_id, bad_passcode)
+                    self.assertEqual(resp.status_code, 401)
+                    self.assertEqual(resp.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+                    if bad_passcode:
+                        self.assertNotIn(bad_passcode, resp.content.decode("utf-8"))
+
+                    blocked = self._submit_login(self.active_requester.login_id, self.valid_passcode)
+                    self.assertEqual(blocked.status_code, 429)
+                    self.assertEqual(blocked.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+
+                with patch(
+                    "requester.services.timezone.now",
+                    return_value=t0 + timedelta(seconds=REQUESTER_COOLDOWN_SECONDS),
+                ):
+                    allowed = self._submit_login(self.active_requester.login_id, self.valid_passcode)
+                    self.assertEqual(allowed.status_code, 302)
+                    self.assertEqual(allowed["Location"], self.requester_dashboard_url)
+
+    def test_tc013_mismatched_15_char_passcode_denies_audits_and_enforces_5s_cooldown(self) -> None:
+        wrong_15_char = "Wrong15CharPass"
+        self.assertEqual(len(wrong_15_char), REQUESTER_PASSCODE_LENGTH)
+
+        t0 = timezone.now()
+        before_audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+            user=self.active_requester,
+        ).count()
+
+        with patch("requester.services.timezone.now", return_value=t0):
+            resp = self._submit_login(self.active_requester.login_id, wrong_15_char)
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+            self.assertNotIn(wrong_15_char, resp.content.decode("utf-8"))
+
+        self.assertEqual(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.active_requester,
+            ).count(),
+            before_audit + 1,
+        )
+
+        with patch("requester.services.timezone.now", return_value=t0 + timedelta(seconds=4)):
+            still_blocked = self._submit_login(self.active_requester.login_id, self.valid_passcode)
+            self.assertEqual(still_blocked.status_code, 429)
+            self.assertEqual(still_blocked.headers.get("Retry-After"), "1")
+
+        with patch(
+            "requester.services.timezone.now",
+            return_value=t0 + timedelta(seconds=REQUESTER_COOLDOWN_SECONDS),
+        ):
+            allowed = self._submit_login(self.active_requester.login_id, self.valid_passcode)
+            self.assertEqual(allowed.status_code, 302)
+            self.assertEqual(allowed["Location"], self.requester_dashboard_url)
+
+    def test_tc013_nonexistent_faculty_id_denies_and_enforces_5s_cooldown(self) -> None:
+        t0 = timezone.now()
+        with patch("requester.services.timezone.now", return_value=t0):
+            resp = self._submit_login("NONEXISTENT-999", self.valid_passcode)
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+
+            blocked = self._submit_login("NONEXISTENT-999", self.valid_passcode)
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+
+        with patch(
+            "requester.services.timezone.now",
+            return_value=t0 + timedelta(seconds=REQUESTER_COOLDOWN_SECONDS),
+        ):
+            after_cooldown = self._submit_login("NONEXISTENT-999", self.valid_passcode)
+            self.assertEqual(after_cooldown.status_code, 401)
+            self.assertEqual(after_cooldown.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+
+    def test_tc013_pending_rejected_and_deactivated_requesters_are_denied_with_cooldown(self) -> None:
+        for account in (self.pending_requester, self.rejected_requester, self.inactive_requester):
+            with self.subTest(login_id=account.login_id, status=account.account_status, is_active=account.is_active):
+                cache.clear()
+                t0 = timezone.now()
+                before_audit = AuditLogEntry.objects.filter(
+                    action=AuditLogEntry.Action.DENIED_ACCESS,
+                    user=account,
+                ).count()
+
+                with patch("requester.services.timezone.now", return_value=t0):
+                    resp = self._submit_login(account.login_id, self.valid_passcode)
+                    self.assertEqual(resp.status_code, 401)
+                    self.assertEqual(resp.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+                    self.assertNotIn(SESSION_USER_ID_KEY, self.client.session)
+
+                    blocked = self._submit_login(account.login_id, self.valid_passcode)
+                    self.assertEqual(blocked.status_code, 429)
+                    self.assertEqual(blocked.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+
+                self.assertEqual(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                        user=account,
+                    ).count(),
+                    before_audit + 1,
+                )
+
+    def test_tc013_role_isolation_on_requester_login_route(self) -> None:
+        # Non-Requester credentials submitted on /requester/login/ are denied with cooldown
+        for non_req_id, non_req_pw in (
+            (self.vpa_user.login_id, self.vpa_passcode),
+            (self.unit_staff.login_id, self.unit_passcode),
+        ):
+            with self.subTest(non_req_id=non_req_id):
+                cache.clear()
+                resp = self._submit_login(non_req_id, non_req_pw)
+                self.assertEqual(resp.status_code, 401)
+                self.assertEqual(resp.headers.get("Retry-After"), str(REQUESTER_COOLDOWN_SECONDS))
+                self.assertNotIn(SESSION_USER_ID_KEY, self.client.session)
+
+        # Authenticated VPA or Unit Staff visiting /requester/login/ receives 403 Access denied + audit
+        self.client.post(
+            self.core_login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.unit_passcode},
+            secure=True,
+        )
+        denied = self.client.get(self.requester_login_url, secure=True)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.unit_staff,
+                new_value=self.requester_login_url,
+            ).exists()
+        )
 

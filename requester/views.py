@@ -8,14 +8,16 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
+    login_user,
     record_denied_access,
     role_required,
 )
 from core.models import UserAccount
 from core.responses import plain_text_response, render_role_screen
-from requester.forms import RequesterRegistrationForm
+from requester.forms import RequesterLoginForm, RequesterRegistrationForm
 from requester.services import (
     RequesterRegistrationError,
+    authenticate_requester,
     register_requester,
 )
 
@@ -62,6 +64,75 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-003: Requester role landing screen."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return render_role_screen(user, interface_id="IF-003")
+
+
+@require_http_methods(["GET", "POST"])
+def requester_login_view(request: HttpRequest) -> HttpResponse:
+    """IF-002 / FR-013 / UC-15: Authenticate an ACTIVE Requester with faculty ID and 15-character passcode."""
+    existing_user: UserAccount | None = getattr(request, "user_account", None)
+    if existing_user is not None:
+        if existing_user.role == UserAccount.Role.REQUESTER:
+            return redirect("requester:dashboard")
+        record_denied_access(
+            user=existing_user,
+            path=request.path,
+            method=request.method or "GET",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        response = render(
+            request,
+            "requester/login.html",
+            {
+                "interface_id": "IF-002",
+                "form": RequesterLoginForm(),
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = RequesterLoginForm(request.POST)
+    if not form.is_valid():
+        response = render(
+            request,
+            "requester/login.html",
+            {
+                "interface_id": "IF-002",
+                "form": form,
+                "error_message": "Invalid login request.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    result = authenticate_requester(
+        login_id=form.cleaned_data.get("login_id", ""),
+        passcode=form.cleaned_data.get("passcode", ""),
+        path=request.path,
+    )
+    if result.authenticated and result.user is not None:
+        login_user(request, result.user)
+        return redirect("requester:dashboard")
+
+    status_code = 429 if result.error_code == "cooldown_active" else 401
+    response = render(
+        request,
+        "requester/login.html",
+        {
+            "interface_id": "IF-002",
+            "form": form,
+            "error_message": result.message,
+        },
+        status=status_code,
+    )
+    if result.cooldown_remaining_seconds > 0:
+        response["Retry-After"] = str(result.cooldown_remaining_seconds)
+    add_never_cache_headers(response)
+    return response
 
 
 @require_http_methods(["GET", "POST"])
