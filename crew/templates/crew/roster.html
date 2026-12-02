@@ -1,0 +1,86 @@
+{% extends "requester/base.html" %}
+
+{% block title %}Crew Roster{% endblock %}
+
+{% block content %}
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Team directory</p>
+        <h1>Crew roster</h1>
+        <p class="page-description">View maintenance crew available to your authorized scope.</p>
+    </div>
+    <a class="button button-secondary" href="{% if user_account.role == 'VPA' %}{% url 'vpa:dashboard' %}{% else %}{% url 'unit:dashboard' %}{% endif %}">Back to dashboard</a>
+</div>
+
+<section class="panel" aria-labelledby="crew-roster-heading">
+    <div class="panel-heading">
+        <div>
+            <h2 id="crew-roster-heading">Crew members</h2>
+            {% if page %}<p class="muted">Total: {{ page.total }} · Showing {{ page.items|length }} · Limit: {{ page.limit }} · Offset: {{ page.offset }}</p>{% endif %}
+        </div>
+    </div>
+    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
+    <form class="filter-form" method="get" action="{% url 'crew:dashboard' %}">
+        <div class="field">
+            <label for="{{ form.status.id_for_label }}">Availability</label>
+            {{ form.status }}
+        </div>
+        <div class="field">
+            <label for="{{ form.trade.id_for_label }}">Trade</label>
+            {{ form.trade }}
+        </div>
+        <div class="field">
+            <label for="{{ form.limit.id_for_label }}">Rows per page</label>
+            {{ form.limit }}
+        </div>
+        <input type="hidden" name="offset" value="0">
+        <button type="submit">Apply filters</button>
+        <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Clear</a>
+    </form>
+
+    {% if page and page.items %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Crew member</th>
+                    <th scope="col">Trade</th>
+                    <th scope="col">Level</th>
+                    <th scope="col">Availability</th>
+                    <th scope="col">Service unit</th>
+                    <th scope="col">Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for member in page.items %}
+                <tr>
+                    <td><strong>{{ member.full_name }}</strong><br><span class="muted">Crew #{{ member.crew_id }}</span></td>
+                    <td>{{ member.trade }}</td>
+                    <td>{{ member.maintenance_level }}</td>
+                    <td><span class="status-pill {% if member.status == 'Available' %}success{% elif member.status == 'Unavailable' %}danger{% else %}warning{% endif %}">{{ member.status }}</span></td>
+                    <td>{{ member.unit.name }}</td>
+                    <td><a href="{% url 'crew:detail' member.crew_id %}">View details</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% elif page %}
+    <div class="empty-state"><strong>No crew members match these filters</strong>Try changing the availability or trade filters.</div>
+    {% endif %}
+
+    {% if page %}
+    <nav class="pagination" aria-label="Crew roster pagination">
+        <p>Showing {{ page.items|length }} of {{ page.total }} crew members</p>
+        <div class="form-actions">
+            {% if page.offset > 0 %}
+            <a class="button button-secondary" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ previous_offset }}">Previous</a>
+            {% endif %}
+            {% if next_offset < page.total %}
+            <a class="button button-secondary" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ next_offset }}">Next</a>
+            {% endif %}
+        </div>
+    </nav>
+    {% endif %}
+</section>
+{% endblock %}
