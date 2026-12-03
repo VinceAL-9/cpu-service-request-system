@@ -1,11 +1,22 @@
 """Unit tests for the Unit user-class application (IF-002)."""
 
+from datetime import date
+from decimal import Decimal
+
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, Unit, UserAccount
-from unit.services import get_assigned_unit
+from core.models import (
+    AuditLogEntry,
+    Building,
+    Office,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
+from unit.services import get_assigned_unit, list_unit_tasks
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -83,3 +94,86 @@ class UnitApplicationTests(TestCase):
         self.assertEqual(get_assigned_unit(self.unit_staff), self.unit)
         with self.assertRaises(PermissionError):
             get_assigned_unit(self.requester)
+
+    def test_task_list_sorts_by_priority_then_planned_start(self) -> None:
+        office = Office.objects.create(name="Finance Office")
+        building = Building.objects.create(name="Main Building")
+
+        lower_priority_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Lower priority task in this unit.",
+            room_number="101",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+        earlier_tied_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90002",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Earlier tied task in this unit.",
+            room_number="102",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+        later_tied_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90003",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Later tied task in this unit.",
+            room_number="103",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+
+        lower = Task.objects.create(
+            description="Lower priority",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=2,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 11, 1),
+            planned_end=date(2026, 11, 2),
+            request=lower_priority_request,
+        )
+        later = Task.objects.create(
+            description="Later tied",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=4,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 10),
+            planned_end=date(2026, 12, 11),
+            request=later_tied_request,
+        )
+        earlier = Task.objects.create(
+            description="Earlier tied",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=4,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 1),
+            planned_end=date(2026, 12, 2),
+            request=earlier_tied_request,
+        )
+
+        tasks = list(list_unit_tasks(self.unit_staff))
+        self.assertEqual(tasks, [earlier, later, lower])
+
+        self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        response = self.client.get(self.unit_dashboard_url, secure=True)
+        body = response.content.decode("utf-8")
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(body.index("Earlier tied"), body.index("Later tied"))
+        self.assertLess(body.index("Later tied"), body.index("Lower priority"))

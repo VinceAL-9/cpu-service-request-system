@@ -1,0 +1,47 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Unit Staff Task Dashboard — {{ interface_id }}{% endblock %}
+
+{% block content %}
+<section aria-labelledby="unit-dashboard-heading">
+    <h2 id="unit-dashboard-heading">Unit Staff Task Dashboard ({{ interface_id }})</h2>
+    <p>Signed in as: {{ user_account.full_name }} ({{ user_account.login_id }} — {{ user_account.role }})</p>
+    {% if assigned_unit %}
+    <p>Assigned unit: {{ assigned_unit.name }}</p>
+    {% endif %}
+</section>
+
+<section aria-labelledby="task-list-heading">
+    <h3 id="task-list-heading">Prioritized Task List</h3>
+    {% if tasks %}
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">Priority</th>
+                <th scope="col">Planned Start</th>
+                <th scope="col">Planned End</th>
+                <th scope="col">Request</th>
+                <th scope="col">Description</th>
+                <th scope="col">Urgency</th>
+                <th scope="col">Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for task in tasks %}
+            <tr>
+                <td>P{{ task.priority_level }}</td>
+                <td>{{ task.planned_start|date:"Y-m-d" }}</td>
+                <td>{{ task.planned_end|date:"Y-m-d" }}</td>
+                <td>{{ task.request.request_number }}</td>
+                <td>{{ task.description }}</td>
+                <td>{{ task.urgency }}</td>
+                <td>{{ task.status }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No tasks assigned to this unit.</p>
+    {% endif %}
+</section>
+{% endblock %}
