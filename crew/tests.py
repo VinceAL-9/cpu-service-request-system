@@ -18,7 +18,7 @@ class CrewApplicationTests(TestCase):
     """Verify Crew routes, unit-level object authorization, filtering, and pagination."""
 
     def setUp(self) -> None:
-        self.passcode = "CrewPass#2026"
+        self.passcode = "CrewPass#2026!!"
         passcode_hash = hash_passcode(self.passcode)
 
         self.vpa = UserAccount.objects.create(
