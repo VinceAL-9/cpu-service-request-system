@@ -26,7 +26,7 @@ cpu-service-request-system/
 ├── core/                   # Shared domain foundation (models, auth/RBAC, middleware, entry routes)
 │   ├── migrations/         # Database migrations (0001_initial.py)
 │   ├── models.py           # 11-entity SRS data schema
-│   ├── auth.py             # Shared session auth, RBAC guards, and audit logging
+│   ├── auth.py             # Shared session auth, Unit login cooldown, RBAC, and audit logging
 │   ├── middleware.py       # UserAccountSessionMiddleware
 │   ├── responses.py        # Shared HTTP response helpers
 │   ├── forms.py            # Shared LoginForm
@@ -44,10 +44,11 @@ cpu-service-request-system/
 │   └── tests.py            # TC-002 VPA authentication & isolation tests
 ├── unit/                   # Unit Secretary/Supervisor user-class application (IF-002, "/unit/")
 │   ├── apps.py
-│   ├── services.py
-│   ├── views.py            # unit_dashboard_view
-│   ├── urls.py
-│   └── tests.py
+│   ├── forms.py            # Unit staff login form
+│   ├── services.py         # Unit-scoped task services
+│   ├── views.py            # unit_login_view, unit_dashboard_view
+│   ├── urls.py             # Unit staff sign-in ("/unit/login/") and dashboard
+│   └── tests.py            # Unit login, dashboard, and task service tests
 ├── requester/              # Requester user-class application (IF-003, "/requester/")
 │   ├── apps.py
 │   ├── services.py
@@ -113,6 +114,11 @@ uv run python manage.py showmigrations core
 uv run python manage.py test
 uv run python manage.py runserver
 ```
+
+Unit Secretaries and Supervisors sign in at `/unit/login/` with their account ID and
+15-character passcode. Successful sign-in opens the existing unit operations dashboard at
+`/unit/`; failed attempts trigger a five-second cooldown. The shared `/login/` route also
+uses the Unit authentication policy for linked unit accounts.
 
 ---
 
