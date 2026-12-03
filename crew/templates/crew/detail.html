@@ -2,31 +2,23 @@
 
 {% block title %}Crew member — {{ member.full_name }}{% endblock %}
 
-{% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Team directory · Crew #{{ member.crew_id }}</p>
-        <h1>{{ member.full_name }}</h1>
-        <p class="page-description">{{ member.trade }} · {{ member.unit.name }}</p>
-    </div>
-    <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Back to crew roster</a>
-</div>
+{% block crumb %}<a class="crumb" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
+{% block heading %}{{ member.full_name }}{% endblock %}
+{% block subheading %}<p>{{ member.trade }}, {{ member.unit.name }}</p>{% endblock %}
 
-<section class="panel" aria-labelledby="crew-details-heading">
-    <div class="panel-heading">
-        <div>
-            <h2 id="crew-details-heading">Crew profile</h2>
-            <p class="muted">Employment and maintenance assignment information.</p>
-        </div>
-        <span class="status-pill {% if member.status == 'Available' %}success{% elif member.status == 'Unavailable' %}danger{% else %}warning{% endif %}">{{ member.status }}</span>
+{% block content %}
+<section class="panel glass" aria-labelledby="crew-details-heading">
+    <div class="panel-head">
+        <h2 id="crew-details-heading">Crew profile</h2>
+        <span class="status st-{{ member.status|slugify }}">{{ member.status }}</span>
     </div>
-    <dl class="definition-list">
-        <dt>Crew ID</dt><dd>{{ member.crew_id }}</dd>
-        <dt>Trade</dt><dd>{{ member.trade }}</dd>
-        <dt>Maintenance level</dt><dd>Level {{ member.maintenance_level }}</dd>
-        <dt>Employment type</dt><dd>{{ member.employment_type }}</dd>
-        <dt>Plumbing area</dt><dd>{{ member.plumbing_area }}</dd>
-        <dt>Service unit</dt><dd>{{ member.unit.name }}</dd>
+    <dl class="facts">
+        <div><dt>Crew ID</dt><dd>{{ member.crew_id }}</dd></div>
+        <div><dt>Trade</dt><dd>{{ member.trade }}</dd></div>
+        <div><dt>Maintenance level</dt><dd>Level {{ member.maintenance_level }}</dd></div>
+        <div><dt>Employment type</dt><dd>{{ member.employment_type }}</dd></div>
+        <div><dt>Plumbing area</dt><dd>{{ member.plumbing_area }}</dd></div>
+        <div><dt>Service unit</dt><dd>{{ member.unit.name }}</dd></div>
     </dl>
 </section>
 {% endblock %}

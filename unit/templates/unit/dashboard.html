@@ -1,53 +1,62 @@
 {% extends "requester/base.html" %}
+{% load ui %}
 
 {% block title %}Unit Staff Dashboard — {{ interface_id }}{% endblock %}
 
-{% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Unit operations · {{ interface_id }}</p>
-        <h1>Unit staff dashboard</h1>
-        <p class="page-description">A quick view of your assigned service unit and its maintenance crew.</p>
-    </div>
-    <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
-</div>
+{% block heading %}Welcome, {{ user_account.full_name|first_name }}{% endblock %}
+{% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-gold" href="{% url 'crew:dashboard' %}">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+    Crew members
+</a>
+{% endblock %}
 
-<section class="panel" aria-labelledby="unit-overview-heading">
-    <div class="panel-heading">
-        <div>
-            <h2 id="unit-overview-heading">Assigned service unit</h2>
-            <p class="muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
-        </div>
+{% block content %}
+{% if unit %}
+<section class="stats" aria-label="Your unit">
+    <div class="stat">
+        <span class="stat-k">Service unit</span>
+        <span class="stat-v is-text">{{ unit.name }}</span>
     </div>
-    {% if unit %}
-    <dl class="definition-list">
-        <dt>Unit name</dt>
-        <dd>{{ unit.name }}</dd>
-        <dt>Supervisor</dt>
-        <dd>{{ unit.supervisor.full_name }}</dd>
-        <dt>Secretary</dt>
-        <dd>{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</dd>
-        <dt>Budget limit</dt>
-        <dd>PHP {{ unit.budget_limit|floatformat:2 }}</dd>
-        <dt>Request guidance</dt>
-        <dd>{{ unit.request_form_details }}</dd>
-    </dl>
-    {% else %}
-    <div class="empty-state"><strong>No unit is assigned to this account</strong>Please contact the VPA to be linked to a service unit.</div>
-    {% endif %}
+    <div class="stat is-wide">
+        <span class="stat-k">Budget limit</span>
+        <span class="stat-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+    </div>
+    <div class="stat">
+        <span class="stat-k">Supervisor</span>
+        <span class="stat-v is-text">{{ unit.supervisor.full_name }}</span>
+    </div>
+    <div class="stat">
+        <span class="stat-k">Secretary</span>
+        <span class="stat-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
+    </div>
 </section>
 
-<div class="content-grid">
-    <section class="panel" aria-labelledby="crew-access-heading">
-        <p class="eyebrow">Team directory</p>
-        <h2 id="crew-access-heading">Maintenance crew</h2>
-        <p class="muted">Review crew availability and details for your unit.</p>
-        <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
+<div class="split">
+    <section class="wide panel glass" aria-labelledby="intake-heading">
+        <div class="panel-head">
+            <h2 id="intake-heading">Incoming requests</h2>
+        </div>
+        <div class="empty">
+            <strong>Request intake is not available here yet</strong>
+            <p>Request intake and task management pages are not yet available in this interface. Crew records are ready in Crew members.</p>
+        </div>
     </section>
-    <section class="panel" aria-labelledby="requests-access-heading">
-        <p class="eyebrow">Service workflow</p>
-        <h2 id="requests-access-heading">Request operations</h2>
-        <p class="muted">Request intake and task management pages are not yet available in this interface.</p>
-    </section>
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="guidance-heading">
+            <h2 id="guidance-heading">Request guidance</h2>
+            <p class="muted">{{ unit.request_form_details }}</p>
+            <p class="hint">Signed in as {{ user_account.full_name }}, {{ user_account.role }}.</p>
+        </section>
+    </aside>
 </div>
+{% else %}
+<section class="panel glass" aria-labelledby="no-unit-heading">
+    <div class="empty">
+        <strong id="no-unit-heading">No unit is assigned to this account</strong>
+        <p>Ask the Office of the VPA to link your account to a service unit.</p>
+    </div>
+</section>
+{% endif %}
 {% endblock %}

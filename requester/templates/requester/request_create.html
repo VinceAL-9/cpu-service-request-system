@@ -2,87 +2,94 @@
 
 {% block title %}New Service Request — {{ interface_id }}{% endblock %}
 
+{% block crumb %}<a class="crumb" href="{% url 'requester:dashboard' %}">My requests /</a>{% endblock %}
+{% block heading %}New service request{% endblock %}
+
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Requester portal · {{ interface_id }}</p>
-        <h1 id="new-request-heading">Submit a service request</h1>
-        <p class="page-description">Tell the facilities team what needs attention and where to find it.</p>
-    </div>
-    <a class="button button-secondary" href="{% url 'requester:dashboard' %}">Back to my requests</a>
-</div>
-
-<section class="panel" aria-labelledby="new-request-heading">
-    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
-    <form method="post" action="{% url 'requester:request_create' %}" novalidate>
+<div class="split">
+    <form class="wide form glass" method="post" action="{% url 'requester:request_create' %}" novalidate aria-label="New service request">
         {% csrf_token %}
-        <div class="form-layout">
+        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
         <div class="field"{% if form.unit.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.unit.id_for_label }}">{{ form.unit.label }}</label>
+            <label for="{{ form.unit.id_for_label }}">Unit</label>
             {{ form.unit }}
-            {% if form.unit.errors %}
-            <p id="{{ form.unit.id_for_label }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>
-            {% endif %}
+            {% if form.unit.errors %}<p id="{{ form.unit.id_for_label }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
         </div>
 
-        <div class="field"{% if form.job_type.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.job_type.id_for_label }}">{{ form.job_type.label }}</label>
-            {{ form.job_type }}
-            {% if form.job_type.errors %}
-            <p id="{{ form.job_type.id_for_label }}_error" class="field-error" role="alert">{{ form.job_type.errors.0 }}</p>
-            {% endif %}
-        </div>
+        <fieldset class="field"{% if form.job_type.errors %} data-invalid="true" aria-describedby="{{ form.job_type.id_for_label }}_error"{% endif %}>
+            <legend>Job type</legend>
+            <div class="chips">
+                {% for opt in form.job_type %}{% if opt.data.value %}
+                <label class="chip">
+                    <input type="radio" name="{{ form.job_type.html_name }}" id="{{ form.job_type.id_for_label }}_{{ forloop.counter0 }}" value="{{ opt.data.value }}"{% if opt.data.selected %} checked{% endif %} required>
+                    <span>{{ opt.choice_label }}</span>
+                </label>
+                {% endif %}{% endfor %}
+            </div>
+            {% if form.job_type.errors %}<p id="{{ form.job_type.id_for_label }}_error" class="field-error" role="alert">{{ form.job_type.errors.0 }}</p>{% endif %}
+        </fieldset>
 
-        <div class="field"{% if form.work_category.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.work_category.id_for_label }}">{{ form.work_category.label }}</label>
-            {{ form.work_category }}
-            {% if form.work_category.errors %}
-            <p id="{{ form.work_category.id_for_label }}_error" class="field-error" role="alert">{{ form.work_category.errors.0 }}</p>
-            {% endif %}
-        </div>
+        <fieldset class="field"{% if form.work_category.errors %} data-invalid="true" aria-describedby="{{ form.work_category.id_for_label }}_error"{% endif %}>
+            <legend>Work category</legend>
+            <div class="chips">
+                {% for opt in form.work_category %}{% if opt.data.value %}
+                <label class="chip">
+                    <input type="radio" name="{{ form.work_category.html_name }}" id="{{ form.work_category.id_for_label }}_{{ forloop.counter0 }}" value="{{ opt.data.value }}"{% if opt.data.selected %} checked{% endif %} required>
+                    <span>{{ opt.choice_label }}</span>
+                </label>
+                {% endif %}{% endfor %}
+            </div>
+            {% if form.work_category.errors %}<p id="{{ form.work_category.id_for_label }}_error" class="field-error" role="alert">{{ form.work_category.errors.0 }}</p>{% endif %}
+        </fieldset>
 
         <div class="field"{% if form.other_category_text.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.other_category_text.id_for_label }}">{{ form.other_category_text.label }}</label>
+            <label for="{{ form.other_category_text.id_for_label }}">If you picked Others, what kind of work? <span class="optional">(optional)</span></label>
             {{ form.other_category_text }}
-            {% if form.other_category_text.errors %}
-            <p id="{{ form.other_category_text.id_for_label }}_error" class="field-error" role="alert">{{ form.other_category_text.errors.0 }}</p>
-            {% endif %}
+            {% if form.other_category_text.errors %}<p id="{{ form.other_category_text.id_for_label }}_error" class="field-error" role="alert">{{ form.other_category_text.errors.0 }}</p>{% endif %}
         </div>
 
-        <div class="field full-width"{% if form.details.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.details.id_for_label }}">{{ form.details.label }}</label>
+        <div class="field"{% if form.details.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.details.id_for_label }}">Details</label>
             {{ form.details }}
-            {% if form.details.errors %}
-            <p id="{{ form.details.id_for_label }}_error" class="field-error" role="alert">{{ form.details.errors.0 }}</p>
-            {% endif %}
-            <p class="field-hint">Include symptoms, recent changes, or any details that will help the team assess the issue.</p>
+            {% if form.details.errors %}<p id="{{ form.details.id_for_label }}_error" class="field-error" role="alert">{{ form.details.errors.0 }}</p>{% endif %}
+            <p class="hint">What is wrong, since when, and how it affects the room.<span class="sr-only"> Up to 1,000 characters.</span> <span data-count-for="{{ form.details.id_for_label }}" data-max="1000" aria-hidden="true"></span></p>
         </div>
 
-        <div class="field"{% if form.room_number.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.room_number.id_for_label }}">{{ form.room_number.label }}</label>
-            {{ form.room_number }}
-            {% if form.room_number.errors %}
-            <p id="{{ form.room_number.id_for_label }}_error" class="field-error" role="alert">{{ form.room_number.errors.0 }}</p>
-            {% endif %}
+        <div class="field-row">
+            <div class="field"{% if form.building.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.building.id_for_label }}">{{ form.building.label }}</label>
+                {{ form.building }}
+                {% if form.building.errors %}<p id="{{ form.building.id_for_label }}_error" class="field-error" role="alert">{{ form.building.errors.0 }}</p>{% endif %}
+            </div>
+            <div class="field"{% if form.office.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
+                {{ form.office }}
+                {% if form.office.errors %}<p id="{{ form.office.id_for_label }}_error" class="field-error" role="alert">{{ form.office.errors.0 }}</p>{% endif %}
+            </div>
+            <div class="field is-short"{% if form.room_number.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.room_number.id_for_label }}">Room number</label>
+                {{ form.room_number }}
+                {% if form.room_number.errors %}<p id="{{ form.room_number.id_for_label }}_error" class="field-error" role="alert">{{ form.room_number.errors.0 }}</p>{% endif %}
+            </div>
         </div>
 
-        <div class="field"{% if form.office.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
-            {{ form.office }}
-            {% if form.office.errors %}
-            <p id="{{ form.office.id_for_label }}_error" class="field-error" role="alert">{{ form.office.errors.0 }}</p>
-            {% endif %}
+        <div class="form-actions">
+            <a class="btn btn-ghost" href="{% url 'requester:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Submit request</button>
         </div>
-
-        <div class="field"{% if form.building.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.building.id_for_label }}">{{ form.building.label }}</label>
-            {{ form.building }}
-            {% if form.building.errors %}
-            <p id="{{ form.building.id_for_label }}_error" class="field-error" role="alert">{{ form.building.errors.0 }}</p>
-            {% endif %}
-        </div>
-        </div>
-        <div class="form-actions"><button type="submit">Submit request</button></div>
     </form>
-</section>
+
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="next-heading">
+            <h2 id="next-heading">What happens next</h2>
+            <ol class="steps">
+                <li>The unit secretary reviews your request and turns it into a task.</li>
+                <li>Replacement, installation and big-budget work goes to the Office of the VPA for approval first.</li>
+                <li>A crew is assigned and you can follow the task status in My requests.</li>
+                <li>When the crew finishes, you confirm the work so the request can close.</li>
+            </ol>
+        </section>
+    </aside>
+</div>
 {% endblock %}

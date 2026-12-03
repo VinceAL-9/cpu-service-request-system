@@ -2,74 +2,59 @@
 
 {% block title %}Register Service Unit — IF-001{% endblock %}
 
-{% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">VPA oversight · IF-001</p>
-        <h1 id="unit-register-heading">Register a service unit</h1>
-        <p class="page-description">Set up the team responsible for a group of facilities requests.</p>
-    </div>
-    <a class="button button-secondary" href="{% url 'vpa:dashboard' %}">Back to overview</a>
-</div>
+{% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Register Service Unit{% endblock %}
+{% block subheading %}<p>Set up the team that takes a group of facilities requests.</p>{% endblock %}
 
-<section class="panel" aria-labelledby="unit-register-heading">
-    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
-    <form method="post" action="{% url 'vpa:unit_register' %}" novalidate>
+{% block content %}
+<div class="split">
+    <form class="wide form glass" method="post" action="{% url 'vpa:unit_register' %}" novalidate aria-label="Register service unit">
         {% csrf_token %}
-        <div class="form-layout">
+        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
         <div class="field">
             <label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
-            <input
-                id="{{ form.name.id_for_label }}"
-                name="{{ form.name.html_name }}"
-                type="text"
-                maxlength="80"
-                value="{{ form.name.value|default_if_none:'' }}"
-                required
-            >
+            <input id="{{ form.name.id_for_label }}" name="{{ form.name.html_name }}" type="text" maxlength="80" placeholder="e.g. Facilities Management Services" value="{{ form.name.value|default_if_none:'' }}" required>
         </div>
 
-        <div class="field">
-            <label for="{{ form.supervisor.id_for_label }}">{{ form.supervisor.label }}</label>
-            {{ form.supervisor }}
-        </div>
-
-        <div class="field">
-            <label for="{{ form.secretary.id_for_label }}">{{ form.secretary.label }}</label>
-            {{ form.secretary }}
+        <div class="field-row">
+            <div class="field">
+                <label for="{{ form.supervisor.id_for_label }}">{{ form.supervisor.label }}</label>
+                {{ form.supervisor }}
+            </div>
+            <div class="field">
+                <label for="{{ form.secretary.id_for_label }}">{{ form.secretary.label }}</label>
+                {{ form.secretary }}
+            </div>
         </div>
 
         <div class="field">
             <label for="{{ form.budget_limit.id_for_label }}">{{ form.budget_limit.label }}</label>
-            <input
-                id="{{ form.budget_limit.id_for_label }}"
-                name="{{ form.budget_limit.html_name }}"
-                type="number"
-                step="0.01"
-                min="0.00"
-                max="10000000.00"
-                value="{{ form.budget_limit.value|default_if_none:'100000.00' }}"
-                required
-            >
-            <p class="field-hint">Enter the maximum allowed budget in Philippine pesos.</p>
+            <input id="{{ form.budget_limit.id_for_label }}" name="{{ form.budget_limit.html_name }}" type="number" step="0.01" min="0.00" max="10000000.00" inputmode="decimal" value="{{ form.budget_limit.value|default_if_none:'100000.00' }}" required>
+            <p class="hint">The most this unit may spend on one task, in Philippine pesos.</p>
         </div>
 
-        <div class="field full-width">
+        <div class="field">
             <label for="{{ form.request_form_details.id_for_label }}">{{ form.request_form_details.label }}</label>
-            <textarea
-                id="{{ form.request_form_details.id_for_label }}"
-                name="{{ form.request_form_details.html_name }}"
-                maxlength="2000"
-                rows="4"
-                required
-            >{{ form.request_form_details.value|default_if_none:'' }}</textarea>
-            <p class="field-hint">These details can guide request intake for this unit.</p>
+            <textarea id="{{ form.request_form_details.id_for_label }}" name="{{ form.request_form_details.html_name }}" maxlength="2000" rows="4" required>{{ form.request_form_details.value|default_if_none:'' }}</textarea>
+            <p class="hint">Requesters see this when they pick the unit, so say what kind of work it takes.</p>
         </div>
-        </div>
+
         <div class="form-actions">
-            <button type="submit">Register service unit</button>
-            <a class="button button-secondary" href="{% url 'vpa:dashboard' %}">Cancel</a>
+            <a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Register service unit</button>
         </div>
     </form>
-</section>
+
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="unit-next-heading">
+            <h2 id="unit-next-heading">After you register</h2>
+            <ol class="steps">
+                <li>The unit appears in Service units on your overview.</li>
+                <li>Requests whose job type the unit handles are routed to it.</li>
+                <li>The supervisor and secretary log in to manage its crew.</li>
+            </ol>
+        </section>
+    </aside>
+</div>
 {% endblock %}

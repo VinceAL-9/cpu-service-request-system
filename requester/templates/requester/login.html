@@ -1,61 +1,22 @@
-{% extends "requester/base.html" %}
+{% extends "core/base.html" %}
 
-{% block title %}Requester Login — IF-002{% endblock %}
+{% block title %}Requester Log in — IF-002{% endblock %}
 
 {% block content %}
-<div class="auth-layout">
-    <section class="auth-intro" aria-label="Requester portal">
-        <div>
-            <a class="brand" href="{% url 'core:home' %}">
-                <span class="brand-mark" aria-hidden="true">CPU</span>
-                <span class="brand-copy">CPU Service Desk<small>Facilities services</small></span>
-            </a>
-            <p class="eyebrow eyebrow-accent">Requester portal · IF-003</p>
-            <h1>Get campus maintenance moving.</h1>
-            <p>Submit service requests and follow their progress from one place.</p>
-        </div>
-        <p class="auth-note">For authorized Central Philippine University faculty and offices.</p>
-    </section>
-    <section class="auth-card-wrap" aria-labelledby="requester-login-heading">
-        <div class="auth-card">
-            <p class="eyebrow">Requester access</p>
-            <h2 id="requester-login-heading">Sign in</h2>
-            <p class="muted">Use your faculty ID and 15-character passcode.</p>
-            {% if error_message %}
-            <p class="alert" role="alert">{{ error_message }}</p>
-            {% endif %}
-            <form method="post" action="{% url 'requester:login' %}" novalidate>
-                {% csrf_token %}
-                <div class="field">
-                    <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
-                    <input
-                        id="{{ form.login_id.id_for_label }}"
-                        name="{{ form.login_id.html_name }}"
-                        type="text"
-                        maxlength="20"
-                        autocomplete="username"
-                        value="{{ form.login_id.value|default_if_none:'' }}"
-                        required
-                    >
-                </div>
-                <div class="field">
-                    <label for="{{ form.passcode.id_for_label }}">{{ form.passcode.label }}</label>
-                    <input
-                        id="{{ form.passcode.id_for_label }}"
-                        name="{{ form.passcode.html_name }}"
-                        type="password"
-                        maxlength="15"
-                        autocomplete="current-password"
-                        required
-                    >
-                </div>
-                <div class="form-actions"><button type="submit">Sign in</button></div>
-            </form>
-            <nav class="auth-links" aria-label="Requester account links">
-                <a href="{% url 'requester:register' %}">Register a requester account</a>
-                <a href="{% url 'core:login' %}">Other account types</a>
-            </nav>
-        </div>
-    </section>
-</div>
+<h2 id="auth-heading">Log in</h2>
+<p class="lede">Use your faculty ID and 15-character passcode.</p>
+<form method="post" action="{% url 'requester:login' %}" novalidate>
+    {% csrf_token %}
+    <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
+        <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
+        <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20" autocomplete="username" placeholder="e.g. 2019-00418" value="{{ form.login_id.value|default_if_none:'' }}"{% if error_message %} aria-invalid="true" aria-describedby="login-error"{% endif %} required>
+    </div>
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" maxlength=15 describedby=error_message|yesno:"login-error," invalid=error_message %}
+    {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
+    <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
+</form>
+<p class="auth-links">
+    <span>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></span>
+    <a href="{% url 'core:login' %}">Other account types</a>
+</p>
 {% endblock %}

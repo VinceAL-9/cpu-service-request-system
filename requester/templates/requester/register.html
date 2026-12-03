@@ -1,104 +1,59 @@
-{% extends "requester/base.html" %}
+{% extends "core/base.html" %}
 
 {% block title %}Requester Registration — IF-002{% endblock %}
 
+{% block hero %}
+<h1>Get an account for your office.</h1>
+<p>For deans, department heads and faculty of Central Philippine University. The Office of the VPA approves each account before you can log in. Student registrations are not accepted.</p>
+{% endblock %}
+
+{% block card_class %} is-wide{% endblock %}
+
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Requester portal · IF-003</p>
-        <h1 id="requester-register-heading">Create your requester account</h1>
-        <p class="page-description">For authorized deans, department heads, and faculty members. Student registrations are not eligible.</p>
-    </div>
-</div>
-
-<section class="panel" aria-labelledby="requester-register-heading">
-    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
-
-    <form method="post" action="{% url 'requester:register' %}" novalidate>
-        {% csrf_token %}
-        <div class="form-layout">
-        <div class="field">
+<h2 id="auth-heading">Register for an account</h2>
+<p class="lede">Your account stays pending until the Office of the VPA approves it.</p>
+{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+<form method="post" action="{% url 'requester:register' %}" novalidate>
+    {% csrf_token %}
+    <div class="field-row">
+        <div class="field"{% if form.login_id.errors %} data-invalid="true"{% endif %}>
             <label for="{{ form.login_id.id_for_label }}">{{ form.login_id.label }}</label>
-            <input
-                id="{{ form.login_id.id_for_label }}"
-                name="{{ form.login_id.html_name }}"
-                type="text"
-                maxlength="20"
-                value="{{ form.login_id.value|default_if_none:'' }}"
-                required
-            >
-            {% if form.login_id.errors %}
-            <p class="field-error" role="alert">{{ form.login_id.errors.0 }}</p>
-            {% endif %}
+            <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20" autocomplete="username" value="{{ form.login_id.value|default_if_none:'' }}"{% if form.login_id.errors %} aria-invalid="true" aria-describedby="login_id_error"{% endif %} required>
+            {% if form.login_id.errors %}<p id="login_id_error" class="field-error" role="alert">{{ form.login_id.errors.0 }}</p>{% endif %}
         </div>
-
-        <div class="field">
+        <div class="field"{% if form.full_name.errors %} data-invalid="true"{% endif %}>
             <label for="{{ form.full_name.id_for_label }}">{{ form.full_name.label }}</label>
-            <input
-                id="{{ form.full_name.id_for_label }}"
-                name="{{ form.full_name.html_name }}"
-                type="text"
-                maxlength="100"
-                value="{{ form.full_name.value|default_if_none:'' }}"
-                required
-            >
-            {% if form.full_name.errors %}
-            <p class="field-error" role="alert">{{ form.full_name.errors.0 }}</p>
-            {% endif %}
+            <input id="{{ form.full_name.id_for_label }}" name="{{ form.full_name.html_name }}" type="text" maxlength="100" autocomplete="name" value="{{ form.full_name.value|default_if_none:'' }}"{% if form.full_name.errors %} aria-invalid="true" aria-describedby="full_name_error"{% endif %} required>
+            {% if form.full_name.errors %}<p id="full_name_error" class="field-error" role="alert">{{ form.full_name.errors.0 }}</p>{% endif %}
         </div>
+    </div>
 
-        <div class="field">
-            <label for="{{ form.passcode.id_for_label }}">{{ form.passcode.label }}</label>
-            <input
-                id="{{ form.passcode.id_for_label }}"
-                name="{{ form.passcode.html_name }}"
-                type="password"
-                minlength="15"
-                maxlength="15"
-                autocomplete="new-password"
-                value=""
-                required
-            >
-            {% if form.passcode.errors %}
-            <p class="field-error" role="alert">{{ form.passcode.errors.0 }}</p>
-            {% endif %}
-            <p class="field-hint">Choose exactly 15 characters. Your passcode is stored as a secure hash.</p>
-        </div>
-
-        <div class="field">
+    <div class="field-row">
+        <div class="field"{% if form.affiliation.errors %} data-invalid="true"{% endif %}>
             <label for="{{ form.affiliation.id_for_label }}">{{ form.affiliation.label }}</label>
-            <input
-                id="{{ form.affiliation.id_for_label }}"
-                name="{{ form.affiliation.html_name }}"
-                type="text"
-                maxlength="100"
-                value="{{ form.affiliation.value|default_if_none:'' }}"
-                required
-            >
-            {% if form.affiliation.errors %}
-            <p class="field-error" role="alert">{{ form.affiliation.errors.0 }}</p>
-            {% endif %}
+            <input id="{{ form.affiliation.id_for_label }}" name="{{ form.affiliation.html_name }}" type="text" maxlength="100" placeholder="e.g. Faculty, Dean" value="{{ form.affiliation.value|default_if_none:'' }}"{% if form.affiliation.errors %} aria-invalid="true" aria-describedby="affiliation_error"{% endif %} required>
+            {% if form.affiliation.errors %}<p id="affiliation_error" class="field-error" role="alert">{{ form.affiliation.errors.0 }}</p>{% endif %}
         </div>
-
-        <div class="field">
+        <div class="field"{% if form.office.errors %} data-invalid="true"{% endif %}>
             <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
             {{ form.office }}
-            {% if form.office.errors %}
-            <p class="field-error" role="alert">{{ form.office.errors.0 }}</p>
-            {% endif %}
+            {% if form.office.errors %}<p class="field-error" role="alert">{{ form.office.errors.0 }}</p>{% endif %}
         </div>
+    </div>
 
-        <div class="field full-width check-row">
-            <label for="{{ form.privacy_consent.id_for_label }}">
-                {{ form.privacy_consent }}
-                {{ form.privacy_consent.label }}
-            </label>
-        </div>
-        </div>
-        <div class="form-actions">
-            <button type="submit">Submit registration</button>
-            <a class="button button-secondary" href="{% url 'requester:login' %}">Back to sign in</a>
-        </div>
-    </form>
-</section>
+    <div{% if form.passcode.errors %} data-invalid="true"{% endif %}>
+        {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label=form.passcode.label minlength=15 maxlength=15 autocomplete="new-password" hint="Exactly 15 characters. It is stored as a secure hash, never as plain text." %}
+        {% if form.passcode.errors %}<p class="field-error" role="alert">{{ form.passcode.errors.0 }}</p>{% endif %}
+    </div>
+
+    <div class="field check-row">
+        <label for="{{ form.privacy_consent.id_for_label }}">
+            {{ form.privacy_consent }}
+            <span>{{ form.privacy_consent.label }}</span>
+        </label>
+    </div>
+
+    <button class="btn btn-gold btn-lg btn-block" type="submit">Submit registration</button>
+</form>
+<p class="auth-links"><span>Already approved? <a href="{% url 'requester:login' %}">Log in</a></span></p>
 {% endblock %}

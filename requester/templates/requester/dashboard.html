@@ -1,93 +1,98 @@
 {% extends "requester/base.html" %}
 
-{% block title %}Requester Portal — {{ interface_id }}{% endblock %}
+{% block title %}My requests — {{ interface_id }}{% endblock %}
+
+{% block heading %}My requests{% endblock %}
+{% block subheading %}<p>Track what you sent to FMS and follow each request to done.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-gold" href="{% url 'requester:request_create' %}">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    New request
+</a>
+{% endblock %}
 
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Requester portal · {{ interface_id }}</p>
-        <h1 id="requester-dashboard-heading">Good day, {{ user_account.full_name|truncatewords:2 }}</h1>
-        <p class="page-description">Review your maintenance requests and keep track of their progress.</p>
+<section class="stats" aria-label="Summary">
+    <div class="stat">
+        <span class="stat-k">Requests sent</span>
+        <span class="stat-v">{{ request_page.total_count }}</span>
     </div>
-    <a class="button" href="{% url 'requester:request_create' %}">New service request</a>
-</div>
-
-<section class="stats-grid" aria-label="Request summary">
-    <div class="stat-card"><span>Requests submitted</span><strong>{{ request_page.total_count }}</strong></div>
-    <div class="stat-card"><span>Current page</span><strong>{{ request_page.page_number }} / {{ request_page.total_pages }}</strong></div>
-    <div class="stat-card"><span>Your office</span><strong class="stat-office">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</strong></div>
+    <div class="stat">
+        <span class="stat-k">Your office</span>
+        <span class="stat-v is-text">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</span>
+    </div>
 </section>
 
-<section class="panel" aria-labelledby="my-requests-heading">
-    <div class="panel-heading">
-        <div>
-            <h2 id="my-requests-heading">My Submitted Service Requests</h2>
-            <p class="muted">Select a request number to see its full details.</p>
+<section class="panel glass" aria-labelledby="my-requests-heading">
+    <div class="panel-head">
+        <h2 id="my-requests-heading">My Submitted Service Requests</h2>
+        {% if service_requests %}
+        <div class="seg-group" role="tablist" aria-label="Filter by request status" data-status-filter="requests-table" data-empty="requests-filter-empty" hidden>
+            <button class="seg" type="button" role="tab" aria-selected="true" data-value="">All</button>
+            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Submitted">Submitted</button>
+            <button class="seg" type="button" role="tab" aria-selected="false" data-value="For VPA Approval">For VPA Approval</button>
+            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Processed">Processed</button>
+            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Declined">Declined</button>
         </div>
+        {% endif %}
     </div>
+
     {% if service_requests %}
-    <div class="table-wrap">
-    <table>
-        <thead>
-            <tr>
-                <th scope="col">Request Number</th>
-                <th scope="col">Job Type</th>
-                <th scope="col">Work Category</th>
-                <th scope="col">Details</th>
-                <th scope="col">Location</th>
-                <th scope="col">Unit</th>
-                <th scope="col">Source</th>
-                <th scope="col">Status</th>
-                <th scope="col">Task Status</th>
-                <th scope="col">Submitted At</th>
-                <th scope="col">Notes / Photos</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for req in service_requests %}
-            <tr>
-                <td><a href="{% url 'requester:request_detail' req.request_id %}"><strong>{{ req.request_number }}</strong></a></td>
-                <td>{{ req.job_type }}</td>
-                <td>
-                    {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}
-                </td>
-                <td>{{ req.details }}</td>
-                <td>{{ req.building.name }}, Room {{ req.room_number }}<br><span class="muted">{{ req.office.name }}</span></td>
-                <td>{% if req.unit %}{{ req.unit.name }}{% else %}Held (VPA Alerted){% endif %}</td>
-                <td>{{ req.source }}{% if req.is_emergency %} (Emergency){% endif %}</td>
-                <td><span class="status-pill {% if req.status == 'Processed' %}success{% elif req.status == 'Declined' %}danger{% elif req.status == 'For VPA Approval' %}warning{% endif %}">{{ req.status }}</span></td>
-                <td>{% if req.task %}<span class="status-pill">{{ req.task.status }}</span>{% else %}<span class="muted">Not yet converted</span>{% endif %}</td>
-                <td>{{ req.submitted_at|date:"Y-m-d H:i" }}</td>
-                <td>
-                    {% if req.decline_reason %}{{ req.decline_reason }}{% endif %}
-                    {% with photo_count=req.photos.all|length %}
-                    {% if photo_count > 0 %}{% if req.decline_reason %}<br>{% endif %}Photos: {{ photo_count }}{% endif %}
-                    {% endwith %}
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+    <div class="table-scroll">
+        <table class="data" id="requests-table">
+            <thead>
+                <tr>
+                    <th scope="col">Request no.</th>
+                    <th scope="col">Work</th>
+                    <th scope="col">Location</th>
+                    <th scope="col">Submitted</th>
+                    <th scope="col">Request status</th>
+                    <th scope="col">Task status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for req in service_requests %}
+                <tr data-status="{{ req.status }}">
+                    <td><a class="id-link" href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a></td>
+                    <td class="wrap">
+                        <div class="cell-main">{{ req.job_type }}{% if req.is_emergency %} <span class="flag-emergency">Emergency</span>{% endif %}</div>
+                        <div class="cell-sub">{{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</div>
+                        <div class="cell-sub clamp" title="{{ req.details }}">{{ req.details }}</div>
+                        {% with photo_count=req.photos.all|length %}
+                        {% if req.decline_reason or photo_count > 0 %}
+                        <div class="cell-sub">{% if req.decline_reason %}{{ req.decline_reason }}{% endif %}{% if req.decline_reason and photo_count > 0 %} · {% endif %}{% if photo_count > 0 %}Photos: {{ photo_count }}{% endif %}</div>
+                        {% endif %}
+                        {% endwith %}
+                    </td>
+                    <td class="muted wrap">{{ req.building.name }}, Rm {{ req.room_number }}<div class="cell-sub">{% if req.unit %}{{ req.unit.name }}{% else %}{{ req.office.name }}{% endif %}</div></td>
+                    <td class="muted">{{ req.submitted_at|date:"M j, Y" }}</td>
+                    <td><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span>{% if not req.unit %}<div class="cell-sub"><span class="status st-held">Held (VPA Alerted)</span></div>{% endif %}</td>
+                    <td>{% if req.task %}<span class="status st-{{ req.task.status|slugify }}">{{ req.task.status }}</span>{% else %}<span class="status is-quiet">Not yet converted</span>{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
     </div>
+    <p class="empty" id="requests-filter-empty" hidden>No requests with this status on this page. Pick another filter.</p>
+
     {% if request_page.total_pages > 1 %}
-    <nav class="pagination" aria-label="Request pagination">
+    <nav class="table-foot" aria-label="Request pagination">
         <p>Page {{ request_page.page_number }} of {{ request_page.total_pages }} ({{ request_page.total_count }} total)</p>
-        <div class="form-actions">
-        {% if request_page.has_previous %}
-        <a class="button button-secondary" href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
-        {% endif %}
-        {% if request_page.has_next %}
-        <a class="button button-secondary" href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
-        {% endif %}
+        <div class="pager">
+            {% if request_page.has_previous %}
+            <a class="btn btn-ghost btn-sm" href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
+            {% endif %}
+            {% if request_page.has_next %}
+            <a class="btn btn-ghost btn-sm" href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
+            {% endif %}
         </div>
     </nav>
     {% endif %}
     {% else %}
-    <div class="empty-state">
+    <div class="empty">
         <strong>No service requests yet</strong>
-        No service requests submitted yet.
-        When you submit a request, it will appear here with its tracking number and status.
-        <p class="form-actions form-actions-centered"><a class="button" href="{% url 'requester:request_create' %}">Create your first request</a></p>
+        <p>No service requests submitted yet. When you send one, it shows here with its request number and status.</p>
+        <a class="btn btn-navy" href="{% url 'requester:request_create' %}">Send your first request</a>
     </div>
     {% endif %}
 </section>

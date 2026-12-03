@@ -2,71 +2,47 @@
 
 {% block title %}Service Request {{ service_request.request_number }} — {{ interface_id }}{% endblock %}
 
+{% block crumb %}<a class="crumb" href="{% url 'requester:dashboard' %}">My requests /</a>{% endblock %}
+{% block heading %}{{ service_request.request_number }}{% endblock %}
+{% block subheading %}<p>Sent {{ service_request.submitted_at|date:"M j, Y · g:i A" }}</p>{% endblock %}
+
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Request details · {{ interface_id }}</p>
-        <h1 id="request-detail-heading">{{ service_request.request_number }}</h1>
-        <p class="page-description">Submitted {{ service_request.submitted_at|date:"M j, Y · g:i A" }}</p>
-    </div>
-    <a class="button button-secondary" href="{% url 'requester:dashboard' %}">Back to my requests</a>
-</div>
-
-<section class="panel" aria-label="Service request status">
-    <div class="panel-heading">
-        <div>
-            <h2>Request progress</h2>
-            <p class="muted">Track the latest recorded status for this request.</p>
+<div class="split">
+    <section class="wide panel glass" aria-labelledby="request-heading">
+        <div class="panel-head">
+            <div>
+                {% if service_request.is_emergency %}<span class="flag-emergency">Emergency</span>{% endif %}
+                <h2 id="request-heading">{{ service_request.job_type }}, {{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</h2>
+                <p>{{ service_request.request_number }}, via {{ service_request.source }}</p>
+            </div>
+            <span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span>
         </div>
-        <span class="status-pill {% if service_request.status == 'Processed' %}success{% elif service_request.status == 'Declined' %}danger{% else %}warning{% endif %}">{{ service_request.status }}</span>
-    </div>
-    <dl class="definition-list">
-        <dt>Request Number</dt>
-        <dd>{{ service_request.request_number }}</dd>
 
-        <dt>Job Type</dt>
-        <dd>{{ service_request.job_type }}</dd>
+        <dl class="facts">
+            <div class="span-all"><dt>Details</dt><dd class="prose">{{ service_request.details }}</dd></div>
+            <div><dt>Building</dt><dd>{{ service_request.building.name }}</dd></div>
+            <div><dt>Room number</dt><dd>{{ service_request.room_number }}</dd></div>
+            <div><dt>Office</dt><dd>{{ service_request.office.name }}</dd></div>
+            <div><dt>Assigned unit</dt><dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}<span class="status st-held">Held (VPA Alerted)</span>{% endif %}</dd></div>
+            <div><dt>Submitted</dt><dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd></div>
+            {% with photos=service_request.photos.all %}
+            <div><dt>Attached photos</dt><dd>{{ photos|length }}</dd></div>
+            {% endwith %}
+            {% if service_request.decline_reason %}
+            <div class="span-all"><dt>Decline reason</dt><dd class="prose">{{ service_request.decline_reason }}</dd></div>
+            {% endif %}
+        </dl>
+    </section>
 
-        <dt>Work Category</dt>
-        <dd>{{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</dd>
-
-        <dt>Details</dt>
-        <dd>{{ service_request.details }}</dd>
-
-        <dt>Building</dt>
-        <dd>{{ service_request.building.name }}</dd>
-
-        <dt>Room Number</dt>
-        <dd>{{ service_request.room_number }}</dd>
-
-        <dt>Office</dt>
-        <dd>{{ service_request.office.name }}</dd>
-
-        <dt>Assigned Unit</dt>
-        <dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}Held (VPA Alerted){% endif %}</dd>
-
-        <dt>Source</dt>
-        <dd>{{ service_request.source }}{% if service_request.is_emergency %} (Emergency){% endif %}</dd>
-
-        <dt>Request Status</dt>
-        <dd>{{ service_request.status }}</dd>
-
-        <dt>Task Status</dt>
-        <dd>{% if service_request.task %}<span class="status-pill">{{ service_request.task.status }}</span>{% else %}Not yet converted to a task{% endif %}</dd>
-
-        <dt>Submitted At</dt>
-        <dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd>
-
-        {% if service_request.decline_reason %}
-        <dt>Decline Reason</dt>
-        <dd>{{ service_request.decline_reason }}</dd>
-        {% endif %}
-
-        {% with photos=service_request.photos.all %}
-        <dt>Attached Photos</dt>
-        <dd>{{ photos|length }}</dd>
-        {% endwith %}
-    </dl>
-
-</section>
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="progress-heading">
+            <h2 id="progress-heading">Progress</h2>
+            <dl class="facts">
+                <div class="span-all"><dt>Request status</dt><dd><span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span></dd></div>
+                <div class="span-all"><dt>Task status</dt><dd>{% if service_request.task %}<span class="status st-{{ service_request.task.status|slugify }}">{{ service_request.task.status }}</span>{% else %}Not yet converted to a task{% endif %}</dd></div>
+            </dl>
+            <a class="btn btn-ghost btn-sm" href="{% url 'requester:dashboard' %}">Back to my requests</a>
+        </section>
+    </aside>
+</div>
 {% endblock %}
