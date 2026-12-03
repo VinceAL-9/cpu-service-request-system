@@ -7,5 +7,6 @@ from unit import views
 app_name = "unit"
 
 urlpatterns = [
+    path("login/", views.unit_login_view, name="login"),
     path("", views.unit_dashboard_view, name="dashboard"),
 ]
