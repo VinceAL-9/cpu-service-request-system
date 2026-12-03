@@ -1,0 +1,108 @@
+{% load static ui %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#16206A">
+    <title>{% block title %}FMS Service Desk{% endblock %}</title>
+    <link rel="preload" href="{% static 'fonts/plus-jakarta-sans-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
+    <link rel="icon" href="{% static 'img/cpu-seal.svg' %}" type="image/svg+xml">
+    <script src="{% static 'js/app.js' %}" defer></script>
+</head>
+{% with account=request.user_account %}
+<body data-interface="{% if account.role == 'VPA' %}IF-001{% elif account.role == 'Unit Secretary or Supervisor' %}IF-002{% else %}{{ interface_id|default:'IF-003' }}{% endif %}">
+<div class="app">
+    <aside class="sidebar glass" aria-label="Sidebar">
+        <a class="brand" href="{% url 'core:home' %}">
+            <span class="seal" aria-hidden="true"></span>
+            <span class="brand-copy">
+                <span class="brand-name">FMS Service Desk</span>
+                <span class="brand-sub">Central Philippine University</span>
+            </span>
+        </a>
+
+        <nav class="side-nav" aria-label="Main">
+            {% with ns=request.resolver_match.namespace url=request.resolver_match.url_name %}
+            {% if account.role == 'Requester' %}
+            <a class="nav-link" href="{% url 'requester:dashboard' %}"{% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+                My requests
+            </a>
+            <a class="nav-link" href="{% url 'requester:request_create' %}"{% if url == 'request_create' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                New request
+            </a>
+            {% elif account.role == 'Unit Secretary or Supervisor' %}
+            <a class="nav-link" href="{% url 'unit:dashboard' %}"{% if ns == 'unit' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                Dashboard
+            </a>
+            <a class="nav-link" href="{% url 'crew:dashboard' %}"{% if ns == 'crew' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                Crew members
+            </a>
+            {% elif account.role == 'VPA' %}
+            <a class="nav-link" href="{% url 'vpa:dashboard' %}"{% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                Overview
+            </a>
+            <a class="nav-link" href="{% url 'vpa:unit_register' %}"{% if url == 'unit_register' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M12 11v6M9 14h6"/></svg>
+                Register a unit
+            </a>
+            <a class="nav-link" href="{% url 'crew:dashboard' %}"{% if ns == 'crew' %} aria-current="page"{% endif %}>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                Crew members
+            </a>
+            {% endif %}
+            {% endwith %}
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+
+        {% if account %}
+        <details class="user-menu">
+            <summary aria-label="Account menu for {{ account.full_name }}">
+                <span class="avatar" aria-hidden="true">{{ account.full_name|initials }}</span>
+                <span class="user-copy">
+                    <span class="user-name">{{ account.full_name }}</span>
+                    <span class="user-id">{{ account.login_id }}</span>
+                </span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+            </summary>
+            <div class="menu">
+                <p class="menu-meta">{{ account.role }}</p>
+                <form method="post" action="{% url 'core:logout' %}">
+                    {% csrf_token %}
+                    <button class="menu-item is-danger" type="submit">Log Out</button>
+                </form>
+            </div>
+        </details>
+        {% endif %}
+    </aside>
+
+    <main class="main" id="main">
+        <header class="page-header">
+            <div class="page-title">
+                {% block crumb %}{% endblock %}
+                <h1>{% block heading %}{% endblock %}</h1>
+                {% block subheading %}{% endblock %}
+            </div>
+            <div class="page-actions">{% block actions %}{% endblock %}</div>
+        </header>
+
+        {% if messages %}
+        <section class="messages" aria-label="Status messages">
+            {% for message in messages %}
+            <p class="notice{% if message.tags %} notice-{{ message.tags }}{% endif %}" role="status">{{ message }}</p>
+            {% endfor %}
+        </section>
+        {% endif %}
+
+        {% block content %}{% endblock %}
+    </main>
+</div>
+</body>
+{% endwith %}
+</html>

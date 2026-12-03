@@ -1,23 +1,55 @@
-{% load static %}
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#142b63">
-    <title>{% block title %}CPU Service Desk{% endblock %}</title>
+    <meta name="theme-color" content="#141C62">
+    <title>{% block title %}Log in — FMS Service Desk{% endblock %}</title>
+    <link rel="preload" href="{% static 'fonts/plus-jakarta-sans-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
+    <link rel="icon" href="{% static 'img/cpu-seal.svg' %}" type="image/svg+xml">
+    <script src="{% static 'js/app.js' %}" defer></script>
 </head>
 <body>
-    <main class="auth-page">
-        {% if messages %}
-        <section class="message-stack" aria-label="Status messages">
-            {% for message in messages %}
-            <p class="alert" role="status">{{ message }}</p>
-            {% endfor %}
+<div class="auth">
+    <svg class="auth-rings" viewBox="0 0 800 800" aria-hidden="true">
+        <g fill="none" stroke="#FFFFFF" stroke-width="1.5">
+            <circle cx="400" cy="400" r="380"/><circle cx="400" cy="400" r="300"/><circle cx="400" cy="400" r="220"/>
+        </g>
+    </svg>
+
+    <a class="auth-bar" href="{% url 'core:home' %}">
+        <span class="seal" role="img" aria-label="Central Philippine University seal"></span>
+        <span class="brand-copy">
+            <span class="brand-name">FMS Service Desk</span>
+            <span class="brand-sub">Central Philippine University</span>
+        </span>
+    </a>
+
+    <main class="auth-body">
+        <section class="auth-hero">
+            {% block hero %}
+            <h1>Report a repair.<br>Follow it to done.</h1>
+            <p>One place for facilities requests at Central Philippine University, for faculty, the FMS office and the Office of the VPA.</p>
+            {% endblock %}
         </section>
-        {% endif %}
-        {% block content %}{% endblock %}
+
+        <section class="auth-card{% block card_class %}{% endblock %}" aria-labelledby="auth-heading">
+            {% if messages %}
+            <div class="messages" aria-label="Status messages">
+                {% for message in messages %}
+                <p class="notice{% if message.tags %} notice-{{ message.tags }}{% endif %}" role="status">{{ message }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% block content %}{% endblock %}
+        </section>
     </main>
+
+    <footer class="auth-foot">
+        <span>© {% now "Y" %} Central Philippine University</span>
+        <span>Office of the Vice President for Administration, Iloilo City</span>
+    </footer>
+</div>
 </body>
 </html>
