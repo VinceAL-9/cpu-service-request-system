@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "plus jakarta sans",
+        "createdAt": "2026-12-03T03:32:06.081Z",
+        "reason": "Pinned by the approved FMS Service Desk Screens design canvas the user asked to follow"
+      }
+    ]
+  }
+}
