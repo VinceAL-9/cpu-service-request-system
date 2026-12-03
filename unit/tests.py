@@ -70,6 +70,9 @@ class UnitApplicationTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode("utf-8")
         self.assertIn("IF-002", body)
+        self.assertIn("Prioritized tasks", body)
+        self.assertEqual(resp.context["unit"], self.unit)
+        self.assertNotIn("assigned_unit", resp.context)
         self.assertNotIn("IF-001", body)
         self.assertNotIn("IF-003", body)
 

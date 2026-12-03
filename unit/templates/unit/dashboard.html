@@ -7,7 +7,7 @@
     <div>
         <p class="eyebrow">Unit operations · {{ interface_id }}</p>
         <h1>Unit staff dashboard</h1>
-        <p class="page-description">A quick view of your assigned service unit and its maintenance crew.</p>
+        <p class="page-description">Review your service unit, prioritize scheduled tasks, and check your maintenance crew.</p>
     </div>
     <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
 </div>
@@ -15,7 +15,7 @@
 <section class="panel" aria-labelledby="unit-overview-heading">
     <div class="panel-heading">
         <div>
-            <h2 id="unit-overview-heading">Assigned service unit</h2>
+            <h2 id="unit-overview-heading">Your service unit</h2>
             <p class="muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
         </div>
     </div>
@@ -37,17 +37,55 @@
     {% endif %}
 </section>
 
-<div class="content-grid">
-    <section class="panel" aria-labelledby="crew-access-heading">
-        <p class="eyebrow">Team directory</p>
-        <h2 id="crew-access-heading">Maintenance crew</h2>
-        <p class="muted">Review crew availability and details for your unit.</p>
-        <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
-    </section>
-    <section class="panel" aria-labelledby="requests-access-heading">
-        <p class="eyebrow">Service workflow</p>
-        <h2 id="requests-access-heading">Request operations</h2>
-        <p class="muted">Request intake and task management pages are not yet available in this interface.</p>
-    </section>
-</div>
+<section class="panel" aria-labelledby="task-list-heading">
+    <div class="panel-heading">
+        <div>
+            <p class="eyebrow">Service workflow</p>
+            <h2 id="task-list-heading">Prioritized tasks</h2>
+            <p class="muted">Tasks are ordered by priority level, then planned start date.</p>
+        </div>
+        <span class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
+    </div>
+    {% if unit and tasks %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Priority</th>
+                    <th scope="col">Task</th>
+                    <th scope="col">Request</th>
+                    <th scope="col">Planned start</th>
+                    <th scope="col">Planned end</th>
+                    <th scope="col">Urgency</th>
+                    <th scope="col">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in tasks %}
+                <tr>
+                    <td><span class="status-pill {% if task.priority_level == 4 %}danger{% elif task.priority_level == 3 %}warning{% endif %}">Priority {{ task.priority_level }}</span></td>
+                    <td>{{ task.description }}</td>
+                    <td>{{ task.request.request_number }}</td>
+                    <td>{{ task.planned_start|date:"Y-m-d" }}</td>
+                    <td>{{ task.planned_end|date:"Y-m-d" }}</td>
+                    <td>{{ task.urgency }}</td>
+                    <td>{{ task.status }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% elif unit %}
+    <div class="empty-state"><strong>No tasks are assigned to your unit yet</strong>Tasks will appear here in priority order when they are scheduled.</div>
+    {% else %}
+    <div class="empty-state"><strong>Tasks are unavailable without an assigned unit</strong>Please contact the VPA to be linked to a service unit.</div>
+    {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="crew-access-heading">
+    <p class="eyebrow">Team directory</p>
+    <h2 id="crew-access-heading">Maintenance crew</h2>
+    <p class="muted">Review crew availability and details for your unit.</p>
+    <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
+</section>
 {% endblock %}

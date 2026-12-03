@@ -7,8 +7,7 @@ from django.views.decorators.http import require_GET
 
 from core.auth import role_required
 from core.models import UserAccount
-from unit.services import list_unit_tasks
-from unit.services import get_assigned_unit
+from unit.services import get_assigned_unit, list_unit_tasks
 
 
 @require_GET
@@ -16,7 +15,7 @@ from unit.services import get_assigned_unit
 def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-002 / FR-037: Unit task dashboard with deterministic priority sorting."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-
+    unit = get_assigned_unit(user)
     tasks = list_unit_tasks(user)
     response = render(
         request,
@@ -24,9 +23,8 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
         {
             "interface_id": "IF-002",
             "user_account": user,
-            "assigned_unit": user.unit,
+            "unit": unit,
             "tasks": tasks,
-            "unit": get_assigned_unit(user),
         },
         status=200,
     )
