@@ -1,37 +1,61 @@
+{% load static %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}VPA Interface (IF-001){% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
 </head>
-<body>
-    <header>
-        <h1>VPA Web Interface (IF-001)</h1>
-        {% if request.user_account %}
-        <nav aria-label="VPA Navigation">
-            <ul>
-                <li><a href="{% url 'vpa:dashboard' %}">Dashboard</a></li>
-                <li><a href="{% url 'vpa:unit_register' %}">Register Unit</a></li>
-            </ul>
-            <form method="post" action="{% url 'core:logout' %}">
-                {% csrf_token %}
-                <button type="submit">Log Out</button>
-            </form>
-        </nav>
-        {% endif %}
-    </header>
-
-    <main>
-        {% if messages %}
-        <section aria-label="Status Messages">
-            {% for message in messages %}
-            <p role="status">{{ message }}</p>
-            {% endfor %}
-        </section>
-        {% endif %}
-
-        {% block content %}{% endblock %}
-    </main>
+<body class="{% if request.user_account %}authenticated-page{% else %}public-page{% endif %}">
+    <div class="app-layout">
+        <aside class="sidebar">
+            <a class="brand" href="{% url 'vpa:dashboard' %}">
+                <span class="brand-mark" aria-hidden="true">CPU</span>
+                <span class="brand-copy">CPU Service Desk<small>Facilities services</small></span>
+            </a>
+            {% if request.user_account %}
+            <div>
+                <p class="nav-label">VPA oversight</p>
+                <nav aria-label="VPA navigation">
+                    <ul>
+                        <li><a href="{% url 'vpa:dashboard' %}"{% if request.resolver_match.url_name == 'dashboard' %} aria-current="page"{% endif %}>Overview</a></li>
+                        <li><a href="{% url 'vpa:unit_register' %}"{% if request.resolver_match.url_name == 'unit_register' %} aria-current="page"{% endif %}>Register a unit</a></li>
+                        <li><a href="{% url 'crew:dashboard' %}">Crew roster</a></li>
+                    </ul>
+                </nav>
+            </div>
+            <div class="sidebar-footer">
+                <strong>Central Philippine University</strong>
+                VPA administration
+            </div>
+            {% endif %}
+        </aside>
+        <div class="main-area">
+            {% if request.user_account %}
+            <header class="topbar">
+                <p class="topbar-title">VPA workspace <span class="status-pill">IF-001</span></p>
+                <div class="topbar-user">
+                    <span class="avatar" aria-hidden="true">{{ request.user_account.full_name|first|upper }}</span>
+                    <span>{{ request.user_account.full_name }}</span>
+                    <form class="logout-form" method="post" action="{% url 'core:logout' %}">
+                        {% csrf_token %}
+                        <button type="submit">Log Out</button>
+                    </form>
+                </div>
+            </header>
+            {% endif %}
+            <main class="page-content">
+                {% if messages %}
+                <section class="message-stack" aria-label="Status messages">
+                    {% for message in messages %}
+                    <p class="alert" role="status">{{ message }}</p>
+                    {% endfor %}
+                </section>
+                {% endif %}
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+    </div>
 </body>
 </html>

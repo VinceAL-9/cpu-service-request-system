@@ -1,6 +1,8 @@
 """HTTP views for the Crew user-class application."""
 
 from django.http import HttpRequest, HttpResponse
+from django.shortcuts import render
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET
 
 from core.auth import (
@@ -26,7 +28,21 @@ def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     form = CrewFilterForm(request.GET)
     if not form.is_valid():
-        return plain_text_response("Invalid crew query parameters.", status=400, never_cache=True)
+        response = render(
+            request,
+            "crew/roster.html",
+            {
+                "user_account": user,
+                "form": form,
+                "page": None,
+                "previous_offset": 0,
+                "next_offset": 0,
+                "error_message": "Check the filters and pagination values, then try again.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
 
     page = list_crew_for_actor(
         user,
@@ -35,19 +51,21 @@ def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
         limit=form.cleaned_data.get("limit"),
         offset=form.cleaned_data.get("offset") or 0,
     )
-    lines = [
-        "Crew Roster",
-        f"Role: {user.role}",
-        f"Total: {page.total}",
-        f"Limit: {page.limit}",
-        f"Offset: {page.offset}",
-    ]
-    for member in page.items:
-        lines.append(
-            f"- {member.crew_id}: {member.full_name} | {member.trade} | "
-            f"Level {member.maintenance_level} | {member.status} | {member.unit.name}"
-        )
-    return plain_text_response("\n".join(lines), status=200, never_cache=True)
+    response = render(
+        request,
+        "crew/roster.html",
+        {
+            "user_account": user,
+            "form": form,
+            "page": page,
+            "previous_offset": max(page.offset - page.limit, 0),
+            "next_offset": page.offset + page.limit,
+            "error_message": "",
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
 
 
 @require_GET
@@ -68,14 +86,11 @@ def crew_detail_view(request: HttpRequest, crew_id: int) -> HttpResponse:
         )
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
 
-    lines = [
-        f"Crew ID: {member.crew_id}",
-        f"Name: {member.full_name}",
-        f"Trade: {member.trade}",
-        f"Maintenance Level: {member.maintenance_level}",
-        f"Employment Type: {member.employment_type}",
-        f"Plumbing Area: {member.plumbing_area}",
-        f"Status: {member.status}",
-        f"Unit: {member.unit.name}",
-    ]
-    return plain_text_response("\n".join(lines), status=200, never_cache=True)
+    response = render(
+        request,
+        "crew/detail.html",
+        {"user_account": user, "member": member},
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
