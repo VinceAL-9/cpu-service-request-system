@@ -247,6 +247,13 @@ class RoleBasedAccessControlTC001Tests(TestCase):
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
         )
+        self.unit = Unit.objects.create(
+            name="TC-001 Maintenance Unit",
+            request_form_details="Facilities service requests.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
         self.vpa = UserAccount.objects.create(
             login_id="vpa_tc001",
             full_name="Clara Villanueva",
