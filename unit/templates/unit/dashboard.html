@@ -20,6 +20,11 @@
         </div>
     </div>
     {% if unit %}
+    <form method="post" action="{% url 'crew:create_task_display_link' %}" class="form-actions">
+        {% csrf_token %}
+        <button type="submit">Open FMS task display</button>
+        <span class="muted">Keep this link private; anyone with it can view this unit’s task display.</span>
+    </form>
     <dl class="definition-list">
         <dt>Unit name</dt>
         <dd>{{ unit.name }}</dd>

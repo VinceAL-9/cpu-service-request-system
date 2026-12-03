@@ -1,10 +1,25 @@
 """Unit tests for the Crew user-class application (authorization, unit isolation, pagination)."""
 
+from datetime import date
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.core import signing
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, CrewMember, PlumbingArea, Unit, UserAccount
+from core.models import (
+    AuditLogEntry,
+    Building,
+    CrewMember,
+    Office,
+    PlumbingArea,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
 from crew.services import (
     CrewAccessDeniedError,
     CrewNotFoundError,
@@ -13,7 +28,11 @@ from crew.services import (
 )
 
 
-@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="test-only-fms-display-signing-key",
+)
 class CrewApplicationTests(TestCase):
     """Verify Crew routes, unit-level object authorization, filtering, and pagination."""
 
@@ -116,11 +135,16 @@ class CrewApplicationTests(TestCase):
     def test_unauthenticated_and_requester_access_to_crew_routes_are_blocked(self) -> None:
         self.assertEqual(self.crew_dashboard_url, "/crew/")
         detail_url = reverse("crew:detail", kwargs={"crew_id": self.crew_a1.crew_id})
+        display_link_url = reverse("crew:create_task_display_link")
 
         for url in (self.crew_dashboard_url, detail_url):
             anon = self.client.get(url, secure=True)
             self.assertEqual(anon.status_code, 302)
             self.assertEqual(anon["Location"], self.login_url)
+
+        anon_link = self.client.post(display_link_url, secure=True)
+        self.assertEqual(anon_link.status_code, 302)
+        self.assertEqual(anon_link["Location"], self.login_url)
 
         self._login(self.requester.login_id)
         for url in (self.crew_dashboard_url, detail_url):
@@ -134,6 +158,15 @@ class CrewApplicationTests(TestCase):
                     new_value=url,
                 ).exists()
             )
+        forbidden_link = self.client.post(display_link_url, secure=True)
+        self.assertEqual(forbidden_link.status_code, 403)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.requester,
+                new_value=display_link_url,
+            ).exists()
+        )
 
     def test_unit_staff_sees_only_own_unit_crew_and_cannot_access_other_unit_crew(self) -> None:
         self._login(self.unit_a_staff.login_id)
@@ -219,3 +252,94 @@ class CrewApplicationTests(TestCase):
 
         with self.assertRaises(ValueError):
             list_crew_for_actor(self.vpa, limit=0)
+
+    def test_unit_staff_can_create_public_task_display_scoped_to_their_unit(self) -> None:
+        office = Office.objects.create(name="Crew Display Office")
+        building = Building.objects.create(name="Crew Display Building")
+        unit_a_request = ServiceRequest.objects.create(
+            request_number="SR-2026-91001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Unit A task for the public display.",
+            room_number="101",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit_a,
+        )
+        unit_b_request = ServiceRequest.objects.create(
+            request_number="SR-2026-91002",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Unit B task must stay private.",
+            room_number="202",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit_b,
+        )
+        Task.objects.create(
+            description="Repair Unit A sink",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=4,
+            estimated_total_cost=Decimal("800.00"),
+            planned_start=date(2026, 12, 3),
+            planned_end=date(2026, 12, 3),
+            request=unit_a_request,
+        )
+        Task.objects.create(
+            description="Repair Unit B door",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=2,
+            estimated_total_cost=Decimal("600.00"),
+            planned_start=date(2026, 12, 4),
+            planned_end=date(2026, 12, 4),
+            request=unit_b_request,
+        )
+
+        self._login(self.unit_a_staff.login_id)
+        launch_url = reverse("crew:create_task_display_link")
+        launch_response = self.client.post(launch_url, secure=True)
+        self.assertEqual(launch_response.status_code, 302)
+        first_display_url = launch_response["Location"]
+        token = first_display_url.rstrip("/").rsplit("/", 1)[-1]
+
+        display_response = self.client.get(first_display_url, secure=True)
+        self.assertEqual(display_response.status_code, 200)
+        self.assertIn("Unit A", display_response.content.decode("utf-8"))
+        self.assertIn("no-store", display_response.headers.get("Cache-Control", ""))
+        self.assertEqual(display_response["Referrer-Policy"], "no-referrer")
+
+        data_url = reverse("crew:task_display_data", kwargs={"token": token})
+        data_response = self.client.get(data_url, secure=True)
+        self.assertEqual(data_response.status_code, 200)
+        self.assertEqual(data_response["Content-Type"], "application/json")
+        payload = data_response.json()
+        self.assertEqual(len(payload["tasks"]), 1)
+        self.assertEqual(payload["tasks"][0]["description"], "Repair Unit A sink")
+        self.assertNotIn("requester", payload["tasks"][0])
+
+        next_display_response = self.client.post(launch_url, secure=True)
+        self.assertEqual(next_display_response.status_code, 302)
+        self.assertEqual(self.client.get(first_display_url, secure=True).status_code, 200)
+        self.assertEqual(self.client.get(next_display_response["Location"], secure=True).status_code, 200)
+
+    def test_public_task_display_rejects_unknown_tokens(self) -> None:
+        display_url = reverse("crew:task_display", kwargs={"token": "not-a-valid-display-key"})
+        response = self.client.get(display_url, secure=True)
+        self.assertEqual(response.status_code, 404)
+
+    def test_public_task_display_accepts_permanent_signed_links(self) -> None:
+        with patch("django.core.signing.time.time", return_value=1):
+            token = signing.dumps(
+                {"unit_id": self.unit_a.unit_id},
+                key="test-only-fms-display-signing-key",
+                salt="crew.task-display",
+                compress=True,
+            )
+
+        display_url = reverse("crew:task_display", kwargs={"token": token})
+        response = self.client.get(display_url, secure=True)
+        self.assertEqual(response.status_code, 200)

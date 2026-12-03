@@ -102,6 +102,7 @@ REQUESTER_COOLDOWN_CACHE_TTL = 60
 # Crew roster pagination bounds.
 CREW_LIST_DEFAULT_PAGE_SIZE = 25
 CREW_LIST_MAX_PAGE_SIZE = 100
+FMS_DISPLAY_SIGNING_KEY = os.environ.get("FMS_DISPLAY_SIGNING_KEY", "")
 
 # Requester submitted request list pagination bounds (FR-014).
 REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE = 25
@@ -195,7 +196,7 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 
 

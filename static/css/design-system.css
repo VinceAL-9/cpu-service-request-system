@@ -967,3 +967,128 @@ input[type="checkbox"] {
         transition-duration: 0.01ms !important;
     }
 }
+
+.fms-display-page {
+    min-height: 100vh;
+    padding: clamp(20px, 3vw, 48px);
+    background: var(--canvas);
+}
+
+.fms-display-header {
+    display: flex;
+    max-width: 1600px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    margin: 0 auto 24px;
+}
+
+.fms-display-header h1 {
+    margin: 0;
+    color: var(--navy);
+    font-size: clamp(24px, 3vw, 38px);
+}
+
+.fms-display-header p {
+    margin: 0 0 4px;
+}
+
+.fms-display-status {
+    text-align: right;
+}
+
+#connection-state.online {
+    color: var(--success);
+    font-weight: 750;
+}
+
+#connection-state.offline {
+    color: var(--danger);
+    font-weight: 750;
+}
+
+.fms-display-content {
+    max-width: 1600px;
+    margin: 0 auto;
+}
+
+.fms-task-panel {
+    padding: clamp(18px, 2.5vw, 32px);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+}
+
+.fms-task-panel-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+}
+
+.fms-task-panel-heading h2 {
+    margin: 0;
+    color: var(--navy);
+    font-size: clamp(21px, 2.5vw, 30px);
+}
+
+.priority-badge {
+    display: inline-flex;
+    min-height: 28px;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--blue-light);
+    color: var(--navy);
+    font-size: 13px;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.priority-badge.priority-3 {
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+
+.priority-badge.priority-4 {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.fms-display-page .table-wrap {
+    max-height: calc(100vh - 260px);
+    overflow: auto;
+}
+
+.fms-display-page th,
+.fms-display-page td {
+    padding: 16px 18px;
+    font-size: clamp(14px, 1.15vw, 18px);
+}
+
+.fms-display-page th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+@media (max-width: 700px) {
+    .fms-display-header {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .fms-display-status {
+        text-align: left;
+    }
+
+    .fms-task-panel-heading {
+        flex-direction: column;
+    }
+
+    .fms-display-page .table-wrap {
+        max-height: none;
+    }
+}

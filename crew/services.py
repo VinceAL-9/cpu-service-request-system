@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 
-from core.models import CrewMember, UserAccount
+from core.models import CrewMember, Task, UserAccount
 
 
 class CrewAccessDeniedError(PermissionError):
@@ -93,3 +93,25 @@ def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
         raise CrewAccessDeniedError("Unit staff may only access crew assigned to their own unit.")
 
     raise CrewAccessDeniedError("Actor role is not authorized to inspect crew members.")
+
+
+def list_task_display_payload(unit_id: int) -> list[dict[str, int | str]]:
+    """Return display-safe task fields for a unit, deterministically ordered (FR-039)."""
+    tasks = (
+        Task.objects.select_related("request")
+        .filter(request__unit_id=unit_id)
+        .order_by("-priority_level", "planned_start", "task_id")
+    )
+    return [
+        {
+            "task_id": task.task_id,
+            "description": task.description,
+            "request_number": task.request.request_number,
+            "priority_level": task.priority_level,
+            "planned_start": task.planned_start.isoformat(),
+            "planned_end": task.planned_end.isoformat(),
+            "urgency": task.urgency,
+            "status": task.status,
+        }
+        for task in tasks
+    ]

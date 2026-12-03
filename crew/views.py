@@ -1,16 +1,21 @@
 """HTTP views for the Crew user-class application."""
 
-from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.conf import settings
+from django.core import signing
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
     record_denied_access,
     role_required,
 )
-from core.models import UserAccount
+from core.models import Unit, UserAccount
 from core.responses import plain_text_response
 from crew.forms import CrewFilterForm
 from crew.services import (
@@ -18,7 +23,96 @@ from crew.services import (
     CrewNotFoundError,
     get_crew_member_for_actor,
     list_crew_for_actor,
+    list_task_display_payload,
 )
+
+DISPLAY_TOKEN_SALT = "crew.task-display"
+
+
+def _display_signing_key() -> str:
+    key = getattr(settings, "FMS_DISPLAY_SIGNING_KEY", "")
+    if not key:
+        raise ImproperlyConfigured("FMS_DISPLAY_SIGNING_KEY must be configured to use the task display.")
+    return key
+
+
+def _set_display_security_headers(response: HttpResponse) -> HttpResponse:
+    add_never_cache_headers(response)
+    response["Referrer-Policy"] = "no-referrer"
+    response["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+@require_POST
+@role_required(UserAccount.Role.UNIT_STAFF)
+def create_task_display_link_view(request: HttpRequest) -> HttpResponse:
+    """Create a time-limited, unit-scoped public display link."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    if user.unit_id is None:
+        return plain_text_response("No unit is assigned to this account.", status=403, never_cache=True)
+
+    token = signing.dumps(
+        {"unit_id": user.unit_id},
+        key=_display_signing_key(),
+        salt=DISPLAY_TOKEN_SALT,
+        compress=True,
+    )
+    display_url = reverse("crew:task_display", kwargs={"token": token})
+    return redirect(display_url)
+
+
+def _unit_for_display_token(token: str) -> Unit | None:
+    try:
+        payload = signing.loads(
+            token,
+            key=_display_signing_key(),
+            salt=DISPLAY_TOKEN_SALT,
+        )
+    except signing.BadSignature:
+        return None
+
+    if not isinstance(payload, dict) or type(payload.get("unit_id")) is not int:
+        return None
+    return Unit.objects.filter(pk=payload["unit_id"]).first()
+
+
+@require_GET
+def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
+    """Render the public, read-only task monitor addressed by its unit's bearer token."""
+    unit = _unit_for_display_token(token)
+    if unit is None:
+        return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
+
+    tasks = list_task_display_payload(unit.unit_id)
+    response = render(
+        request,
+        "crew/task_display.html",
+        {
+            "unit": unit,
+            "token": token,
+            "tasks": tasks,
+            "updated_at": timezone.now().isoformat(),
+        },
+        status=200,
+    )
+    return _set_display_security_headers(response)
+
+
+@require_GET
+def task_display_data_view(request: HttpRequest, token: str) -> HttpResponse:
+    """Return the latest display-safe task state for automatic monitor resync."""
+    unit = _unit_for_display_token(token)
+    if unit is None:
+        return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
+
+    response = JsonResponse(
+        {
+            "tasks": list_task_display_payload(unit.unit_id),
+            "updated_at": timezone.now().isoformat(),
+        },
+        status=200,
+    )
+    return _set_display_security_headers(response)
 
 
 @require_GET
