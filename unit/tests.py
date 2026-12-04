@@ -5,10 +5,16 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.http import HttpResponse
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+
+from core.approvals import (
+    forward_over_budget_task_to_vpa,
+    list_over_budget_requests_for_vpa,
+)
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -19,13 +25,20 @@ from core.auth import (
 from core.models import (
     AuditLogEntry,
     Building,
+    Notification,
     Office,
     ServiceRequest,
     Task,
     Unit,
     UserAccount,
 )
-from unit.services import get_assigned_unit, list_unit_tasks
+from unit.services import (
+    NOT_SENT_TO_VPA_MESSAGE,
+    TaskBudgetForwardingError,
+    forward_over_budget_task,
+    get_assigned_unit,
+    list_unit_tasks,
+)
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -257,14 +270,18 @@ class UnitStaffLoginTests(TestCase):
                 self.assertContains(dashboard, account.full_name)
                 self.assertContains(dashboard, "Signed in successfully.")
 
-    def test_unknown_and_incorrect_credentials_use_the_same_failure_message(self) -> None:
+    def test_unknown_and_incorrect_credentials_use_the_same_failure_message(
+        self,
+    ) -> None:
         unknown = self._submit_login("unknown_supervisor", self.passcode)
         with self.assertLogs("core.auth", level="WARNING") as auth_logs:
             incorrect = self._submit_login(self.supervisor.login_id, "WrongPasscode15")
 
         self.assertEqual(unknown.status_code, 401)
         self.assertEqual(incorrect.status_code, 401)
-        self.assertEqual(unknown.context["error_message"], incorrect.context["error_message"])
+        self.assertEqual(
+            unknown.context["error_message"], incorrect.context["error_message"]
+        )
         self.assertNotIn(self.passcode, unknown.content.decode("utf-8"))
         self.assertNotIn("WrongPasscode15", incorrect.content.decode("utf-8"))
         self.assertNotIn("WrongPasscode15", "\n".join(auth_logs.output))
@@ -280,9 +297,14 @@ class UnitStaffLoginTests(TestCase):
                     response.headers.get("Retry-After"),
                     str(UNIT_STAFF_COOLDOWN_SECONDS),
                 )
-                self.assertIn("Invalid supervisor ID or passcode", response.content.decode("utf-8"))
+                self.assertIn(
+                    "Invalid supervisor ID or passcode",
+                    response.content.decode("utf-8"),
+                )
 
-    def test_failed_attempt_enforces_five_second_cooldown_then_allows_login(self) -> None:
+    def test_failed_attempt_enforces_five_second_cooldown_then_allows_login(
+        self,
+    ) -> None:
         now = timezone.now()
         with patch("core.auth.timezone.now", return_value=now):
             failed = self._submit_login(self.supervisor.login_id, "WrongPasscode15")
@@ -338,3 +360,194 @@ class UnitStaffLoginTests(TestCase):
 
         blocked = self._submit_login(self.supervisor.login_id, self.passcode)
         self.assertEqual(blocked.status_code, 429)
+
+
+class TaskBudgetForwardingTests(TestCase):
+    """Verify FR-026 over-budget status routing, VPA forwarding, and failure handling."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("UnitPass#202615")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_fr26_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance intake.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.other_unit_staff = UserAccount.objects.create(
+            login_id="unit_fr26_02",
+            full_name="Marco Santos",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Auxiliary Services Unit",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Auxiliary intake.",
+            supervisor=self.other_unit_staff,
+        )
+        self.other_unit_staff.unit = self.other_unit
+        self.other_unit_staff.save(update_fields=["unit"])
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_fr26_01",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_fr26_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self._seq = 1
+
+    def _create_request_and_task(self, *, cost: Decimal) -> tuple[ServiceRequest, Task]:
+        number = f"SR-2026-{93000 + self._seq:05d}"
+        self._seq += 1
+        req = ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair facility fixture.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description="Scheduled maintenance work",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=cost,
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 10),
+            request=req,
+        )
+        return req, task
+
+    def test_at_or_below_budget_limit_does_not_forward_to_vpa(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("100000.00"))
+
+        result = forward_over_budget_task(actor=self.unit_staff, task=task)
+        req.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.PENDING)
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+        self.assertNotIn(req, list(list_over_budget_requests_for_vpa()))
+        self.assertFalse(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_over_budget_task_sets_awaiting_approval_and_forwards_to_vpa(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("100000.01"))
+
+        result = forward_over_budget_task(actor=self.unit_staff, task=task)
+        req.refresh_from_db()
+        task.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertIn(req, list(list_over_budget_requests_for_vpa()))
+        self.assertIn(task, list(list_unit_tasks(self.unit_staff)))
+
+        notif = Notification.objects.get(request=req, user=self.vpa)
+        self.assertIn(req.request_number, notif.message)
+        self.assertIn(str(task.task_id), notif.message)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=req,
+            user=self.unit_staff,
+        )
+        self.assertIn(ServiceRequest.Status.FOR_VPA_APPROVAL, audit.new_value)
+        self.assertIn(Task.Status.AWAITING_APPROVAL, audit.new_value)
+
+    def test_forwarding_failure_keeps_awaiting_approval_logs_failure_and_allows_retry(
+        self,
+    ) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("150000.00"))
+
+        with patch(
+            "core.approvals.Notification.objects.create",
+            side_effect=DatabaseError("simulated VPA notification failure"),
+        ):
+            with self.assertRaises(TaskBudgetForwardingError) as ctx:
+                forward_over_budget_task(actor=self.unit_staff, task=task)
+
+        self.assertEqual(ctx.exception.message, NOT_SENT_TO_VPA_MESSAGE)
+        req.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertIn(task, list(list_unit_tasks(self.unit_staff)))
+        self.assertFalse(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+        failure_audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=req,
+            user=self.unit_staff,
+            old_value=Task.Status.AWAITING_APPROVAL,
+            new_value=Task.Status.AWAITING_APPROVAL,
+        ).first()
+        self.assertIsNotNone(failure_audit)
+        assert failure_audit is not None
+        self.assertIn(NOT_SENT_TO_VPA_MESSAGE, failure_audit.reason)
+
+        retried = forward_over_budget_task(actor=self.unit_staff, task=task)
+        self.assertEqual(retried.status, Task.Status.AWAITING_APPROVAL)
+        self.assertTrue(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_audit_log_failure_cancels_status_transition(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("200000.00"))
+
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit log failure"),
+        ):
+            with self.assertRaises(TaskBudgetForwardingError) as ctx:
+                forward_over_budget_task(actor=self.unit_staff, task=task)
+
+        self.assertEqual(ctx.exception.error_code, "save_failed")
+        req.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+
+    def test_authorization_and_core_contract_guards(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("120000.00"))
+
+        with self.assertRaises(PermissionError):
+            forward_over_budget_task(actor=self.other_unit_staff, task=task)
+
+        with self.assertRaises(PermissionError):
+            forward_over_budget_task(actor=self.requester, task=task)
+
+        with self.assertRaises(ValueError):
+            forward_over_budget_task_to_vpa(service_request=req, task=task)
