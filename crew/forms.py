@@ -20,6 +20,11 @@ class CrewFilterForm(forms.Form):
     limit = forms.IntegerField(min_value=1, required=False)
     offset = forms.IntegerField(min_value=0, required=False)
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        default_size = int(getattr(settings, "CREW_LIST_DEFAULT_PAGE_SIZE", 25))
+        self.fields["limit"].widget.attrs.update({"placeholder": str(default_size), "inputmode": "numeric"})
+
     def clean_limit(self) -> int | None:
         limit: int | None = self.cleaned_data.get("limit")
         if limit is None:

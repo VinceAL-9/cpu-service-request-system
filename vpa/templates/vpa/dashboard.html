@@ -39,7 +39,7 @@
     </div>
     {% if pending_requesters %}
     <div class="table-scroll">
-        <table class="data">
+        <table class="data stack">
             <thead>
                 <tr>
                     <th scope="col">Name</th>
@@ -53,10 +53,10 @@
                 {% for requester in pending_requesters %}
                 <tr>
                     <td><div class="cell-main">{{ requester.full_name }}</div><div class="cell-sub">{{ requester.affiliation }}</div></td>
-                    <td class="muted">{{ requester.login_id }}</td>
-                    <td class="muted">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
-                    <td><span class="status st-{{ requester.account_status|slugify }}">{{ requester.account_status }}</span></td>
-                    <td>
+                    <td class="muted" data-label="Faculty ID">{{ requester.login_id }}</td>
+                    <td class="muted" data-label="Office">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
+                    <td data-label="Status"><span class="status st-{{ requester.account_status|slugify }}">{{ requester.account_status }}</span></td>
+                    <td data-label="Decision">
                         <div class="decision">
                             <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
                                 {% csrf_token %}
@@ -87,7 +87,7 @@
         </div>
         {% if units %}
         <div class="table-scroll">
-            <table class="data">
+            <table class="data stack">
                 <thead>
                     <tr>
                         <th scope="col">Unit</th>
@@ -100,9 +100,9 @@
                     {% for unit in units %}
                     <tr>
                         <td class="wrap"><div class="cell-main">{{ unit.name }}</div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
-                        <td class="muted">{{ unit.supervisor.full_name }}</td>
-                        <td class="muted">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
-                        <td class="num">{{ unit.budget_limit|floatformat:2 }}</td>
+                        <td class="muted" data-label="Supervisor">{{ unit.supervisor.full_name }}</td>
+                        <td class="muted" data-label="Secretary">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
+                        <td class="num" data-label="Budget limit (PHP)">{{ unit.budget_limit|floatformat:2 }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

@@ -36,7 +36,7 @@
 
     {% if page and page.items %}
     <div class="table-scroll">
-        <table class="data">
+        <table class="data stack">
             <thead>
                 <tr>
                     <th scope="col">Crew member</th>
@@ -51,11 +51,11 @@
                 {% for member in page.items %}
                 <tr>
                     <td><a class="id-link" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a><div class="cell-sub">Crew #{{ member.crew_id }}</div></td>
-                    <td>{{ member.trade }}</td>
-                    <td class="num">{{ member.maintenance_level }}</td>
-                    <td><span class="status st-{{ member.status|slugify }}">{{ member.status }}</span></td>
-                    <td class="muted">{{ member.unit.name }}</td>
-                    <td class="end"><a class="text-link" href="{% url 'crew:detail' member.crew_id %}" aria-label="View {{ member.full_name }}">View</a></td>
+                    <td data-label="Trade">{{ member.trade }}</td>
+                    <td class="num" data-label="Level">{{ member.maintenance_level }}</td>
+                    <td data-label="Availability"><span class="status st-{{ member.status|slugify }}">{{ member.status }}</span></td>
+                    <td class="muted" data-label="Service unit">{{ member.unit.name }}</td>
+                    <td class="end row-action"><a class="text-link" href="{% url 'crew:detail' member.crew_id %}" aria-label="View {{ member.full_name }}">View</a></td>
                 </tr>
                 {% endfor %}
             </tbody>
