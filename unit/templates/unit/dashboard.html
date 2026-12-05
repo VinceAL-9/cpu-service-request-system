@@ -37,6 +37,49 @@
     {% endif %}
 </section>
 
+<section class="panel" aria-labelledby="incoming-requests-heading">
+    <div class="panel-heading">
+        <div>
+            <p class="eyebrow">Service intake</p>
+            <h2 id="incoming-requests-heading">Incoming service requests</h2>
+            <p class="muted">Convert submitted requests routed to your unit into scheduled tasks.</p>
+        </div>
+        <span class="status-pill">{{ service_requests|length }} request{{ service_requests|length|pluralize }}</span>
+    </div>
+    {% if service_requests %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Job type</th>
+                    <th scope="col">Details</th>
+                    <th scope="col">Location</th>
+                    <th scope="col">Submitted</th>
+                    <th scope="col">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for service_request in service_requests %}
+                <tr>
+                    <td><strong>{{ service_request.request_number }}</strong></td>
+                    <td>{{ service_request.job_type }}</td>
+                    <td>{{ service_request.details }}</td>
+                    <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
+                    <td>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</td>
+                    <td>
+                        <a class="button button-secondary" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state"><strong>No submitted service requests</strong>New requests routed to your unit will appear here.</div>
+    {% endif %}
+</section>
+
 <section class="panel" aria-labelledby="task-list-heading">
     <div class="panel-heading">
         <div>
