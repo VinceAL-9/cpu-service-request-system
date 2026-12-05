@@ -14,6 +14,57 @@
         });
     });
 
+    /* Sliding pill behind the selected item of a group. Each edge of the pill is
+       its own inset (left, right, top, bottom), so the edge heading toward the new
+       item can lead quickly while the far edge trails; CSS owns the timing. */
+    function slidingPill(group) {
+        var pill = document.createElement("span");
+        pill.className = "pill";
+        pill.setAttribute("aria-hidden", "true");
+        group.insertBefore(pill, group.firstChild);
+        group.classList.add("has-pill");
+        var current = group.querySelector("[aria-selected='true']");
+
+        /* Fractional insets from the padding box, in scrolled-content coordinates */
+        function edges(target) {
+            var g = group.getBoundingClientRect();
+            var r = target.getBoundingClientRect();
+            var l = r.left - g.left - group.clientLeft + group.scrollLeft;
+            var t = r.top - g.top - group.clientTop + group.scrollTop;
+            return { l: l, t: t, r: group.clientWidth - (l + r.width), b: group.clientHeight - (t + r.height) };
+        }
+        function paint(e) {
+            pill.style.left = e.l + "px";
+            pill.style.right = e.r + "px";
+            pill.style.top = e.t + "px";
+            pill.style.bottom = e.b + "px";
+        }
+        function place() {
+            if (!current) return;
+            pill.classList.remove("is-gliding");
+            paint(edges(current));
+        }
+        place();
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
+        if (window.ResizeObserver) new ResizeObserver(place).observe(group);
+
+        return {
+            moveTo: function (target) {
+                if (!target || target === current) return;
+                var from = edges(current || target);
+                var to = edges(target);
+                var toStart = to.l < from.l || (to.l === from.l && to.t < from.t);
+                pill.classList.toggle("to-start", toStart);
+                pill.classList.add("is-gliding");
+                current = target;
+                paint(to);
+                if (target.scrollIntoView && group.scrollWidth > group.clientWidth) {
+                    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+                }
+            }
+        };
+    }
+
     /* Status filter tabs over a table's rows (filters the rows on this page) */
     document.querySelectorAll("[data-status-filter]").forEach(function (group) {
         var table = document.getElementById(group.getAttribute("data-status-filter"));
@@ -21,11 +72,13 @@
         if (!table) return;
         group.hidden = false;
         var tabs = group.querySelectorAll("[role='tab']");
+        var pill = slidingPill(group);
         tabs.forEach(function (tab) {
             tab.addEventListener("click", function () {
                 var wanted = tab.getAttribute("data-value");
                 var shown = 0;
                 tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
+                pill.moveTo(tab);
                 table.querySelectorAll("tbody tr").forEach(function (row) {
                     var match = !wanted || row.getAttribute("data-status") === wanted;
                     row.hidden = !match;
