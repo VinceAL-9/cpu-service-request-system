@@ -210,8 +210,192 @@ class UnitApplicationTests(TestCase):
         response = self.client.get(self.unit_dashboard_url, secure=True)
         body = response.content.decode("utf-8")
         self.assertEqual(response.status_code, 200)
-        self.assertLess(body.index("Earlier tied"), body.index("Later tied"))
-        self.assertLess(body.index("Later tied"), body.index("Lower priority"))
+        self.assertLess(body.rindex("Earlier tied"), body.rindex("Later tied"))
+        self.assertLess(body.rindex("Later tied"), body.rindex("Lower priority"))
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class TaskConversionViewTests(TestCase):
+    """Verify the Unit staff HTTP workflow for converting requests into Tasks."""
+
+    def setUp(self) -> None:
+        self.passcode = "UnitPass#202615"
+        passcode_hash = hash_passcode(self.passcode)
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_convert_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_unit_staff = UserAccount.objects.create(
+            login_id="unit_convert_02",
+            full_name="Nora Santos",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="requester_convert_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Conversion Unit",
+            request_form_details="Conversion intake.",
+            supervisor=self.unit_staff,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Other Conversion Unit",
+            request_form_details="Other intake.",
+            supervisor=self.other_unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+        self.other_unit_staff.unit = self.other_unit
+        self.other_unit_staff.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="Engineering Office")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-98001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair the leaking laboratory faucet.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.other_request = ServiceRequest.objects.create(
+            request_number="SR-2026-98002",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair the broken cabinet hinge.",
+            room_number="205",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.other_unit,
+        )
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.convert_url = reverse(
+            "unit:task_convert",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+    def _login(self, user: UserAccount) -> None:
+        response = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def _valid_payload(self) -> dict[str, str]:
+        return {
+            "description": "Replace faucet cartridge and test for leaks.",
+            "urgency": Task.Urgency.URGENT,
+            "cost_class": Task.CostClass.AFFORDABLE,
+            "estimated_total_cost": "2500.00",
+            "materials": "Faucet cartridge, plumber tape",
+            "planned_start": "2026-12-06",
+            "planned_end": "2026-12-07",
+        }
+
+    def test_dashboard_and_conversion_form_show_only_own_submitted_requests(self) -> None:
+        self._login(self.unit_staff)
+
+        dashboard = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dashboard.status_code, 200)
+        body = dashboard.content.decode("utf-8")
+        self.assertIn(self.service_request.request_number, body)
+        self.assertNotIn(self.other_request.request_number, body)
+
+        form_page = self.client.get(self.convert_url, secure=True)
+        self.assertEqual(form_page.status_code, 200)
+        self.assertContains(form_page, "Convert service request to task")
+        self.assertContains(form_page, self.service_request.details)
+
+    def test_successful_conversion_creates_task_and_audit_log(self) -> None:
+        self._login(self.unit_staff)
+
+        response = self.client.post(
+            self.convert_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+        task = Task.objects.get(request=self.service_request)
+        self.assertEqual(task.priority_level, 3)
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                request=self.service_request,
+                user=self.unit_staff,
+            ).exists()
+        )
+
+    def test_invalid_conversion_does_not_create_task(self) -> None:
+        self._login(self.unit_staff)
+        payload = self._valid_payload()
+        payload["planned_end"] = "2026-12-05"
+
+        response = self.client.post(self.convert_url, data=payload, secure=True)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(
+            response,
+            "Planned end cannot be before planned start.",
+            status_code=400,
+        )
+        self.assertFalse(Task.objects.filter(request=self.service_request).exists())
+
+    def test_cross_unit_conversion_is_denied_and_audited(self) -> None:
+        self._login(self.unit_staff)
+        other_url = reverse(
+            "unit:task_convert",
+            kwargs={"request_id": self.other_request.request_id},
+        )
+
+        response = self.client.get(other_url, secure=True)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.unit_staff,
+                new_value=other_url,
+            ).exists()
+        )
+
+    def test_duplicate_conversion_is_rejected(self) -> None:
+        self._login(self.unit_staff)
+        self.client.post(self.convert_url, data=self._valid_payload(), secure=True)
+
+        response = self.client.post(
+            self.convert_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(
+            response,
+            "A task already exists for this service request.",
+            status_code=409,
+        )
+        self.assertEqual(Task.objects.filter(request=self.service_request).count(), 1)
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
