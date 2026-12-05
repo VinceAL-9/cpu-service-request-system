@@ -1,8 +1,10 @@
 """Unit-staff domain services communicating strictly through core models."""
 
+from datetime import date
+from decimal import Decimal, InvalidOperation
 import logging
 
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 
 from core.approvals import forward_over_budget_task_to_vpa
@@ -25,6 +27,18 @@ COST_CLASS_REQUIRED_MESSAGE = "Cost class is required."
 INVALID_URGENCY_MESSAGE = "Please select a valid urgency level."
 INVALID_COST_CLASS_MESSAGE = "Please select a valid cost class."
 
+TASK_DESCRIPTION_MAX_LENGTH = 1000
+TASK_MATERIALS_MAX_LENGTH = 500
+TASK_COST_MIN = Decimal("0.00")
+TASK_COST_MAX = Decimal("10000000.00")
+
+DESCRIPTION_REQUIRED_MESSAGE = "Task description is required."
+DESCRIPTION_TOO_LONG_MESSAGE = "Task description must be at most 1,000 characters."
+MATERIALS_TOO_LONG_MESSAGE = "Materials must be at most 500 characters."
+INVALID_ESTIMATED_COST_MESSAGE = "Estimated cost must be a number of 0 or more."
+ESTIMATED_COST_TOO_HIGH_MESSAGE = "Estimated cost must not exceed 10,000,000.00."
+INVALID_PLANNED_DATES_MESSAGE = "Planned end cannot be before planned start."
+
 
 class TaskBudgetForwardingError(Exception):
     """Raised when FR-026 budget routing or VPA forwarding fails."""
@@ -46,6 +60,22 @@ class TaskBudgetForwardingError(Exception):
 
 class TaskPriorityError(Exception):
     """Raised when priority cannot be derived from urgency and cost class"""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+class TaskRecordingError(Exception):
+    """Raised when recording a task from a service request fails validation or persistence (FR-024, FR-042)."""
 
     def __init__(
         self,
@@ -263,3 +293,210 @@ def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
         task=locked_task,
     )
     return locked_task
+
+
+def _parse_estimated_total_cost(
+    raw_cost: Decimal | int | float | str | None,
+) -> Decimal:
+    """Parse and validate Task.estimated_total_cost (DR-042, FR-024)."""
+    if raw_cost is None or isinstance(raw_cost, bool):
+        raise ValueError(INVALID_ESTIMATED_COST_MESSAGE)
+
+    try:
+        parsed = (
+            raw_cost
+            if isinstance(raw_cost, Decimal)
+            else Decimal(str(raw_cost).strip())
+        )
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(INVALID_ESTIMATED_COST_MESSAGE) from exc
+
+    if not parsed.is_finite() or parsed < TASK_COST_MIN:
+        raise ValueError(INVALID_ESTIMATED_COST_MESSAGE)
+
+    exponent = parsed.as_tuple().exponent
+    if not isinstance(exponent, int) or exponent < -2:
+        raise ValueError(INVALID_ESTIMATED_COST_MESSAGE)
+
+    if parsed > TASK_COST_MAX:
+        raise ValueError(ESTIMATED_COST_TOO_HIGH_MESSAGE)
+
+    return parsed.quantize(Decimal("0.01"))
+
+
+def _record_over_budget_audit_entry(
+    *,
+    actor: UserAccount,
+    service_request: ServiceRequest,
+    task: Task,
+    unit: Unit,
+    old_value: str,
+) -> AuditLogEntry:
+    """Create the immutable status-change audit entry for an over-budget task (FR-026, FR-042)"""
+    return AuditLogEntry.objects.create(
+        action=AuditLogEntry.Action.STATUS_CHANGE,
+        old_value=old_value,
+        new_value=(
+            f"Request: {ServiceRequest.Status.FOR_VPA_APPROVAL}; "
+            f"Task: {Task.Status.AWAITING_APPROVAL}"
+        ),
+        reason=(
+            f"Task #{task.task_id} estimated cost PHP {task.estimated_total_cost:.2f} "
+            f"exceeds unit budget limit PHP {unit.budget_limit:.2f}"
+        )[:300],
+        user=actor,
+        request=service_request,
+    )
+
+
+def record_task_for_request(
+    *,
+    actor: UserAccount,
+    service_request: ServiceRequest,
+    description: str,
+    urgency: str | None,
+    cost_class: str | None,
+    estimated_total_cost: Decimal | int | float | str | None,
+    planned_start: date,
+    planned_end: date,
+    materials: str = "",
+) -> Task:
+    """Record a task with derived priority (FR-025) and over-budget VPA forwarding (FR-026, FR-027, FR-042)."""
+    unit = _require_active_unit_staff_for_request(actor, service_request)
+
+    if service_request.pk is None:
+        raise TaskRecordingError(
+            "request_not_saved", "Service request must be saved before creating a task."
+        )
+    if service_request.status != ServiceRequest.Status.SUBMITTED:
+        raise TaskRecordingError(
+            "invalid_request_status",
+            "Only Submitted service requests can be converted into a task.",
+        )
+
+    # FR-025: Derive priority before any DB write; missing urgency or cost_class prevents saving.
+    priority_level = derive_priority_level(urgency, cost_class)
+    normalized_urgency = urgency.strip()  # type: ignore[union-attr]
+    normalized_cost_class = cost_class.strip()  # type: ignore[union-attr]
+
+    field_errors: dict[str, str] = {}
+    normalized_description = description.strip() if isinstance(description, str) else ""
+    if not normalized_description:
+        field_errors["description"] = DESCRIPTION_REQUIRED_MESSAGE
+    elif len(normalized_description) > TASK_DESCRIPTION_MAX_LENGTH:
+        field_errors["description"] = DESCRIPTION_TOO_LONG_MESSAGE
+
+    normalized_materials = materials.strip() if isinstance(materials, str) else ""
+    if len(normalized_materials) > TASK_MATERIALS_MAX_LENGTH:
+        field_errors["materials"] = MATERIALS_TOO_LONG_MESSAGE
+
+    quantized_cost: Decimal | None = None
+    try:
+        quantized_cost = _parse_estimated_total_cost(estimated_total_cost)
+    except ValueError as exc:
+        field_errors["estimated_total_cost"] = str(exc)
+
+    if (
+        not isinstance(planned_start, date)
+        or not isinstance(planned_end, date)
+        or planned_end < planned_start
+    ):
+        field_errors["planned_end"] = INVALID_PLANNED_DATES_MESSAGE
+
+    if field_errors:
+        raise TaskRecordingError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    assert quantized_cost is not None
+    exceeds_budget = quantized_cost > unit.budget_limit
+    initial_task_status = (
+        Task.Status.AWAITING_APPROVAL if exceeds_budget else Task.Status.PENDING
+    )
+
+    try:
+        with transaction.atomic():
+            locked_request = (
+                ServiceRequest.objects.select_for_update()
+                .select_related("unit")
+                .get(request_id=service_request.request_id)
+            )
+            if locked_request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only manage requests routed to their own unit."
+                )
+
+            if locked_request.status != ServiceRequest.Status.SUBMITTED:
+                raise TaskRecordingError(
+                    "invalid_request_status",
+                    "Only Submitted service requests can be converted into a task.",
+                )
+            if Task.objects.filter(request=locked_request).exists():
+                raise TaskRecordingError(
+                    "duplicate_task",
+                    "A task already exists for this service request.",
+                )
+
+            task = Task.objects.create(
+                description=normalized_description,
+                urgency=normalized_urgency,
+                cost_class=normalized_cost_class,
+                priority_level=priority_level,
+                estimated_total_cost=quantized_cost,
+                materials=normalized_materials,
+                planned_start=planned_start,
+                planned_end=planned_end,
+                status=initial_task_status,
+                request=locked_request,
+            )
+
+            if exceeds_budget:
+                previous_request_status = locked_request.status
+                locked_request.status = ServiceRequest.Status.FOR_VPA_APPROVAL
+                locked_request.save(update_fields=["status"])
+                service_request.status = locked_request.status
+                _record_over_budget_audit_entry(
+                    actor=actor,
+                    service_request=locked_request,
+                    task=task,
+                    unit=unit,
+                    old_value=previous_request_status,
+                )
+            else:
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value="",
+                    new_value=f"Task: {Task.Status.PENDING}",
+                    reason=(
+                        f"Task #{task.task_id} recorded within unit budget limit "
+                        f"(priority {priority_level})"
+                    )[:300],
+                    user=actor,
+                    request=locked_request,
+                )
+    except ServiceRequest.DoesNotExist as exc:
+        raise TaskRecordingError(
+            "request_not_found", "Service request not found."
+        ) from exc
+    except (PermissionError, TaskRecordingError):
+        raise
+    except (IntegrityError, DatabaseError) as exc:
+        logger.exception(
+            "Failed to record task and audit log entry",
+            extra={
+                "actor_id": actor.user_id,
+                "requester": service_request.request_id,
+            },
+        )
+        raise TaskRecordingError("save_failed", TASK_NOT_SAVED_MESSAGE) from exc
+
+    if exceeds_budget:
+        _forward_to_vpa_or_log_failure(
+            actor=actor,
+            service_request=locked_request,
+            task=task,
+        )
+
+    return task
