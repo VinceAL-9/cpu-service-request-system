@@ -236,14 +236,16 @@ class RoleBasedAccessControlTC001Tests(TestCase):
     """TC-001: Role-isolated screens and cross-role Access denied enforcement over HTTPS."""
 
     def setUp(self) -> None:
-        self.passcode = "SecurePass#2026"
-        passcode_hash = hash_passcode(self.passcode)
+        self.requester_passcode = "SecurePass#2026"
+        self.passcode = self.requester_passcode
+        self.unit_passcode = "UnitPass#202601"
+        self.vpa_passcode = "Vpa#2026!SecurePassX"
 
         self.office = Office.objects.create(name="Office of the Registrar")
         self.requester = UserAccount.objects.create(
             login_id="req_tc001",
             full_name="Ana Cruz",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.requester_passcode),
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -252,7 +254,7 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.unit_staff = UserAccount.objects.create(
             login_id="unit_tc001",
             full_name="Benito Ramos",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.unit_passcode),
             role=UserAccount.Role.UNIT_STAFF,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -267,7 +269,7 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.vpa = UserAccount.objects.create(
             login_id="vpa_tc001",
             full_name="Clara Villanueva",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.vpa_passcode),
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -280,11 +282,17 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.vpa_url = reverse("vpa:dashboard")
 
     def _https_login(self, login_id: str, passcode: str | None = None) -> HttpResponse:
+        if passcode is None:
+            passcode = {
+                self.requester.login_id: self.requester_passcode,
+                self.unit_staff.login_id: self.unit_passcode,
+                self.vpa.login_id: self.vpa_passcode,
+            }.get(login_id, self.requester_passcode)
         return self.client.post(
             self.login_url,
             data={
                 "login_id": login_id,
-                "passcode": passcode if passcode is not None else self.passcode,
+                "passcode": passcode,
             },
             secure=True,
             headers={"X-Forwarded-Proto": "https"},
