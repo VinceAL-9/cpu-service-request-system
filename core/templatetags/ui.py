@@ -21,3 +21,11 @@ def first_name(full_name: str) -> str:
     """Return the first word of a full name for greetings."""
     parts = str(full_name or "").split()
     return parts[0] if parts else ""
+
+
+@register.simple_tag
+def preview_mode() -> bool:
+    """True when the local one-click role preview (`manage.py preview`) is running."""
+    from django.conf import settings
+
+    return bool(getattr(settings, "PREVIEW_MODE", False))

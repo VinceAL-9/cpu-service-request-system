@@ -145,14 +145,31 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': dj_database_url.config(
-        env='DATABASE_URL',
-        conn_max_age=600,
-        conn_health_checks=True,
-        ssl_require=True,
-    )
-}
+if os.environ.get('DATABASE_URL'):
+    DATABASES = {
+        'default': dj_database_url.config(
+            env='DATABASE_URL',
+            conn_max_age=600,
+            conn_health_checks=True,
+            ssl_require=True,
+        )
+    }
+else:
+    # Local preview: with no DATABASE_URL, use a gitignored SQLite file so
+    # `manage.py preview` can run the app without the shared Neon database.
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
+
+# One-click role sign-in at /preview/. Only `manage.py preview` turns this on,
+# and never while DATABASE_URL points at a real database.
+PREVIEW_MODE = (
+    os.environ.get('FMS_PREVIEW') == '1'
+    and not os.environ.get('DATABASE_URL')
+)
 
 if 'test' in sys.argv:
     DATABASES['default'] = {

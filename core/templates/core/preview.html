@@ -1,0 +1,24 @@
+{% extends "core/base.html" %}
+
+{% block title %}Preview — FMS Service Desk{% endblock %}
+
+{% block hero %}
+<h1>Preview each role.<br>One click in.</h1>
+<p>Sample data on a local database. Pick a role to sign in as its sample account, then click around freely. Switch roles any time from the sidebar.</p>
+{% endblock %}
+
+{% block content %}
+<h2 id="auth-heading">Choose a role</h2>
+<p class="lede">You stay signed in as that role until you switch or log out.</p>
+<ul class="preview-roles">
+    {% for role in roles %}
+    <li>
+        <a class="preview-role" href="{% url 'core:preview_enter' role.slug %}">
+            <span class="preview-role-name">{{ role.name }}</span>
+            <span class="preview-role-person">{{ role.person }}</span>
+            <span class="preview-role-sum">{{ role.summary }}</span>
+        </a>
+    </li>
+    {% endfor %}
+</ul>
+{% endblock %}

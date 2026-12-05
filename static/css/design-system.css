@@ -829,6 +829,39 @@ fieldset.field legend { padding: 0 0 10px; }
 .pass-toggle .slash { display: none; }
 .pass-toggle[aria-pressed="true"] .slash { display: inline; }
 
+/* Local preview: role picker and sidebar switch (manage.py preview only) */
+.preview-roles a, a.preview-switch { text-decoration: none; }
+.preview-roles { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.preview-role {
+    display: grid;
+    gap: 2px;
+    padding: 16px 18px;
+    border-radius: var(--r-tile);
+    border: 1px solid var(--line-soft);
+    background: rgba(255, 255, 255, 0.82);
+    transition: border-color 0.2s var(--ease-out), background 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+}
+.preview-role:hover { border-color: var(--navy); background: #fff; transform: translateY(-1px); }
+.preview-role:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.preview-role-name { font-size: 17px; font-weight: 800; color: var(--navy); }
+.preview-role-person { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.preview-role-sum { margin-top: 4px; font-size: 14px; line-height: 1.45; color: var(--muted); }
+
+.preview-switch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px dashed var(--line-strong);
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--navy);
+}
+.preview-switch:hover { background: rgba(255, 255, 255, 0.5); border-style: solid; }
+.preview-switch .icon { width: 18px; height: 18px; flex: none; }
+
 .auth-links {
     margin-top: 24px;
     padding-top: 18px;
