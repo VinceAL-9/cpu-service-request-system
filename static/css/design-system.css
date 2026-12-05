@@ -430,10 +430,48 @@ button.btn {
 .stat-k { font-size: 13.5px; font-weight: 600; color: var(--muted); }
 .stat-v { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .stat-v.is-text { font-size: 20px; letter-spacing: -0.015em; line-height: 1.3; padding-top: 6px; }
-.stat-s { font-size: 12.5px; font-weight: 600; color: var(--muted); }
-.stat.is-attention .stat-k,
-.stat.is-attention .stat-v { color: var(--gold-ink); font-weight: 700; }
-.stat.is-attention .stat-v { font-weight: 800; }
+
+/* Tally strip: a quiet one-line summary whose items jump to their panel */
+.tally {
+    display: flex;
+    overflow: hidden;
+    border-radius: var(--r-tile);
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-edge);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+}
+.tally-item {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 20px;
+    color: var(--ink);
+    text-decoration: none;
+    transition: background-color 0.15s ease;
+}
+.tally-item + .tally-item { border-left: 1px solid var(--line); }
+.tally-item:hover { background: rgba(255, 255, 255, 0.5); }
+.tally-item:focus-visible { outline-color: var(--navy); outline-offset: -3px; }
+.tally-k { font-size: 16px; font-weight: 600; }
+.tally-v { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.tally-item.is-attention .tally-k { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; }
+.tally-item.is-attention .tally-k::before {
+    content: "";
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--gold);
+    box-shadow: 0 0 0 2px var(--gold-ink);
+}
+
+/* Panels reached from the tally strip clear the top edge */
+.panel[id] { scroll-margin-top: 20px; }
 
 /* --------------------------------------------------------------------------
    Panels
@@ -975,6 +1013,10 @@ fieldset.field legend { padding: 0 0 10px; }
     .form { padding: 20px; }
     .panel { padding: 18px 16px; }
     .stat-v { font-size: 28px; }
+
+    .tally { flex-direction: column; }
+    .tally-item { min-height: 52px; padding: 8px 16px; }
+    .tally-item + .tally-item { border-left: 0; border-top: 1px solid var(--line); }
     .decision input[type="text"] { width: 150px; }
 
     /* Tables become one stacked record per row on phones */
