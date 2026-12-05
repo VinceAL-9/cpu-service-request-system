@@ -13,9 +13,19 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import UserAccount
+from core.models import Task, UserAccount
 from core.responses import plain_text_response
-from unit.forms import UnitStaffLoginForm
+from unit.services import (
+    TaskBudgetForwardingError,
+    TaskPriorityError,
+    TaskRecordingError,
+    get_unit_service_request,
+    list_unit_service_requests,
+    record_task_for_request,
+    UnitServiceRequestAccessError,
+    UnitServiceRequestNotFoundError,
+)
+from unit.forms import TaskConversionForm, UnitStaffLoginForm
 from unit.services import get_assigned_unit, list_unit_tasks
 
 
@@ -83,6 +93,7 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     unit = get_assigned_unit(user)
     tasks = list_unit_tasks(user)
+    service_requests = list_unit_service_requests(user)
     response = render(
         request,
         "unit/dashboard.html",
@@ -91,8 +102,123 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
             "user_account": user,
             "unit": unit,
             "tasks": tasks,
+            "service_requests": service_requests,
         },
         status=200,
     )
     add_never_cache_headers(response)
     return response
+
+
+def _render_task_conversion_page(
+    request: HttpRequest,
+    *,
+    service_request: object,
+    form: TaskConversionForm,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    """Render the Unit staff Task conversion page with consistent cache headers."""
+    response = render(
+        request,
+        "unit/task_convert.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": request.user_account,  # type: ignore[attr-defined]
+            "service_request": service_request,
+            "form": form,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """Display and process conversion of an owned submitted request into a Task."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        service_request = get_unit_service_request(user, request_id)
+    except UnitServiceRequestNotFoundError:
+        return plain_text_response("Service request not found.", status=404, never_cache=True)
+    except UnitServiceRequestAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit service request access denied for request_id={request_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=TaskConversionForm(),
+        )
+
+    form = TaskConversionForm(request.POST)
+    if not form.is_valid():
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message="Please correct the highlighted fields.",
+            status=400,
+        )
+
+    try:
+        task = record_task_for_request(
+            actor=user,
+            service_request=service_request,
+            description=form.cleaned_data["description"],
+            urgency=form.cleaned_data["urgency"],
+            cost_class=form.cleaned_data["cost_class"],
+            estimated_total_cost=form.cleaned_data["estimated_total_cost"],
+            planned_start=form.cleaned_data["planned_start"],
+            planned_end=form.cleaned_data["planned_end"],
+            materials=form.cleaned_data.get("materials", ""),
+        )
+    except TaskPriorityError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name, message)
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=400,
+        )
+    except TaskRecordingError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name, message)
+        status_code = 409 if exc.error_code in {"duplicate_task", "invalid_request_status"} else 400
+        if exc.error_code == "save_failed":
+            status_code = 500
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=status_code,
+        )
+    except TaskBudgetForwardingError as exc:
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=500,
+        )
+
+    if task.status == Task.Status.AWAITING_APPROVAL:
+        messages.warning(
+            request,
+            f"Task #{task.task_id} was created and sent to the VPA for budget approval.",
+        )
+    else:
+        messages.success(request, f"Task #{task.task_id} created successfully.")
+    return redirect("unit:dashboard")
