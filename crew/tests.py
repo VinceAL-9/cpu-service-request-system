@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
+from core.auth import ACCESS_DENIED_MESSAGE, SESSION_USER_ID_KEY, hash_passcode
 from core.models import (
     AuditLogEntry,
     Building,
@@ -510,3 +510,39 @@ class CrewApplicationTests(TestCase):
                 ("SR-2026-93001", ["Alma Bautista", "Bruno Navarro"]),
             ],
         )
+
+    def test_tc040_display_has_status_filter_crew_search_and_no_match_message(self) -> None:
+        self._seed_tc039_tasks()
+        token = self._display_token(self.unit_a)
+
+        with patch("django.utils.timezone.localdate", return_value=DISPLAY_WORKDAY):
+            response = self.client.get(reverse("crew:task_display", kwargs={"token": token}), secure=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '<label for="task-status-filter">Status</label>', html=True)
+        self.assertContains(
+            response,
+            '<select id="task-status-filter" name="status">'
+            '<option value="">All</option>'
+            '<option value="Pending">Pending</option>'
+            '<option value="In Progress">In Progress</option>'
+            "</select>",
+            html=True,
+        )
+        self.assertContains(response, '<label for="task-crew-search">Crew name</label>', html=True)
+        self.assertContains(response, 'id="task-crew-search"')
+        self.assertContains(response, 'type="search"')
+        self.assertContains(response, ">no matching tasks</p>")
+
+    def test_tc040_filter_controls_need_no_login(self) -> None:
+        token = self._display_token(self.unit_a)
+
+        with patch("django.utils.timezone.localdate", return_value=DISPLAY_WORKDAY):
+            page = self.client.get(reverse("crew:task_display", kwargs={"token": token}), secure=True)
+            data = self.client.get(reverse("crew:task_display_data", kwargs={"token": token}), secure=True)
+
+        self.assertNotIn(SESSION_USER_ID_KEY, self.client.session)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'id="task-filters"')
+        self.assertContains(page, 'id="task-status-filter"')
+        self.assertEqual(data.status_code, 200)
