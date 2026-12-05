@@ -34,16 +34,20 @@ from core.models import (
 )
 from unit.services import (
     COST_CLASS_REQUIRED_MESSAGE,
+    INVALID_ESTIMATED_COST_MESSAGE,
+    INVALID_PLANNED_DATES_MESSAGE,
     INVALID_COST_CLASS_MESSAGE,
     INVALID_URGENCY_MESSAGE,
     NOT_SENT_TO_VPA_MESSAGE,
     URGENCY_REQUIRED_MESSAGE,
     TaskBudgetForwardingError,
+    TaskRecordingError,
     TaskPriorityError,
     derive_priority_level,
     forward_over_budget_task,
     get_assigned_unit,
     list_unit_tasks,
+    record_task_for_request,
 )
 
 
@@ -610,3 +614,174 @@ class TaskPriorityDerivationTests(TestCase):
                 "cost_class": COST_CLASS_REQUIRED_MESSAGE,
             },
         )
+
+
+class TaskRecordingIntegrationTests(TestCase):
+    """Verify FR-025 + FR-026 end-to-end backend recording, validation, and audit rollback."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("UnitPass#202615")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_rec_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance intake.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_rec_01",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_rec_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self._seq = 1
+
+    def _create_request(self) -> ServiceRequest:
+        number = f"SR-2026-{94000 + self._seq:05d}"
+        self._seq += 1
+        return ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair broken cabinet hinges.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+    def test_missing_urgency_or_cost_class_does_not_save_task(self) -> None:
+        req = self._create_request()
+        with self.assertRaises(TaskPriorityError) as ctx:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Fix door",
+                urgency="",
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost=Decimal("500.00"),
+                planned_start=date(2026, 12, 6),
+                planned_end=date(2026, 12, 7),
+            )
+        self.assertEqual(
+            ctx.exception.field_errors["urgency"], URGENCY_REQUIRED_MESSAGE
+        )
+        self.assertFalse(Task.objects.filter(request=req).exists())
+
+    def test_within_budget_records_pending_with_derived_priority(self) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Replace door lock",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 6),
+            planned_end=date(2026, 12, 7),
+        )
+        self.assertEqual(task.priority_level, 3)
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertFalse(Notification.objects.filter(request=req).exists())
+
+    def test_over_budget_records_awaiting_approval_derives_priority_and_forwards(
+        self,
+    ) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Major roof overhaul",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            estimated_total_cost=Decimal("150000.00"),
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 12),
+        )
+        req.refresh_from_db()
+        self.assertEqual(task.priority_level, 4)
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertTrue(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_invalid_cost_and_dates_do_not_save_task(self) -> None:
+        req = self._create_request()
+        with self.assertRaises(TaskRecordingError) as ctx_cost:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Invalid cost",
+                urgency=Task.Urgency.NOT_URGENT,
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost="-1.00",
+                planned_start=date(2026, 12, 6),
+                planned_end=date(2026, 12, 7),
+            )
+        self.assertEqual(
+            ctx_cost.exception.field_errors["estimated_total_cost"],
+            INVALID_ESTIMATED_COST_MESSAGE,
+        )
+
+        with self.assertRaises(TaskRecordingError) as ctx_dates:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Invalid dates",
+                urgency=Task.Urgency.NOT_URGENT,
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost="100.00",
+                planned_start=date(2026, 12, 10),
+                planned_end=date(2026, 12, 8),
+            )
+        self.assertEqual(
+            ctx_dates.exception.field_errors["planned_end"],
+            INVALID_PLANNED_DATES_MESSAGE,
+        )
+        self.assertFalse(Task.objects.filter(request=req).exists())
+
+    def test_audit_log_failure_rolls_back_task_creation(self) -> None:
+        req = self._create_request()
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit log failure"),
+        ):
+            with self.assertRaises(TaskRecordingError) as ctx:
+                record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Audit failure task",
+                    urgency=Task.Urgency.URGENT,
+                    cost_class=Task.CostClass.SIGNIFICANT,
+                    estimated_total_cost=Decimal("200000.00"),
+                    planned_start=date(2026, 12, 7),
+                    planned_end=date(2026, 12, 9),
+                )
+        self.assertEqual(ctx.exception.error_code, "save_failed")
+        req.refresh_from_db()
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+        self.assertFalse(Task.objects.filter(request=req).exists())
