@@ -1034,6 +1034,17 @@ input[type="checkbox"] {
     font-size: clamp(21px, 2.5vw, 30px);
 }
 
+.fms-task-filters {
+    display: grid;
+    grid-template-columns: minmax(160px, 220px) minmax(0, 360px);
+    gap: 16px;
+    margin-bottom: 20px;
+}
+
+.fms-task-filters[hidden] {
+    display: none;
+}
+
 .priority-badge {
     display: inline-flex;
     min-height: 28px;
@@ -1086,6 +1097,10 @@ input[type="checkbox"] {
 
     .fms-task-panel-heading {
         flex-direction: column;
+    }
+
+    .fms-task-filters {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .fms-display-page .table-wrap {

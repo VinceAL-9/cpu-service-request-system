@@ -35,6 +35,21 @@
                 </div>
                 <p id="task-count" class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</p>
             </div>
+            <form id="task-filters" class="fms-task-filters" role="search" aria-label="Filter tasks" hidden>
+                <div class="field">
+                    <label for="task-status-filter">Status</label>
+                    <select id="task-status-filter" name="status">
+                        <option value="">All</option>
+                        <option value="Pending">Pending</option>
+                        <option value="In Progress">In Progress</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="task-crew-search">Crew name</label>
+                    <input id="task-crew-search" name="crew" type="search" autocomplete="off" spellcheck="false" placeholder="Search by crew name">
+                </div>
+            </form>
+            <p id="no-match-state" class="empty-state" role="status" hidden>no matching tasks</p>
             <p id="empty-state" class="empty-state" {% if tasks or not working_day %}hidden{% endif %}>
                 <strong>No tasks are currently listed for this unit.</strong>
                 Scheduled tasks will appear here automatically.

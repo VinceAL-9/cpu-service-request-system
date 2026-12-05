@@ -6,6 +6,10 @@
     const tableWrap = document.getElementById("task-table-wrap");
     const emptyState = document.getElementById("empty-state");
     const weekendState = document.getElementById("weekend-state");
+    const noMatchState = document.getElementById("no-match-state");
+    const filterForm = document.getElementById("task-filters");
+    const statusFilter = document.getElementById("task-status-filter");
+    const crewSearch = document.getElementById("task-crew-search");
     const taskCount = document.getElementById("task-count");
     const connectionState = document.getElementById("connection-state");
     const lastUpdated = document.getElementById("last-updated");
@@ -14,6 +18,7 @@
     const refreshDelayMs = 5000;
     let syncInProgress = false;
     let displayRevoked = false;
+    let currentState = null;
 
     function isTask(task) {
         return task !== null
@@ -54,9 +59,24 @@
         return cell;
     }
 
+    function pluralTasks(count) {
+        return `${count} task${count === 1 ? "" : "s"}`;
+    }
+
+    // FR-040: status and crew name filters combine with AND, on the client, over the current state.
+    function matchesFilters(task) {
+        const status = statusFilter.value;
+        const query = crewSearch.value.trim().toLocaleLowerCase();
+        if (status && task.status !== status) return false;
+        if (!query) return true;
+        return task.crew_names.some((name) => name.toLocaleLowerCase().includes(query));
+    }
+
     function renderState(state) {
+        currentState = state;
+        const visibleTasks = state.tasks.filter(matchesFilters);
         taskRows.replaceChildren();
-        for (const task of state.tasks) {
+        for (const task of visibleTasks) {
             const row = document.createElement("tr");
             const priorityCell = document.createElement("td");
             const priority = document.createElement("span");
@@ -75,11 +95,15 @@
         }
 
         const hasTasks = state.tasks.length > 0;
+        const hasMatches = visibleTasks.length > 0;
         const isWeekend = state.working_day === false;
-        tableWrap.hidden = !hasTasks;
+        tableWrap.hidden = !hasMatches;
+        noMatchState.hidden = !hasTasks || hasMatches;
         emptyState.hidden = hasTasks || isWeekend;
         weekendState.hidden = hasTasks || !isWeekend;
-        taskCount.textContent = `${state.tasks.length} task${state.tasks.length === 1 ? "" : "s"}`;
+        taskCount.textContent = visibleTasks.length === state.tasks.length
+            ? pluralTasks(state.tasks.length)
+            : `${visibleTasks.length} of ${pluralTasks(state.tasks.length)}`;
         lastUpdated.textContent = `Last updated: ${formatTimestamp(state.updated_at)}`;
     }
 
@@ -138,6 +162,8 @@
                 taskRows.replaceChildren();
                 tableWrap.hidden = true;
                 weekendState.hidden = true;
+                noMatchState.hidden = true;
+                filterForm.hidden = true;
                 emptyState.hidden = false;
                 emptyState.textContent = "This display link is no longer valid. Ask unit staff for a new link.";
                 taskCount.textContent = "0 tasks";
@@ -180,6 +206,10 @@
     const initialTime = Date.parse(initialState.updated_at);
     const cachedTime = cachedState ? Date.parse(cachedState.updated_at) : Number.NaN;
     const displayState = cachedState && cachedTime > initialTime ? cachedState : initialState;
+    filterForm.hidden = false;
+    filterForm.addEventListener("submit", (event) => event.preventDefault());
+    statusFilter.addEventListener("change", () => renderState(currentState));
+    crewSearch.addEventListener("input", () => renderState(currentState));
     renderState(displayState);
     saveState(displayState);
 
