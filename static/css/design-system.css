@@ -27,8 +27,8 @@
     /* Ink */
     --ink: #14183F;
     --ink-2: #3A3F5E;
-    --muted: #4F5475;
-    --placeholder: #6A6F8C;
+    --muted: #464A67;
+    --placeholder: #5C6180;
 
     /* Brand */
     --navy: #1C2876;
@@ -36,19 +36,19 @@
     --gold: #F6BE1A;
     --gold-hover: #FFCB3D;
     --gold-press: #E5AE0E;
-    --gold-ink: #6E5100;
+    --gold-ink: #614800;
 
     /* Status */
-    --st-blue: #2A44B0;
-    --st-amber: #8A6100;
-    --st-green: #17804A;
-    --st-red: #B42318;
-    --st-gray: #4B5563;
-    --st-muted: #5B6170;
+    --st-blue: #2942AA;
+    --st-amber: #644600;
+    --st-green: #105732;
+    --st-red: #941D14;
+    --st-gray: #434C59;
+    --st-muted: #484C58;
 
     /* Surfaces */
-    --glass: rgba(255, 255, 255, 0.58);
-    --glass-strong: rgba(255, 255, 255, 0.62);
+    --glass: rgba(255, 255, 255, 0.7);
+    --glass-strong: rgba(255, 255, 255, 0.74);
     --glass-menu: rgba(255, 255, 255, 0.9);
     --glass-edge: rgba(255, 255, 255, 0.75);
     --field: rgba(255, 255, 255, 0.85);
@@ -588,7 +588,7 @@ button.btn {
     font: inherit;
     font-size: 13.5px;
     font-weight: 600;
-    color: var(--muted);
+    color: var(--ink-2);
     padding: 8px 14px;
     border-radius: var(--r-pill);
     cursor: pointer;
