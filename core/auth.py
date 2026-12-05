@@ -33,6 +33,17 @@ UNIT_STAFF_INVALID_CREDENTIALS_MESSAGE = (
 _UNIT_STAFF_COOLDOWN_CACHE_PREFIX = "unit_staff_login_cooldown"
 
 
+def _passcode_length_for_role(role: str) -> int | None:
+    """Return the configured exact passcode length for a UserAccount role."""
+    role_lengths = {
+        UserAccount.Role.VPA: getattr(settings, "VPA_PASSCODE_LENGTH", 20),
+        UserAccount.Role.UNIT_STAFF: getattr(settings, "UNIT_STAFF_PASSCODE_LENGTH", 15),
+        UserAccount.Role.REQUESTER: getattr(settings, "REQUESTER_PASSCODE_LENGTH", 15),
+    }
+    configured_length = role_lengths.get(role)
+    return int(configured_length) if configured_length is not None else None
+
+
 @dataclass(frozen=True, slots=True)
 class RoleScreen:
     """Metadata describing a screen designated for a specific role."""
@@ -259,8 +270,8 @@ def authenticate_unit_staff(
 
 def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
     """Authenticate an active, approved UserAccount by login_id and passcode."""
-    normalized_login_id = login_id.strip()
-    if not normalized_login_id or not passcode:
+    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
+    if not normalized_login_id or not isinstance(passcode, str) or not passcode:
         verify_dummy_passcode("invalid")
         return None
 
@@ -270,6 +281,11 @@ def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
         .first()
     )
     if user is None:
+        verify_dummy_passcode(passcode)
+        return None
+
+    expected_length = _passcode_length_for_role(user.role)
+    if expected_length is None or len(passcode) != expected_length:
         verify_dummy_passcode(passcode)
         return None
 

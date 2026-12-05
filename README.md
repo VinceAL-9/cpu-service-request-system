@@ -120,6 +120,34 @@ Unit Secretaries and Supervisors sign in at `/unit/login/` with their account ID
 `/unit/`; failed attempts trigger a five-second cooldown. The shared `/login/` route also
 uses the Unit authentication policy for linked unit accounts.
 
+## Passcode Security
+
+Passcode rules are enforced on the server for every registration and login route:
+
+- VPA accounts require exactly 20 characters.
+- Unit Secretary/Supervisor accounts require exactly 15 characters.
+- Requester accounts require exactly 15 characters.
+
+When an account is created, the submitted passcode is converted by
+`core.auth.hash_passcode` into a salted Django cryptographic hash before it is saved in
+`UserAccount.passcode_hash`. During login, the system checks the entered length for the
+account's role and then verifies the passcode with the stored hash; it never compares or
+stores the plaintext value. The shared `/login/` route now applies the same role-specific
+length policy as the dedicated VPA, Unit, and Requester portals.
+
+This protects the whole authentication flow: invalid-length passcodes cannot be used to
+log in, and a database inspection exposes only salted hashes rather than usable credentials.
+
+### Files changed for this requirement
+
+| File | Why it changed |
+| :--- | :--- |
+| `core/auth.py` | Added the shared role-to-length policy and enforced it in the shared login authenticator before checking the stored hash. |
+| `README.md` | Records the behavior and the security impact in plain language for future maintainers. |
+
+The dedicated role services already use the same hashing helper and already validate their
+own lengths, so no database migration or CSS change is needed for this incremental update.
+
 ---
 
 ## Data Schema Overview (`core/models.py`)
