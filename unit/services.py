@@ -90,6 +90,14 @@ class TaskRecordingError(Exception):
         self.field_errors: dict[str, str] = dict(field_errors or {})
 
 
+class UnitServiceRequestNotFoundError(LookupError):
+    """Raised when a Service Request is not visible to the Unit staff actor."""
+
+
+class UnitServiceRequestAccessError(PermissionError):
+    """Raised when Unit staff attempt to access another Unit's Service Request."""
+
+
 def derive_priority_level(urgency: str | None, cost_class: str | None) -> int:
     """Derive priority level (1=Low .. 4=Very High) from urgency and cost class (FR-025, BR-007)"""
     field_errors: dict[str, str] = {}
@@ -140,6 +148,46 @@ def list_unit_tasks(user: UserAccount) -> QuerySet[Task]:
         .filter(request__unit=unit)
         .order_by("-priority_level", "planned_start", "task_id")
     )
+
+
+def list_unit_service_requests(user: UserAccount) -> QuerySet[ServiceRequest]:
+    """Return submitted Service Requests routed to the actor's Unit."""
+    unit = get_assigned_unit(user)
+    if unit is None:
+        return ServiceRequest.objects.none()
+
+    return (
+        ServiceRequest.objects.select_related(
+            "requester", "office", "building", "unit"
+        )
+        .filter(unit=unit, status=ServiceRequest.Status.SUBMITTED)
+        .order_by("submitted_at", "request_id")
+    )
+
+
+def get_unit_service_request(
+    user: UserAccount,
+    request_id: int,
+) -> ServiceRequest:
+    """Fetch a Service Request while enforcing Unit-level ownership."""
+    service_request = (
+        ServiceRequest.objects.select_related(
+            "requester", "office", "building", "unit"
+        )
+        .filter(request_id=request_id)
+        .first()
+    )
+    if service_request is None:
+        raise UnitServiceRequestNotFoundError(
+            f"Service Request {request_id} does not exist."
+        )
+
+    unit = get_assigned_unit(user)
+    if unit is None or service_request.unit_id != unit.unit_id:
+        raise UnitServiceRequestAccessError(
+            "Unit staff may only access requests routed to their own Unit."
+        )
+    return service_request
 
 
 def _require_active_unit_staff_for_request(
