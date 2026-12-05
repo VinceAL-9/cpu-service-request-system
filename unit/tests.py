@@ -33,8 +33,14 @@ from core.models import (
     UserAccount,
 )
 from unit.services import (
+    COST_CLASS_REQUIRED_MESSAGE,
+    INVALID_COST_CLASS_MESSAGE,
+    INVALID_URGENCY_MESSAGE,
     NOT_SENT_TO_VPA_MESSAGE,
+    URGENCY_REQUIRED_MESSAGE,
     TaskBudgetForwardingError,
+    TaskPriorityError,
+    derive_priority_level,
     forward_over_budget_task,
     get_assigned_unit,
     list_unit_tasks,
@@ -551,3 +557,56 @@ class TaskBudgetForwardingTests(TestCase):
 
         with self.assertRaises(ValueError):
             forward_over_budget_task_to_vpa(service_request=req, task=task)
+
+
+class TaskPriorityDerivationTests(TestCase):
+    """Verify FR-025 automatic priority derivation from urgency and cost class."""
+
+    def test_derive_priority_level_matrix(self) -> None:
+        cases = [
+            (Task.Urgency.URGENT, Task.CostClass.SIGNIFICANT, 4),
+            (Task.Urgency.URGENT, Task.CostClass.AFFORDABLE, 3),
+            (Task.Urgency.NOT_URGENT, Task.CostClass.SIGNIFICANT, 2),
+            (Task.Urgency.NOT_URGENT, Task.CostClass.AFFORDABLE, 1),
+        ]
+        for urgency, cost_class, expected_priority in cases:
+            with self.subTest(urgency=urgency, cost_class=cost_class):
+                self.assertEqual(
+                    derive_priority_level(urgency, cost_class), expected_priority
+                )
+
+    def test_empty_or_invalid_inputs_raise_field_errors(self) -> None:
+        invalid_cases = [
+            ("", Task.CostClass.AFFORDABLE, "urgency", URGENCY_REQUIRED_MESSAGE),
+            (None, Task.CostClass.SIGNIFICANT, "urgency", URGENCY_REQUIRED_MESSAGE),
+            ("   ", Task.CostClass.SIGNIFICANT, "urgency", URGENCY_REQUIRED_MESSAGE),
+            ("High", Task.CostClass.AFFORDABLE, "urgency", INVALID_URGENCY_MESSAGE),
+            (Task.Urgency.URGENT, "", "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (Task.Urgency.NOT_URGENT, None, "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (Task.Urgency.NOT_URGENT, "   ", "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (
+                Task.Urgency.URGENT,
+                "Expensive",
+                "cost_class",
+                INVALID_COST_CLASS_MESSAGE,
+            ),
+        ]
+        for urgency, cost_class, expected_field, expected_msg in invalid_cases:
+            with self.subTest(urgency=urgency, cost_class=cost_class):
+                with self.assertRaises(TaskPriorityError) as ctx:
+                    derive_priority_level(urgency, cost_class)
+                self.assertEqual(ctx.exception.error_code, "invalid_priority_inputs")
+                self.assertEqual(
+                    ctx.exception.field_errors[expected_field], expected_msg
+                )
+
+    def test_both_missing_reports_both_field_errors(self) -> None:
+        with self.assertRaises(TaskPriorityError) as ctx:
+            derive_priority_level("", "")
+        self.assertEqual(
+            ctx.exception.field_errors,
+            {
+                "urgency": URGENCY_REQUIRED_MESSAGE,
+                "cost_class": COST_CLASS_REQUIRED_MESSAGE,
+            },
+        )

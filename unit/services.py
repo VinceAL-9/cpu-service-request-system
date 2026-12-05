@@ -13,6 +13,18 @@ logger = logging.getLogger(__name__)
 NOT_SENT_TO_VPA_MESSAGE = "Not sent to VPA. Try again."
 TASK_NOT_SAVED_MESSAGE = "Task could not be saved. Try again."
 
+PRIORITY_MATRIX: dict[tuple[str, str], int] = {
+    (Task.Urgency.URGENT, Task.CostClass.SIGNIFICANT): 4,
+    (Task.Urgency.URGENT, Task.CostClass.AFFORDABLE): 3,
+    (Task.Urgency.NOT_URGENT, Task.CostClass.SIGNIFICANT): 2,
+    (Task.Urgency.NOT_URGENT, Task.CostClass.AFFORDABLE): 1,
+}
+
+URGENCY_REQUIRED_MESSAGE = "Urgency is required."
+COST_CLASS_REQUIRED_MESSAGE = "Cost class is required."
+INVALID_URGENCY_MESSAGE = "Please select a valid urgency level."
+INVALID_COST_CLASS_MESSAGE = "Please select a valid cost class."
+
 
 class TaskBudgetForwardingError(Exception):
     """Raised when FR-026 budget routing or VPA forwarding fails."""
@@ -30,6 +42,48 @@ class TaskBudgetForwardingError(Exception):
         self.message = message
         self.task = task
         self.service_request = service_request
+
+
+class TaskPriorityError(Exception):
+    """Raised when priority cannot be derived from urgency and cost class"""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+def derive_priority_level(urgency: str | None, cost_class: str | None) -> int:
+    """Derive priority level (1=Low .. 4=Very High) from urgency and cost class (FR-025, BR-007)"""
+    field_errors: dict[str, str] = {}
+
+    normalized_urgency = urgency.strip() if isinstance(urgency, str) else ""
+    if not normalized_urgency:
+        field_errors["urgency"] = URGENCY_REQUIRED_MESSAGE
+    elif normalized_urgency not in Task.Urgency.values:
+        field_errors["urgency"] = INVALID_URGENCY_MESSAGE
+
+    normalized_cost_class = cost_class.strip() if isinstance(cost_class, str) else ""
+    if not normalized_cost_class:
+        field_errors["cost_class"] = COST_CLASS_REQUIRED_MESSAGE
+    elif normalized_cost_class not in Task.CostClass.values:
+        field_errors["cost_class"] = INVALID_COST_CLASS_MESSAGE
+
+    if field_errors:
+        raise TaskPriorityError(
+            "invalid_priority_inputs",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    return PRIORITY_MATRIX[(normalized_urgency, normalized_cost_class)]
 
 
 def get_assigned_unit(user: UserAccount) -> Unit | None:
