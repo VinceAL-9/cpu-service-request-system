@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.core import signing
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
 from core.models import (
@@ -17,6 +18,7 @@ from core.models import (
     PlumbingArea,
     ServiceRequest,
     Task,
+    TaskAssignment,
     Unit,
     UserAccount,
 )
@@ -25,7 +27,11 @@ from crew.services import (
     CrewNotFoundError,
     get_crew_member_for_actor,
     list_crew_for_actor,
+    list_task_display_payload,
 )
+
+DISPLAY_WORKDAY = date(2026, 12, 3)  # Thursday
+DISPLAY_SATURDAY = date(2026, 12, 5)
 
 
 @override_settings(
@@ -278,7 +284,7 @@ class CrewApplicationTests(TestCase):
             building=building,
             unit=self.unit_b,
         )
-        Task.objects.create(
+        unit_a_task = Task.objects.create(
             description="Repair Unit A sink",
             urgency=Task.Urgency.URGENT,
             cost_class=Task.CostClass.AFFORDABLE,
@@ -288,7 +294,7 @@ class CrewApplicationTests(TestCase):
             planned_end=date(2026, 12, 3),
             request=unit_a_request,
         )
-        Task.objects.create(
+        unit_b_task = Task.objects.create(
             description="Repair Unit B door",
             urgency=Task.Urgency.NOT_URGENT,
             cost_class=Task.CostClass.AFFORDABLE,
@@ -298,6 +304,12 @@ class CrewApplicationTests(TestCase):
             planned_end=date(2026, 12, 4),
             request=unit_b_request,
         )
+        TaskAssignment.objects.create(task=unit_a_task, crew=self.crew_a1)
+        TaskAssignment.objects.create(task=unit_b_task, crew=self.crew_b1)
+
+        today_patch = patch("django.utils.timezone.localdate", return_value=DISPLAY_WORKDAY)
+        today_patch.start()
+        self.addCleanup(today_patch.stop)
 
         self._login(self.unit_a_staff.login_id)
         launch_url = reverse("crew:create_task_display_link")
@@ -343,3 +355,158 @@ class CrewApplicationTests(TestCase):
         display_url = reverse("crew:task_display", kwargs={"token": token})
         response = self.client.get(display_url, secure=True)
         self.assertEqual(response.status_code, 200)
+
+    def _display_token(self, unit: Unit) -> str:
+        return signing.dumps(
+            {"unit_id": unit.unit_id},
+            key="test-only-fms-display-signing-key",
+            salt="crew.task-display",
+            compress=True,
+        )
+
+    def _display_task(
+        self,
+        unit: Unit,
+        number: str,
+        description: str,
+        *,
+        start: date = DISPLAY_WORKDAY,
+        end: date = DISPLAY_WORKDAY,
+        status: str = Task.Status.PENDING,
+        priority: int = 2,
+    ) -> Task:
+        office, _ = Office.objects.get_or_create(name="Crew Display Office")
+        building, _ = Building.objects.get_or_create(name="Crew Display Building")
+        request = ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details=f"{description} request.",
+            room_number="101",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=unit,
+        )
+        return Task.objects.create(
+            description=description,
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=priority,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=start,
+            planned_end=end,
+            status=status,
+            request=request,
+        )
+
+    def _seed_tc039_tasks(self) -> None:
+        self.crew_a3 = CrewMember.objects.create(
+            full_name="Alma Bautista",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=1,
+            unit=self.unit_a,
+        )
+        # Listed: Pending, today within dates, two active crew plus one released.
+        listed_pending = self._display_task(
+            self.unit_a, "SR-2026-93001", "Fix lobby faucet",
+            start=date(2026, 12, 1), end=date(2026, 12, 3), priority=2,
+        )
+        TaskAssignment.objects.create(task=listed_pending, crew=self.crew_a2)
+        TaskAssignment.objects.create(task=listed_pending, crew=self.crew_a3)
+        TaskAssignment.objects.create(
+            task=listed_pending, crew=self.crew_a1, released_at=timezone.now(), release_reason="Reassigned",
+        )
+        # Listed: In Progress, higher priority, starts today.
+        listed_in_progress = self._display_task(
+            self.unit_a, "SR-2026-93002", "Replace hallway pipe",
+            status=Task.Status.IN_PROGRESS, priority=4,
+            start=DISPLAY_WORKDAY, end=date(2026, 12, 9),
+        )
+        TaskAssignment.objects.create(task=listed_in_progress, crew=self.crew_a1)
+
+        # Excluded: only assignment released.
+        released_only = self._display_task(self.unit_a, "SR-2026-93003", "Released crew task")
+        TaskAssignment.objects.create(
+            task=released_only, crew=self.crew_a1, released_at=timezone.now(), release_reason="Sick leave",
+        )
+        # Excluded: no assignment at all.
+        self._display_task(self.unit_a, "SR-2026-93004", "Unassigned task")
+        # Excluded: planned dates do not include today.
+        future = self._display_task(
+            self.unit_a, "SR-2026-93005", "Future task", start=date(2026, 12, 4), end=date(2026, 12, 8),
+        )
+        TaskAssignment.objects.create(task=future, crew=self.crew_a1)
+        past = self._display_task(
+            self.unit_a, "SR-2026-93006", "Past task", start=date(2026, 11, 30), end=date(2026, 12, 2),
+        )
+        TaskAssignment.objects.create(task=past, crew=self.crew_a1)
+        # Excluded: status not Pending or In Progress.
+        finished = self._display_task(
+            self.unit_a, "SR-2026-93007", "Finished task", status=Task.Status.FINISHED,
+        )
+        TaskAssignment.objects.create(task=finished, crew=self.crew_a1)
+        # Excluded: another unit's task.
+        other_unit = self._display_task(self.unit_b, "SR-2026-93008", "Other unit task")
+        TaskAssignment.objects.create(task=other_unit, crew=self.crew_b1)
+
+    def test_tc039_display_lists_only_todays_actively_assigned_open_tasks_with_crew(self) -> None:
+        self._seed_tc039_tasks()
+
+        tasks = list_task_display_payload(self.unit_a.unit_id, today=DISPLAY_WORKDAY)
+
+        self.assertEqual(
+            [task["description"] for task in tasks],
+            ["Replace hallway pipe", "Fix lobby faucet"],
+        )
+        self.assertEqual(tasks[0]["crew_names"], ["Arturo Mendoza"])
+        self.assertEqual(tasks[1]["crew_names"], ["Alma Bautista", "Bruno Navarro"])
+        self.assertEqual({task["status"] for task in tasks}, {"Pending", "In Progress"})
+
+    def test_tc039_display_returns_no_tasks_on_weekends(self) -> None:
+        self._seed_tc039_tasks()
+        weekend_task = self._display_task(
+            self.unit_a, "SR-2026-93009", "Weekend task", start=DISPLAY_SATURDAY, end=DISPLAY_SATURDAY,
+        )
+        TaskAssignment.objects.create(task=weekend_task, crew=self.crew_a1)
+
+        self.assertEqual(list_task_display_payload(self.unit_a.unit_id, today=DISPLAY_SATURDAY), [])
+        self.assertEqual(list_task_display_payload(self.unit_a.unit_id, today=date(2026, 12, 6)), [])
+
+        token = self._display_token(self.unit_a)
+        with patch("django.utils.timezone.localdate", return_value=DISPLAY_SATURDAY):
+            page = self.client.get(reverse("crew:task_display", kwargs={"token": token}), secure=True)
+            data = self.client.get(reverse("crew:task_display_data", kwargs={"token": token}), secure=True)
+
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "The task display lists tasks on working days only.")
+        self.assertNotContains(page, "Weekend task")
+        self.assertEqual(data.json()["tasks"], [])
+        self.assertIs(data.json()["working_day"], False)
+
+    def test_tc039_display_and_json_need_no_login_and_include_crew_names(self) -> None:
+        self._seed_tc039_tasks()
+        token = self._display_token(self.unit_a)
+
+        with patch("django.utils.timezone.localdate", return_value=DISPLAY_WORKDAY):
+            page = self.client.get(reverse("crew:task_display", kwargs={"token": token}), secure=True)
+            data = self.client.get(reverse("crew:task_display_data", kwargs={"token": token}), secure=True)
+
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, '<th scope="col">Crew</th>', html=False)
+        self.assertContains(page, "Alma Bautista, Bruno Navarro")
+        self.assertContains(page, "Replace hallway pipe")
+        for excluded in ("Released crew task", "Unassigned task", "Future task", "Past task",
+                         "Finished task", "Other unit task"):
+            self.assertNotContains(page, excluded)
+
+        self.assertEqual(data.status_code, 200)
+        payload = data.json()
+        self.assertIs(payload["working_day"], True)
+        self.assertEqual(
+            [(task["request_number"], task["crew_names"]) for task in payload["tasks"]],
+            [
+                ("SR-2026-93002", ["Arturo Mendoza"]),
+                ("SR-2026-93001", ["Alma Bautista", "Bruno Navarro"]),
+            ],
+        )
