@@ -12,18 +12,18 @@
 {% endblock %}
 
 {% block content %}
-<section class="stats" aria-label="Summary">
-    <div class="stat">
-        <span class="stat-k">Requests sent</span>
-        <span class="stat-v">{{ request_page.total_count }}</span>
+<nav class="tally" aria-label="Summary">
+    <a class="tally-item" href="#my-requests">
+        <span class="tally-k">Requests sent</span>
+        <span class="tally-v">{{ request_page.total_count }}</span>
+    </a>
+    <div class="tally-item">
+        <span class="tally-k">Your office</span>
+        <span class="tally-v is-text">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</span>
     </div>
-    <div class="stat">
-        <span class="stat-k">Your office</span>
-        <span class="stat-v is-text">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</span>
-    </div>
-</section>
+</nav>
 
-<section class="panel glass" aria-labelledby="my-requests-heading">
+<section class="panel glass" id="my-requests" aria-labelledby="my-requests-heading">
     <div class="panel-head">
         <h2 id="my-requests-heading">My Submitted Service Requests</h2>
         {% if service_requests %}

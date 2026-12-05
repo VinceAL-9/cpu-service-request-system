@@ -408,28 +408,8 @@ button.btn {
 }
 
 /* --------------------------------------------------------------------------
-   Stat tiles
+   Summary strip
    -------------------------------------------------------------------------- */
-
-.stats { display: flex; flex-wrap: wrap; gap: 14px; }
-
-.stat {
-    flex: 1 1 170px;
-    padding: 18px 20px;
-    border-radius: var(--r-tile);
-    background: var(--glass-strong);
-    border: 1px solid var(--glass-edge);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-}
-.stat.is-wide { flex-basis: 240px; }
-.stat-k { font-size: 13.5px; font-weight: 600; color: var(--muted); }
-.stat-v { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stat-v.is-text { font-size: 20px; letter-spacing: -0.015em; line-height: 1.3; padding-top: 6px; }
 
 /* Tally strip: a quiet one-line summary whose items jump to their panel */
 .tally {
@@ -455,10 +435,11 @@ button.btn {
     transition: background-color 0.15s ease;
 }
 .tally-item + .tally-item { border-left: 1px solid var(--line); }
-.tally-item:hover { background: rgba(255, 255, 255, 0.5); }
+a.tally-item:hover { background: rgba(255, 255, 255, 0.5); }
 .tally-item:focus-visible { outline-color: var(--navy); outline-offset: -3px; }
 .tally-k { font-size: 16px; font-weight: 600; }
 .tally-v { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.tally-v.is-text { min-width: 0; font-size: 17px; letter-spacing: -0.01em; line-height: 1.3; text-align: right; }
 .tally-item.is-attention .tally-k { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; }
 .tally-item.is-attention .tally-k::before {
     content: "";
@@ -1012,7 +993,6 @@ fieldset.field legend { padding: 0 0 10px; }
 @media (max-width: 560px) {
     .form { padding: 20px; }
     .panel { padding: 18px 16px; }
-    .stat-v { font-size: 28px; }
 
     .tally { flex-direction: column; }
     .tally-item { min-height: 52px; padding: 8px 16px; }

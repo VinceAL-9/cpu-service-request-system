@@ -14,22 +14,18 @@
 
 {% block content %}
 {% if unit %}
-<section class="stats" aria-label="Your unit">
-    <div class="stat">
-        <span class="stat-k">Service unit</span>
-        <span class="stat-v is-text">{{ unit.name }}</span>
+<section class="tally" aria-label="Your unit">
+    <div class="tally-item">
+        <span class="tally-k">Budget limit</span>
+        <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
     </div>
-    <div class="stat is-wide">
-        <span class="stat-k">Budget limit</span>
-        <span class="stat-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+    <div class="tally-item">
+        <span class="tally-k">Supervisor</span>
+        <span class="tally-v is-text">{{ unit.supervisor.full_name }}</span>
     </div>
-    <div class="stat">
-        <span class="stat-k">Supervisor</span>
-        <span class="stat-v is-text">{{ unit.supervisor.full_name }}</span>
-    </div>
-    <div class="stat">
-        <span class="stat-k">Secretary</span>
-        <span class="stat-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
+    <div class="tally-item">
+        <span class="tally-k">Secretary</span>
+        <span class="tally-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
     </div>
 </section>
 
