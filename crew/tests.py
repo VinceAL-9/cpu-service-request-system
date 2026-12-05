@@ -19,12 +19,14 @@ class CrewApplicationTests(TestCase):
 
     def setUp(self) -> None:
         self.passcode = "CrewPass#2026!!"
+        self.vpa_passcode = "Vpa#2026!CrewTest200"
         passcode_hash = hash_passcode(self.passcode)
+        vpa_passcode_hash = hash_passcode(self.vpa_passcode)
 
         self.vpa = UserAccount.objects.create(
             login_id="vpa_crew_01",
             full_name="Dr. Josefa Cruz",
-            passcode_hash=passcode_hash,
+            passcode_hash=vpa_passcode_hash,
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -106,9 +108,10 @@ class CrewApplicationTests(TestCase):
 
     def _login(self, login_id: str) -> None:
         self.client.post(self.logout_url, secure=True)
+        passcode = self.vpa_passcode if login_id == self.vpa.login_id else self.passcode
         resp = self.client.post(
             self.login_url,
-            data={"login_id": login_id, "passcode": self.passcode},
+            data={"login_id": login_id, "passcode": passcode},
             secure=True,
         )
         self.assertEqual(resp.status_code, 302)
