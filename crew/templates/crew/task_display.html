@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
     <script defer src="{% static 'js/task-display.js' %}"></script>
 </head>
-<body class="fms-display-page" data-updated-at="{{ updated_at }}">
+<body class="fms-display-page" data-updated-at="{{ updated_at }}" data-working-day="{{ working_day|yesno:'true,false' }}">
     <header class="fms-display-header">
         <div>
             <p class="eyebrow">Facilities Management System</p>
@@ -35,9 +35,12 @@
                 </div>
                 <p id="task-count" class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</p>
             </div>
-            <p id="empty-state" class="empty-state" {% if tasks %}hidden{% endif %}>
+            <p id="empty-state" class="empty-state" {% if tasks or not working_day %}hidden{% endif %}>
                 <strong>No tasks are currently listed for this unit.</strong>
                 Scheduled tasks will appear here automatically.
+            </p>
+            <p id="weekend-state" class="empty-state" {% if working_day %}hidden{% endif %}>
+                <strong>The task display lists tasks on working days only.</strong>
             </p>
             <div id="task-table-wrap" class="table-wrap" {% if not tasks %}hidden{% endif %}>
                 <table>
@@ -46,6 +49,7 @@
                             <th scope="col">Priority</th>
                             <th scope="col">Task</th>
                             <th scope="col">Request</th>
+                            <th scope="col">Crew</th>
                             <th scope="col">Planned start</th>
                             <th scope="col">Planned end</th>
                             <th scope="col">Urgency</th>
@@ -58,6 +62,7 @@
                             <td><span class="priority-badge priority-{{ task.priority_level }}">Priority {{ task.priority_level }}</span></td>
                             <td>{{ task.description }}</td>
                             <td>{{ task.request_number }}</td>
+                            <td>{{ task.crew_names|join:", " }}</td>
                             <td>{{ task.planned_start }}</td>
                             <td>{{ task.planned_end }}</td>
                             <td>{{ task.urgency }}</td>

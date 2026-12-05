@@ -5,6 +5,7 @@
     const taskRows = document.getElementById("task-rows");
     const tableWrap = document.getElementById("task-table-wrap");
     const emptyState = document.getElementById("empty-state");
+    const weekendState = document.getElementById("weekend-state");
     const taskCount = document.getElementById("task-count");
     const connectionState = document.getElementById("connection-state");
     const lastUpdated = document.getElementById("last-updated");
@@ -26,7 +27,9 @@
             && typeof task.planned_start === "string"
             && typeof task.planned_end === "string"
             && typeof task.urgency === "string"
-            && typeof task.status === "string";
+            && typeof task.status === "string"
+            && Array.isArray(task.crew_names)
+            && task.crew_names.every((name) => typeof name === "string");
     }
 
     function isDisplayState(state) {
@@ -34,6 +37,7 @@
             && typeof state === "object"
             && Array.isArray(state.tasks)
             && state.tasks.every(isTask)
+            && (state.working_day === undefined || typeof state.working_day === "boolean")
             && typeof state.updated_at === "string"
             && Number.isFinite(Date.parse(state.updated_at));
     }
@@ -62,6 +66,7 @@
             row.append(priorityCell);
             addCell(row, task.description);
             addCell(row, task.request_number);
+            addCell(row, task.crew_names.join(", "));
             addCell(row, task.planned_start);
             addCell(row, task.planned_end);
             addCell(row, task.urgency);
@@ -70,8 +75,10 @@
         }
 
         const hasTasks = state.tasks.length > 0;
+        const isWeekend = state.working_day === false;
         tableWrap.hidden = !hasTasks;
-        emptyState.hidden = hasTasks;
+        emptyState.hidden = hasTasks || isWeekend;
+        weekendState.hidden = hasTasks || !isWeekend;
         taskCount.textContent = `${state.tasks.length} task${state.tasks.length === 1 ? "" : "s"}`;
         lastUpdated.textContent = `Last updated: ${formatTimestamp(state.updated_at)}`;
     }
@@ -130,6 +137,7 @@
                 }
                 taskRows.replaceChildren();
                 tableWrap.hidden = true;
+                weekendState.hidden = true;
                 emptyState.hidden = false;
                 emptyState.textContent = "This display link is no longer valid. Ask unit staff for a new link.";
                 taskCount.textContent = "0 tasks";
@@ -165,6 +173,7 @@
 
     const initialState = {
         tasks: JSON.parse(initialDataElement.textContent),
+        working_day: document.body.dataset.workingDay !== "false",
         updated_at: document.body.dataset.updatedAt,
     };
     const cachedState = readCachedState();

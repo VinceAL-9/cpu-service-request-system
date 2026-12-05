@@ -1,10 +1,16 @@
 """Crew domain services communicating strictly through core models and config settings."""
 
 from dataclasses import dataclass
+from datetime import date
 
 from django.conf import settings
+from django.db.models import Exists, OuterRef, Prefetch
+from django.utils import timezone
 
-from core.models import CrewMember, Task, UserAccount
+from core.models import CrewMember, Task, TaskAssignment, UserAccount
+
+# FR-039: the public display lists only work that is open on the current working day.
+TASK_DISPLAY_STATUSES = (Task.Status.PENDING, Task.Status.IN_PROGRESS)
 
 
 class CrewAccessDeniedError(PermissionError):
@@ -95,11 +101,43 @@ def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
     raise CrewAccessDeniedError("Actor role is not authorized to inspect crew members.")
 
 
-def list_task_display_payload(unit_id: int) -> list[dict[str, int | str]]:
-    """Return display-safe task fields for a unit, deterministically ordered (FR-039)."""
+def is_task_display_working_day(day: date) -> bool:
+    """Return True for Monday to Friday, the days the task display lists tasks (FR-039)."""
+    return day.weekday() < 5
+
+
+def list_task_display_payload(unit_id: int, *, today: date | None = None) -> list[dict]:
+    """Return the day's actively assigned open tasks for a unit, display-safe and ordered (FR-039).
+
+    A task is listed only when it has at least one assignment that has not been released,
+    today falls within its planned start and end dates (inclusive), and it is Pending or
+    In Progress. Weekends return an empty list.
+    """
+    day = today or timezone.localdate()
+    if not is_task_display_working_day(day):
+        return []
+
+    active_assignments = (
+        TaskAssignment.objects.filter(released_at__isnull=True)
+        .select_related("crew")
+        .order_by("crew__full_name", "assignment_id")
+    )
     tasks = (
         Task.objects.select_related("request")
-        .filter(request__unit_id=unit_id)
+        .filter(
+            request__unit_id=unit_id,
+            status__in=TASK_DISPLAY_STATUSES,
+            planned_start__lte=day,
+            planned_end__gte=day,
+        )
+        .filter(
+            Exists(
+                TaskAssignment.objects.filter(task=OuterRef("pk"), released_at__isnull=True)
+            )
+        )
+        .prefetch_related(
+            Prefetch("assignments", queryset=active_assignments, to_attr="active_assignments")
+        )
         .order_by("-priority_level", "planned_start", "task_id")
     )
     return [
@@ -112,6 +150,10 @@ def list_task_display_payload(unit_id: int) -> list[dict[str, int | str]]:
             "planned_end": task.planned_end.isoformat(),
             "urgency": task.urgency,
             "status": task.status,
+            "crew_names": sorted(
+                (assignment.crew.full_name for assignment in task.active_assignments),
+                key=str.casefold,
+            ),
         }
         for task in tasks
     ]

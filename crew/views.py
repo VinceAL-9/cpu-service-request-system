@@ -23,6 +23,7 @@ from crew.services import (
     CrewNotFoundError,
     get_crew_member_for_actor,
     list_crew_for_actor,
+    is_task_display_working_day,
     list_task_display_payload,
 )
 
@@ -83,7 +84,8 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
     if unit is None:
         return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
 
-    tasks = list_task_display_payload(unit.unit_id)
+    today = timezone.localdate()
+    tasks = list_task_display_payload(unit.unit_id, today=today)
     response = render(
         request,
         "crew/task_display.html",
@@ -91,6 +93,7 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
             "unit": unit,
             "token": token,
             "tasks": tasks,
+            "working_day": is_task_display_working_day(today),
             "updated_at": timezone.now().isoformat(),
         },
         status=200,
@@ -105,9 +108,11 @@ def task_display_data_view(request: HttpRequest, token: str) -> HttpResponse:
     if unit is None:
         return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
 
+    today = timezone.localdate()
     response = JsonResponse(
         {
-            "tasks": list_task_display_payload(unit.unit_id),
+            "tasks": list_task_display_payload(unit.unit_id, today=today),
+            "working_day": is_task_display_working_day(today),
             "updated_at": timezone.now().isoformat(),
         },
         status=200,
