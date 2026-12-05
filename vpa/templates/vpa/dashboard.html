@@ -102,7 +102,7 @@
                         <td class="wrap"><div class="cell-main">{{ unit.name }}</div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
                         <td class="muted" data-label="Supervisor">{{ unit.supervisor.full_name }}</td>
                         <td class="muted" data-label="Secretary">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
-                        <td class="num" data-label="Budget limit (PHP)">{{ unit.budget_limit|floatformat:2 }}</td>
+                        <td class="num" data-label="Budget limit (PHP)">{{ unit.budget_limit|floatformat:"2g" }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
