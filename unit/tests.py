@@ -7,7 +7,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.db import DatabaseError
 from django.http import HttpResponse
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -44,6 +44,7 @@ from unit.services import (
     TaskRecordingError,
     TaskPriorityError,
     derive_priority_level,
+    determine_task_budget_status,
     forward_over_budget_task,
     get_assigned_unit,
     list_unit_tasks,
@@ -345,6 +346,143 @@ class TaskConversionViewTests(TestCase):
             ).exists()
         )
 
+    def test_fr027_equal_budget_conversion_routes_to_pending(self) -> None:
+        """Verify FR-027 equality boundary through HTTP task conversion."""
+
+        self._login(self.unit_staff)
+
+        self.unit.budget_limit = Decimal("100000.00")
+        self.unit.save(update_fields=["budget_limit"])
+
+        payload = self._valid_payload()
+        payload["estimated_total_cost"] = "100000.00"
+
+        with patch(
+            "unit.services.forward_over_budget_task_to_vpa"
+        ) as forward_mock:
+            response = self.client.post(
+                self.convert_url,
+                data=payload,
+                secure=True,
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+
+        task = Task.objects.get(request=self.service_request)
+
+        self.assertEqual(
+            task.estimated_total_cost,
+            self.unit.budget_limit,
+        )
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertEqual(task.priority_level, 3)
+
+        self.assertIn(
+            task,
+            list(list_unit_tasks(self.unit_staff)),
+        )
+
+        self.assertNotIn(
+            self.service_request,
+            list(list_over_budget_requests_for_vpa()),
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                request=self.service_request,
+                user__role=UserAccount.Role.VPA,
+            ).exists()
+        )
+
+        forward_mock.assert_not_called()
+
+    def test_fr027_invalid_cost_preserves_conversion_form(self) -> None:
+        """Verify FR-027 invalid cost rejection and form-state preservation."""
+
+        self._login(self.unit_staff)
+
+        invalid_costs = (
+            "abc",
+            "-1.00",
+            "",
+        )
+
+        for cost in invalid_costs:
+            with self.subTest(cost=cost):
+                payload = self._valid_payload()
+                payload["estimated_total_cost"] = cost
+
+                with patch(
+                    "unit.views.record_task_for_request"
+                ) as record_mock, patch(
+                    "unit.services.determine_task_budget_status"
+                ) as budget_mock, patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+
+                    response = self.client.post(
+                        self.convert_url,
+                        data=payload,
+                        secure=True,
+                    )
+
+                self.assertEqual(response.status_code, 400)
+
+                self.assertTemplateUsed(
+                    response,
+                    "unit/task_convert.html",
+                )
+
+                self.assertContains(
+                    response,
+                    "Convert service request to task",
+                    status_code=400,
+                )
+
+                self.assertContains(
+                    response,
+                    "Please correct the highlighted fields.",
+                    status_code=400,
+                )
+
+                form = response.context["form"]
+
+                self.assertTrue(form.is_bound)
+                self.assertIn(
+                    "estimated_total_cost",
+                    form.errors,
+                )
+
+                for field_name, submitted_value in payload.items():
+                    self.assertEqual(
+                        form[field_name].value(),
+                        submitted_value,
+                    )
+
+                self.assertFalse(
+                    Task.objects.filter(
+                        request=self.service_request,
+                    ).exists()
+                )
+
+                self.service_request.refresh_from_db()
+
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.SUBMITTED,
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(
+                        request=self.service_request,
+                    ).exists()
+                )
+
+                record_mock.assert_not_called()
+                budget_mock.assert_not_called()
+                forward_mock.assert_not_called()
+
     def test_invalid_conversion_does_not_create_task(self) -> None:
         self._login(self.unit_staff)
         payload = self._valid_payload()
@@ -557,7 +695,7 @@ class UnitStaffLoginTests(TestCase):
 
 
 class TaskBudgetForwardingTests(TestCase):
-    """Verify FR-026 over-budget status routing, VPA forwarding, and failure handling."""
+    """Verify FR-026 and FR-027 budget routing, VPA forwarding, and failure handling."""
 
     def setUp(self) -> None:
         passcode_hash = hash_passcode("UnitPass#202615")
@@ -746,6 +884,90 @@ class TaskBudgetForwardingTests(TestCase):
         with self.assertRaises(ValueError):
             forward_over_budget_task_to_vpa(service_request=req, task=task)
 
+    def test_fr027_within_budget_tasks_remain_pending(self) -> None:
+        """Verify FR-027 within-budget routing, including the equality boundary."""
+
+        costs = (
+            Decimal("0.00"),
+            Decimal("50000.00"),
+            Decimal("99999.99"),
+            Decimal("100000.00"),
+        )
+
+        for cost in costs:
+            with self.subTest(cost=cost):
+                req, task = self._create_request_and_task(cost=cost)
+
+                with patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+                    result = forward_over_budget_task(
+                        actor=self.unit_staff,
+                        task=task,
+                    )
+
+                task.refresh_from_db()
+                req.refresh_from_db()
+
+                self.assertEqual(result.status, Task.Status.PENDING)
+                self.assertEqual(task.status, Task.Status.PENDING)
+
+                self.assertIn(
+                    task,
+                    list(list_unit_tasks(self.unit_staff)),
+                )
+
+                self.assertNotIn(
+                    req,
+                    list(list_over_budget_requests_for_vpa()),
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(
+                        request=req,
+                        user__role=UserAccount.Role.VPA,
+                    ).exists()
+                )
+
+                forward_mock.assert_not_called()
+
+    def test_fr027_zero_cost_with_zero_budget_remains_pending(self) -> None:
+        """Verify FR-027 when estimated cost and budget limit are both zero."""
+
+        self.unit.budget_limit = Decimal("0.00")
+        self.unit.save(update_fields=["budget_limit"])
+
+        req, task = self._create_request_and_task(
+            cost=Decimal("0.00"),
+        )
+
+        with patch(
+            "unit.services.forward_over_budget_task_to_vpa"
+        ) as forward_mock:
+            result = forward_over_budget_task(
+                actor=self.unit_staff,
+                task=task,
+            )
+
+        task.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.PENDING)
+        self.assertEqual(task.status, Task.Status.PENDING)
+
+        self.assertNotIn(
+            req,
+            list(list_over_budget_requests_for_vpa()),
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                request=req,
+                user__role=UserAccount.Role.VPA,
+            ).exists()
+        )
+
+        forward_mock.assert_not_called()
+
 
 class TaskPriorityDerivationTests(TestCase):
     """Verify FR-025 automatic priority derivation from urgency and cost class."""
@@ -801,7 +1023,7 @@ class TaskPriorityDerivationTests(TestCase):
 
 
 class TaskRecordingIntegrationTests(TestCase):
-    """Verify FR-025 + FR-026 end-to-end backend recording, validation, and audit rollback."""
+    """Verify FR-025 + FR-026, and FR-027 end-to-end backend recording, validation, and audit rollback."""
 
     def setUp(self) -> None:
         passcode_hash = hash_passcode("UnitPass#202615")
@@ -876,20 +1098,56 @@ class TaskRecordingIntegrationTests(TestCase):
         self.assertFalse(Task.objects.filter(request=req).exists())
 
     def test_within_budget_records_pending_with_derived_priority(self) -> None:
-        req = self._create_request()
-        task = record_task_for_request(
-            actor=self.unit_staff,
-            service_request=req,
-            description="Replace door lock",
-            urgency=Task.Urgency.URGENT,
-            cost_class=Task.CostClass.AFFORDABLE,
-            estimated_total_cost=Decimal("2500.00"),
-            planned_start=date(2026, 12, 6),
-            planned_end=date(2026, 12, 7),
+        """Verify FR-027 task conversion, including the equality boundary."""
+
+        costs = (
+            Decimal("0.00"),
+            Decimal("2500.00"),
+            Decimal("50000.00"),
+            Decimal("99999.99"),
+            Decimal("100000.00"),
         )
-        self.assertEqual(task.priority_level, 3)
-        self.assertEqual(task.status, Task.Status.PENDING)
-        self.assertFalse(Notification.objects.filter(request=req).exists())
+
+        for cost in costs:
+            with self.subTest(cost=cost):
+                req = self._create_request()
+
+                with patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+                    task = record_task_for_request(
+                        actor=self.unit_staff,
+                        service_request=req,
+                        description="Replace door lock",
+                        urgency=Task.Urgency.URGENT,
+                        cost_class=Task.CostClass.AFFORDABLE,
+                        estimated_total_cost=cost,
+                        planned_start=date(2026, 12, 6),
+                        planned_end=date(2026, 12, 7),
+                    )
+
+                task.refresh_from_db()
+                req.refresh_from_db()
+
+                self.assertEqual(task.priority_level, 3)
+                self.assertEqual(task.status, Task.Status.PENDING)
+                self.assertEqual(task.estimated_total_cost, cost)
+
+                self.assertIn(
+                    task,
+                    list(list_unit_tasks(self.unit_staff)),
+                )
+
+                self.assertNotIn(
+                    req,
+                    list(list_over_budget_requests_for_vpa()),
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(request=req).exists()
+                )
+
+                forward_mock.assert_not_called()
 
     def test_over_budget_records_awaiting_approval_derives_priority_and_forwards(
         self,
@@ -948,6 +1206,60 @@ class TaskRecordingIntegrationTests(TestCase):
         )
         self.assertFalse(Task.objects.filter(request=req).exists())
 
+    def test_fr027_invalid_cost_prevents_task_creation(self) -> None:
+        """Verify FR-027 defers invalid cost handling to FR-024."""
+
+        invalid_costs = (
+            "abc",
+            "-1.00",
+            "",
+            None,
+        )
+
+        for cost in invalid_costs:
+            with self.subTest(cost=cost):
+                req = self._create_request()
+
+                with patch(
+                    "unit.services.determine_task_budget_status"
+                ) as budget_mock, patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+
+                    with self.assertRaises(TaskRecordingError) as ctx:
+                        record_task_for_request(
+                            actor=self.unit_staff,
+                            service_request=req,
+                            description="Repair facility fixture",
+                            urgency=Task.Urgency.URGENT,
+                            cost_class=Task.CostClass.AFFORDABLE,
+                            estimated_total_cost=cost,
+                            planned_start=date(2026, 12, 6),
+                            planned_end=date(2026, 12, 7),
+                        )
+
+                self.assertEqual(
+                    ctx.exception.field_errors["estimated_total_cost"],
+                    INVALID_ESTIMATED_COST_MESSAGE,
+                )
+
+                req.refresh_from_db()
+
+                self.assertFalse(
+                    Task.objects.filter(request=req).exists()
+                )
+
+                self.assertEqual(
+                    req.status,
+                    ServiceRequest.Status.SUBMITTED,
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(request=req).exists()
+                )
+
+                budget_mock.assert_not_called()
+                forward_mock.assert_not_called()
     def test_audit_log_failure_rolls_back_task_creation(self) -> None:
         req = self._create_request()
         with patch(
@@ -969,3 +1281,30 @@ class TaskRecordingIntegrationTests(TestCase):
         req.refresh_from_db()
         self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
         self.assertFalse(Task.objects.filter(request=req).exists())
+
+
+class TaskBudgetStatusTests(SimpleTestCase):
+    """Verify initial budget-status decisions (FR-026, FR-027)."""
+
+    def test_budget_status_decision(self) -> None:
+        """Verify below, equal, and above-budget status decisions."""
+
+        cases = (
+            ("0.00", "100000.00", Task.Status.PENDING),
+            ("50000.00", "100000.00", Task.Status.PENDING),
+            ("99999.99", "100000.00", Task.Status.PENDING),
+            ("100000.00", "100000.00", Task.Status.PENDING),
+            ("100000.01", "100000.00", Task.Status.AWAITING_APPROVAL),
+            ("0.00", "0.00", Task.Status.PENDING),
+            ("0.01", "0.00", Task.Status.AWAITING_APPROVAL),
+            ("25000.00", "25000.00", Task.Status.PENDING),
+        )
+
+        for cost, budget, expected_status in cases:
+            with self.subTest(cost=cost, budget=budget):
+                result = determine_task_budget_status(
+                    estimated_total_cost=Decimal(cost),
+                    budget_limit=Decimal(budget),
+                )
+
+                self.assertEqual(result, expected_status)

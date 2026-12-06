@@ -256,6 +256,20 @@ def _forward_to_vpa_or_log_failure(
             service_request=service_request,
         ) from exc
 
+"""Shared budget routing logic for FR-026 and FR-027"""
+def determine_task_budget_status(
+    *,
+    estimated_total_cost: Decimal,
+    budget_limit: Decimal,
+) -> Task.Status:
+    """Determine initial task status from validated costs (FR-026, FR-027)."""
+
+    #Within or equal to budget (FR-027).
+    if estimated_total_cost <= budget_limit:
+        return Task.Status.PENDING
+
+    #Exceeds budget (FR-026).
+    return Task.Status.AWAITING_APPROVAL
 
 def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
     """Evaluate a task against its unit's budget limit and forward to VPA if exceeded (FR-026)."""
@@ -280,7 +294,14 @@ def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
                     "Unit staff may only manage requests routed to their own unit."
                 )
 
-            if locked_task.estimated_total_cost <= unit.budget_limit:
+            #Shared budget evaluation (FR-026, FR-027).
+            budget_status = determine_task_budget_status(
+                estimated_total_cost=locked_task.estimated_total_cost,
+                budget_limit=unit.budget_limit,
+            )
+
+            #Skip VPA forwarding and preserve the existing task status.
+            if budget_status == Task.Status.PENDING:
                 return locked_task
 
             needs_status_update = (
@@ -459,11 +480,14 @@ def record_task_for_request(
         )
 
     assert quantized_cost is not None
-    exceeds_budget = quantized_cost > unit.budget_limit
-    initial_task_status = (
-        Task.Status.AWAITING_APPROVAL if exceeds_budget else Task.Status.PENDING
+
+    # Determine initial task status using shared budget routing (FR-026, FR-027).
+    initial_task_status = determine_task_budget_status(
+        estimated_total_cost=quantized_cost,
+        budget_limit=unit.budget_limit,
     )
 
+    exceeds_budget = initial_task_status == Task.Status.AWAITING_APPROVAL
     try:
         with transaction.atomic():
             locked_request = (
