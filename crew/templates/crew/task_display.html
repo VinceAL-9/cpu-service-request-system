@@ -7,6 +7,7 @@
     <meta name="referrer" content="no-referrer">
     <title>FMS Task Display — {{ unit.name }}</title>
     <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
+    <link rel="stylesheet" href="{% static 'css/task-display.css' %}">
     <script defer src="{% static 'js/task-display.js' %}"></script>
 </head>
 <body class="fms-display-page" data-updated-at="{{ updated_at }}" data-working-day="{{ working_day|yesno:'true,false' }}">
