@@ -229,14 +229,21 @@ class UnitIncomingRequestsDashboardTests(TestCase):
     """TC-023 / FR-023: incoming requests and current tasks grouped by status."""
 
     def setUp(self) -> None:
-        self.passcode = "UnitPass#2026"
+        cache.clear()
+        self.passcode = "UnitPass#202615"
+        self.vpa_passcode = "VpaPasscode#20261234"
         passcode_hash = hash_passcode(self.passcode)
+        vpa_passcode_hash = hash_passcode(self.vpa_passcode)
 
         def make_user(login_id: str, role: UserAccount.Role) -> UserAccount:
             return UserAccount.objects.create(
                 login_id=login_id,
                 full_name="Test User",
-                passcode_hash=passcode_hash,
+                passcode_hash=(
+                    vpa_passcode_hash
+                    if role == UserAccount.Role.VPA
+                    else passcode_hash
+                ),
                 role=role,
                 account_status=UserAccount.AccountStatus.ACTIVE,
                 is_active=True,
@@ -311,11 +318,17 @@ class UnitIncomingRequestsDashboardTests(TestCase):
         )
 
     def login(self, user: UserAccount) -> None:
-        self.client.post(
+        passcode = (
+            self.vpa_passcode
+            if user.role == UserAccount.Role.VPA
+            else self.passcode
+        )
+        response = self.client.post(
             self.login_url,
-            data={"login_id": user.login_id, "passcode": self.passcode},
+            data={"login_id": user.login_id, "passcode": passcode},
             secure=True,
         )
+        self.assertEqual(response.status_code, 302)
 
     def test_tc023_requests_grouped_in_status_order_for_own_unit_only(self) -> None:
         declined = self.make_request(self.unit, ServiceRequest.Status.DECLINED)
