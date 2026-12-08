@@ -1,0 +1,10 @@
+<div class="field">
+    <label for="{{ field_id }}">{{ label }}</label>
+    <div class="pass-wrap">
+        <input id="{{ field_id }}" name="{{ name }}" type="password"{% if maxlength %} maxlength="{{ maxlength }}"{% endif %}{% if minlength %} minlength="{{ minlength }}"{% endif %} autocomplete="{{ autocomplete|default:'current-password' }}"{% if describedby %} aria-describedby="{{ describedby }}"{% endif %}{% if invalid %} aria-invalid="true"{% endif %} required>
+        <button class="pass-toggle" type="button" data-pass-toggle aria-controls="{{ field_id }}" aria-pressed="false" aria-label="Show passcode">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>
+        </button>
+    </div>
+    {% if hint %}<p class="hint">{{ hint }}</p>{% endif %}
+</div>

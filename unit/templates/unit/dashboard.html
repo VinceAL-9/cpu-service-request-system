@@ -1,6 +1,22 @@
 {% extends "requester/base.html" %}
+{% load ui %}
 
 {% block title %}Unit Staff Dashboard — {{ interface_id }}{% endblock %}
+
+{% block heading %}Welcome, {{ user_account.full_name|first_name }}{% endblock %}
+{% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock
+%}
+{% block actions %}
+<a class="btn btn-gold" href="{% url 'crew:dashboard' %}">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" aria-hidden="true">
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5" />
+        <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2" />
+    </svg>
+    Crew members
+</a>
+{% endblock %}
 
 {% block content %}
 <div class="page-heading">
@@ -9,192 +25,239 @@
         <h1>Unit staff dashboard</h1>
         <p class="page-description">Review incoming requests, prioritize current tasks, and check your maintenance crew.
         </p>
+        {% if unit %}
+        <section class="tally" aria-label="Your unit">
+            <div class="tally-item">
+                <span class="tally-k">Budget limit</span>
+                <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+            </div>
+            <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
     </div>
-    <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
-</div>
 
-<section class="panel" aria-labelledby="unit-overview-heading">
-    <div class="panel-heading">
-        <div>
-            <h2 id="unit-overview-heading">Your service unit</h2>
-            <p class="muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
+    <section class="panel" aria-labelledby="unit-overview-heading">
+        <div class="panel-heading">
+            <div>
+                <h2 id="unit-overview-heading">Your service unit</h2>
+                <p class="muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
+            </div>
+            <div class="tally-item">
+                <span class="tally-k">Supervisor</span>
+                <span class="tally-v is-text">{{ unit.supervisor.full_name }}</span>
+            </div>
+            <div class="tally-item">
+                <span class="tally-k">Secretary</span>
+                <span class="tally-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not
+                    assigned{% endif %}</span>
+            </div>
+            {% if unit %}
+            <form method="post" action="{% url 'crew:create_task_display_link' %}" class="form-actions">
+                {% csrf_token %}
+                <button type="submit">Open FMS task display</button>
+                <span class="muted">Keep this link private; anyone with it can view this unit’s task display.</span>
+            </form>
+            <dl class="definition-list">
+                <dt>Unit name</dt>
+                <dd>{{ unit.name }}</dd>
+                <dt>Supervisor</dt>
+                <dd>{{ unit.supervisor.full_name }}</dd>
+                <dt>Secretary</dt>
+                <dd>{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</dd>
+                <dt>Budget limit</dt>
+                <dd>PHP {{ unit.budget_limit|floatformat:2 }}</dd>
+                <dt>Request guidance</dt>
+                <dd>{{ unit.request_form_details }}</dd>
+            </dl>
+            {% else %}
+            <div class="empty-state"><strong>No unit is assigned to this account</strong>Please contact the VPA to be
+                linked to
+                a service unit.</div>
+            {% endif %}
+    </section>
+
+    <section class="panel" aria-labelledby="incoming-requests-heading">
+        <div class="panel-heading">
+            <div>
+                <p class="eyebrow">Service workflow</p>
+                <h2 id="incoming-requests-heading">Incoming requests</h2>
+                <p class="muted">Requests routed to your unit, grouped by status.</p>
+            </div>
+            <span class="status-pill">{{ request_count }} request{{ request_count|pluralize }}</span>
         </div>
-    </div>
-    {% if unit %}
-    <form method="post" action="{% url 'crew:create_task_display_link' %}" class="form-actions">
-        {% csrf_token %}
-        <button type="submit">Open FMS task display</button>
-        <span class="muted">Keep this link private; anyone with it can view this unit’s task display.</span>
-    </form>
-    <dl class="definition-list">
-        <dt>Unit name</dt>
-        <dd>{{ unit.name }}</dd>
-        <dt>Supervisor</dt>
-        <dd>{{ unit.supervisor.full_name }}</dd>
-        <dt>Secretary</dt>
-        <dd>{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</dd>
-        <dt>Budget limit</dt>
-        <dd>PHP {{ unit.budget_limit|floatformat:2 }}</dd>
-        <dt>Request guidance</dt>
-        <dd>{{ unit.request_form_details }}</dd>
-    </dl>
-    {% else %}
-    <div class="empty-state"><strong>No unit is assigned to this account</strong>Please contact the VPA to be linked to
-        a service unit.</div>
-    {% endif %}
-</section>
-
-<section class="panel" aria-labelledby="incoming-requests-heading">
-    <div class="panel-heading">
-        <div>
-            <p class="eyebrow">Service workflow</p>
-            <h2 id="incoming-requests-heading">Incoming requests</h2>
-            <p class="muted">Requests routed to your unit, grouped by status.</p>
+        {% if unit and request_groups %}
+        {% for group in request_groups %}
+        <div class="panel-heading">
+            <h3 id="request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
         </div>
-        <span class="status-pill">{{ request_count }} request{{ request_count|pluralize }}</span>
-    </div>
-    {% if unit and request_groups %}
-    {% for group in request_groups %}
-    <div class="panel-heading">
-        <h3 id="request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
-    </div>
-    <div class="table-wrap">
-        <table aria-labelledby="request-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Job type</th>
-                    <th scope="col">Work category</th>
-                    <th scope="col">Building and room</th>
-                    <th scope="col">Submitted</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for service_request in group.requests %}
-                <tr>
-                    <td>{{ service_request.request_number }}</td>
-                    <td>{{ service_request.get_job_type_display }}</td>
-                    <td>{% if service_request.work_category == "Others" and service_request.other_category_text %}{{
-                        service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display
-                        }}{% endif %}</td>
-                    <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
-                    <td>{{ service_request.submitted_at|date:"Y-m-d" }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% elif unit %}
-    <div class="empty-state"><strong>No requests have been routed to your unit yet</strong>New requests will appear here
-        grouped by status.</div>
-    {% else %}
-    <div class="empty-state"><strong>Requests are unavailable without an assigned unit</strong>Please contact the VPA to
-        be linked to a service unit.</div>
-    {% endif %}
-</section>
-
-<section class="panel" aria-labelledby="incoming-requests-heading">
-    <div class="panel-heading">
-        <div>
-            <p class="eyebrow">Service intake</p>
-            <h2 id="incoming-requests-heading">Incoming service requests</h2>
-            <p class="muted">Convert submitted requests routed to your unit into scheduled tasks.</p>
+        <div class="table-wrap">
+            <table aria-labelledby="request-group-{{ forloop.counter }}">
+                <thead>
+                    <tr>
+                        <th scope="col">Request</th>
+                        <th scope="col">Job type</th>
+                        <th scope="col">Work category</th>
+                        <th scope="col">Building and room</th>
+                        <th scope="col">Submitted</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for service_request in group.requests %}
+                    <tr>
+                        <td>{{ service_request.request_number }}</td>
+                        <td>{{ service_request.get_job_type_display }}</td>
+                        <td>{% if service_request.work_category == "Others" and service_request.other_category_text %}{{
+                            service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display
+                            }}{% endif %}</td>
+                        <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
+                        <td>{{ service_request.submitted_at|date:"Y-m-d" }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
         </div>
-        <span class="status-pill">{{ service_requests|length }} request{{ service_requests|length|pluralize }}</span>
-    </div>
-    {% if service_requests %}
-    <div class="table-wrap">
-        <table>
-            <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Job type</th>
-                    <th scope="col">Details</th>
-                    <th scope="col">Location</th>
-                    <th scope="col">Submitted</th>
-                    <th scope="col">Action</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for service_request in service_requests %}
-                <tr>
-                    <td><strong>{{ service_request.request_number }}</strong></td>
-                    <td>{{ service_request.job_type }}</td>
-                    <td>{{ service_request.details }}</td>
-                    <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
-                    <td>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</td>
-                    <td>
-                        <a class="button button-secondary"
-                            href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="empty-state"><strong>No submitted service requests</strong>New requests routed to your unit will appear
-        here.</div>
-    {% endif %}
-</section>
+        {% endfor %}
+        {% elif unit %}
+        <div class="empty-state"><strong>No requests have been routed to your unit yet</strong>New requests will appear
+            here
+            grouped by status.</div>
+        {% else %}
+        <div class="empty-state"><strong>Requests are unavailable without an assigned unit</strong>Please contact the
+            VPA to
+            be linked to a service unit.</div>
+        {% endif %}
+    </section>
 
-<section class="panel" aria-labelledby="task-list-heading">
-    <div class="panel-heading">
-        <div>
-            <p class="eyebrow">Service workflow</p>
-            <h2 id="task-list-heading">Prioritized tasks</h2>
-            <p class="muted">Tasks are grouped by status, then ordered by priority level and planned start date.</p>
+    <section class="panel" aria-labelledby="incoming-requests-heading">
+        <div class="panel-heading">
+            <div>
+                <p class="eyebrow">Service intake</p>
+                <h2 id="incoming-requests-heading">Incoming service requests</h2>
+                <p class="muted">Convert submitted requests routed to your unit into scheduled tasks.</p>
+            </div>
+            <span class="status-pill">{{ service_requests|length }} request{{ service_requests|length|pluralize
+                }}</span>
         </div>
-        <span class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
-    </div>
-    {% if unit and task_groups %}
-    {% for group in task_groups %}
-    <div class="panel-heading">
-        <h3 id="task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
-    </div>
-    <div class="table-wrap">
-        <table aria-labelledby="task-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Priority</th>
-                    <th scope="col">Task</th>
-                    <th scope="col">Request</th>
-                    <th scope="col">Planned start</th>
-                    <th scope="col">Planned end</th>
-                    <th scope="col">Urgency</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for task in group.tasks %}
-                <tr>
-                    <td><span
-                            class="status-pill {% if task.priority_level == 4 %}danger{% elif task.priority_level == 3 %}warning{% endif %}">Priority
-                            {{ task.priority_level }}</span></td>
-                    <td>{{ task.description }}</td>
-                    <td>{{ task.request.request_number }}</td>
-                    <td>{{ task.planned_start|date:"Y-m-d" }}</td>
-                    <td>{{ task.planned_end|date:"Y-m-d" }}</td>
-                    <td>{{ task.urgency }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% elif unit %}
-    <div class="empty-state"><strong>No tasks are assigned to your unit yet</strong>Tasks will appear here in priority
-        order when they are scheduled.</div>
-    {% else %}
-    <div class="empty-state"><strong>Tasks are unavailable without an assigned unit</strong>Please contact the VPA to be
-        linked to a service unit.</div>
-    {% endif %}
-</section>
+        {% if service_requests %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">Request</th>
+                        <th scope="col">Job type</th>
+                        <th scope="col">Details</th>
+                        <th scope="col">Location</th>
+                        <th scope="col">Submitted</th>
+                        <th scope="col">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for service_request in service_requests %}
+                    <tr>
+                        <td><strong>{{ service_request.request_number }}</strong></td>
+                        <td>{{ service_request.job_type }}</td>
+                        <td>{{ service_request.details }}</td>
+                        <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
+                        <td>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</td>
+                        <td>
+                            <a class="button button-secondary"
+                                href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state"><strong>No submitted service requests</strong>New requests routed to your unit will
+            appear
+            here.</div>
+        {% endif %}
+    </section>
 
-<section class="panel" aria-labelledby="crew-access-heading">
-    <p class="eyebrow">Team directory</p>
-    <h2 id="crew-access-heading">Maintenance crew</h2>
-    <p class="muted">Review crew availability and details for your unit.</p>
-    <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
-</section>
-{% endblock %}
+    <section class="panel" aria-labelledby="task-list-heading">
+        <div class="panel-heading">
+            <div>
+                <p class="eyebrow">Service workflow</p>
+                <h2 id="task-list-heading">Prioritized tasks</h2>
+                <p class="muted">Tasks are grouped by status, then ordered by priority level and planned start date.</p>
+            </div>
+            <span class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
+        </div>
+        {% if unit and task_groups %}
+        {% for group in task_groups %}
+        <div class="panel-heading">
+            <h3 id="task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
+        </div>
+        <div class="table-wrap">
+            <table aria-labelledby="task-group-{{ forloop.counter }}">
+                <thead>
+                    <tr>
+                        <th scope="col">Priority</th>
+                        <th scope="col">Task</th>
+                        <th scope="col">Request</th>
+                        <th scope="col">Planned start</th>
+                        <th scope="col">Planned end</th>
+                        <th scope="col">Urgency</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for task in group.tasks %}
+                    <tr>
+                        <td><span
+                                class="status-pill {% if task.priority_level == 4 %}danger{% elif task.priority_level == 3 %}warning{% endif %}">Priority
+                                {{ task.priority_level }}</span></td>
+                        <td>{{ task.description }}</td>
+                        <td>{{ task.request.request_number }}</td>
+                        <td>{{ task.planned_start|date:"Y-m-d" }}</td>
+                        <td>{{ task.planned_end|date:"Y-m-d" }}</td>
+                        <td>{{ task.urgency }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endfor %}
+        {% elif unit %}
+        <div class="empty-state"><strong>No tasks are assigned to your unit yet</strong>Tasks will appear here in
+            priority
+            order when they are scheduled.</div>
+        {% else %}
+        <div class="empty-state"><strong>Tasks are unavailable without an assigned unit</strong>Please contact the VPA
+            to be
+            linked to a service unit.</div>
+        {% endif %}
+    </section>
+
+    <div class="split">
+        <section class="wide panel glass" aria-labelledby="intake-heading">
+            <div class="panel-head">
+                <h2 id="intake-heading">Incoming requests</h2>
+            </div>
+            <div class="empty">
+                <strong>Request intake is not available here yet</strong>
+                <p>Request intake and task management pages are not yet available in this interface. Crew records are
+                    ready in Crew members.</p>
+            </div>
+        </section>
+        <aside class="narrow">
+            <section class="side-card glass" aria-labelledby="guidance-heading">
+                <h2 id="guidance-heading">Request guidance</h2>
+                <p class="muted">{{ unit.request_form_details }}</p>
+                <p class="hint">Signed in as {{ user_account.full_name }}, {{ user_account.role }}.</p>
+            </section>
+        </aside>
+    </div>
+    {% else %}
+    <section class="panel glass" aria-labelledby="no-unit-heading">
+        <div class="empty">
+            <strong id="no-unit-heading">No unit is assigned to this account</strong>
+            <p>Ask the Office of the VPA to link your account to a service unit.</p>
+        </div>
+    </section>
+    {% endif %}
+    <section class="panel" aria-labelledby="crew-access-heading">
+        <p class="eyebrow">Team directory</p>
+        <h2 id="crew-access-heading">Maintenance crew</h2>
+        <p class="muted">Review crew availability and details for your unit.</p>
+        <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
+    </section>
+    {% endblock %}

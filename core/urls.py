@@ -1,8 +1,9 @@
 """Shared URL routing for entry-point authentication (home, login, logout)."""
 
+from django.conf import settings
 from django.urls import path
 
-from core import views
+from core import preview, views
 
 app_name = "core"
 
@@ -11,3 +12,9 @@ urlpatterns = [
     path("login/", views.login_view, name="login"),
     path("logout/", views.logout_view, name="logout"),
 ]
+
+if settings.PREVIEW_MODE:
+    urlpatterns += [
+        path("preview/", preview.preview_home_view, name="preview"),
+        path("preview/<slug:role>/", preview.preview_enter_view, name="preview_enter"),
+    ]

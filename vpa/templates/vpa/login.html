@@ -1,37 +1,20 @@
-{% extends "vpa/base.html" %}
+{% extends "core/base.html" %}
 
-{% block title %}VPA Login — IF-001{% endblock %}
+{% block title %}VPA Log in — IF-001{% endblock %}
+
+{% block hero %}
+<h1>Keep campus services moving.</h1>
+<p>Review requester registrations, register service units and route requests that are waiting for the Office of the VPA.</p>
+{% endblock %}
 
 {% block content %}
-<div class="auth-layout">
-    <section class="auth-intro" aria-label="VPA oversight">
-        <div>
-            <a class="brand" href="{% url 'core:home' %}">
-                <span class="brand-mark" aria-hidden="true">CPU</span>
-                <span class="brand-copy">CPU Service Desk<small>Facilities services</small></span>
-            </a>
-            <p class="eyebrow eyebrow-accent">Administration · IF-001</p>
-            <h1>Keep campus services moving.</h1>
-            <p>Review requester registrations, manage service units, and monitor held requests.</p>
-        </div>
-        <p class="auth-note">Authorized VPA access only.</p>
-    </section>
-    <section class="auth-card-wrap" aria-labelledby="vpa-login-heading">
-        <div class="auth-card">
-            <p class="eyebrow">VPA access</p>
-            <h2 id="vpa-login-heading">Sign in</h2>
-            <p class="muted">Enter your 20-character passcode.</p>
-            {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
-            <form method="post" action="{% url 'vpa:login' %}">
-                {% csrf_token %}
-                <div class="field">
-                    <label for="id_passcode">Passcode</label>
-                    <input id="id_passcode" name="passcode" type="password" maxlength="20" autocomplete="current-password" required>
-                </div>
-                <div class="form-actions"><button type="submit">Sign in to VPA</button></div>
-            </form>
-            <nav class="auth-links" aria-label="Other sign-in options"><a href="{% url 'core:login' %}">Other account types</a></nav>
-        </div>
-    </section>
-</div>
+<h2 id="auth-heading">VPA log in</h2>
+<p class="lede">Enter the 20-character VPA passcode.</p>
+<form method="post" action="{% url 'vpa:login' %}">
+    {% csrf_token %}
+    {% include "core/partials/passcode_field.html" with field_id="id_passcode" name="passcode" label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message %}
+    {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
+    <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
+</form>
+<p class="auth-links"><a href="{% url 'core:login' %}">Other account types</a></p>
 {% endblock %}

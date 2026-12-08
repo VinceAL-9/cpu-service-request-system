@@ -273,7 +273,7 @@ class VPAUnitRegistrationTC004Tests(TestCase):
         dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
         self.assertEqual(dash_resp.status_code, 200)
         self.assertContains(dash_resp, "Facilities Maintenance and Services")
-        self.assertContains(dash_resp, "250000.50")
+        self.assertContains(dash_resp, "250,000.50")
 
         # Register second unit without optional secretary and with default budget (omitted)
         post_resp_2 = self.client.post(

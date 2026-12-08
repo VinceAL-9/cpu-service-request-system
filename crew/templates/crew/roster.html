@@ -2,25 +2,21 @@
 
 {% block title %}Crew Roster{% endblock %}
 
-{% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Team directory</p>
-        <h1>Crew roster</h1>
-        <p class="page-description">View maintenance crew available to your authorized scope.</p>
-    </div>
-    <a class="button button-secondary" href="{% if user_account.role == 'VPA' %}{% url 'vpa:dashboard' %}{% else %}{% url 'unit:dashboard' %}{% endif %}">Back to dashboard</a>
-</div>
+{% block heading %}Crew members{% endblock %}
+{% block subheading %}<p>Maintenance crew in your {% if user_account.role == 'VPA' %}service units{% else %}unit{% endif %}, with who is free right now.</p>{% endblock %}
 
-<section class="panel" aria-labelledby="crew-roster-heading">
-    <div class="panel-heading">
+{% block content %}
+<section class="panel glass" aria-labelledby="crew-roster-heading">
+    <div class="panel-head">
         <div>
-            <h2 id="crew-roster-heading">Crew members</h2>
-            {% if page %}<p class="muted">Total: {{ page.total }} · Showing {{ page.items|length }} · Limit: {{ page.limit }} · Offset: {{ page.offset }}</p>{% endif %}
+            <h2 id="crew-roster-heading">Roster</h2>
+            {% if page %}<p>Total: {{ page.total }} · Showing {{ page.items|length }}</p>{% endif %}
         </div>
     </div>
-    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
-    <form class="filter-form" method="get" action="{% url 'crew:dashboard' %}">
+
+    {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
+    <form class="filters" method="get" action="{% url 'crew:dashboard' %}" aria-label="Filter crew">
         <div class="field">
             <label for="{{ form.status.id_for_label }}">Availability</label>
             {{ form.status }}
@@ -34,50 +30,50 @@
             {{ form.limit }}
         </div>
         <input type="hidden" name="offset" value="0">
-        <button type="submit">Apply filters</button>
-        <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Clear</a>
+        <button class="btn btn-navy" type="submit">Apply</button>
+        <a class="btn btn-ghost" href="{% url 'crew:dashboard' %}">Clear</a>
     </form>
 
     {% if page and page.items %}
-    <div class="table-wrap">
-        <table>
+    <div class="table-scroll">
+        <table class="data stack">
             <thead>
                 <tr>
                     <th scope="col">Crew member</th>
                     <th scope="col">Trade</th>
-                    <th scope="col">Level</th>
+                    <th scope="col" class="num">Level</th>
                     <th scope="col">Availability</th>
                     <th scope="col">Service unit</th>
-                    <th scope="col">Details</th>
+                    <th scope="col"><span class="sr-only">Details</span></th>
                 </tr>
             </thead>
             <tbody>
                 {% for member in page.items %}
                 <tr>
-                    <td><strong>{{ member.full_name }}</strong><br><span class="muted">Crew #{{ member.crew_id }}</span></td>
-                    <td>{{ member.trade }}</td>
-                    <td>{{ member.maintenance_level }}</td>
-                    <td><span class="status-pill {% if member.status == 'Available' %}success{% elif member.status == 'Unavailable' %}danger{% else %}warning{% endif %}">{{ member.status }}</span></td>
-                    <td>{{ member.unit.name }}</td>
-                    <td><a href="{% url 'crew:detail' member.crew_id %}">View details</a></td>
+                    <td><a class="id-link" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a><div class="cell-sub">Crew #{{ member.crew_id }}</div></td>
+                    <td data-label="Trade">{{ member.trade }}</td>
+                    <td class="num" data-label="Level">{{ member.maintenance_level }}</td>
+                    <td data-label="Availability"><span class="status st-{{ member.status|slugify }}">{{ member.status }}</span></td>
+                    <td class="muted" data-label="Service unit">{{ member.unit.name }}</td>
+                    <td class="end row-action"><a class="text-link" href="{% url 'crew:detail' member.crew_id %}" aria-label="View {{ member.full_name }}">View</a></td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
     {% elif page %}
-    <div class="empty-state"><strong>No crew members match these filters</strong>Try changing the availability or trade filters.</div>
+    <div class="empty"><strong>No crew members match these filters</strong><p>Change the availability or trade, or clear the filters.</p></div>
     {% endif %}
 
     {% if page %}
-    <nav class="pagination" aria-label="Crew roster pagination">
+    <nav class="table-foot" aria-label="Crew roster pagination">
         <p>Showing {{ page.items|length }} of {{ page.total }} crew members</p>
-        <div class="form-actions">
+        <div class="pager">
             {% if page.offset > 0 %}
-            <a class="button button-secondary" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ previous_offset }}">Previous</a>
+            <a class="btn btn-ghost btn-sm" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ previous_offset }}">Previous</a>
             {% endif %}
             {% if next_offset < page.total %}
-            <a class="button button-secondary" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ next_offset }}">Next</a>
+            <a class="btn btn-ghost btn-sm" href="?status={{ form.cleaned_data.status|urlencode }}&amp;trade={{ form.cleaned_data.trade|urlencode }}&amp;limit={{ page.limit }}&amp;offset={{ next_offset }}">Next</a>
             {% endif %}
         </div>
     </nav>
