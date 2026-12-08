@@ -7,7 +7,8 @@
     <div>
         <p class="eyebrow">Unit operations · {{ interface_id }}</p>
         <h1>Unit staff dashboard</h1>
-        <p class="page-description">Review your service unit, prioritize scheduled tasks, and check your maintenance crew.</p>
+        <p class="page-description">Review incoming requests, prioritize current tasks, and check your maintenance crew.
+        </p>
     </div>
     <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
 </div>
@@ -20,6 +21,11 @@
         </div>
     </div>
     {% if unit %}
+    <form method="post" action="{% url 'crew:create_task_display_link' %}" class="form-actions">
+        {% csrf_token %}
+        <button type="submit">Open FMS task display</button>
+        <span class="muted">Keep this link private; anyone with it can view this unit’s task display.</span>
+    </form>
     <dl class="definition-list">
         <dt>Unit name</dt>
         <dd>{{ unit.name }}</dd>
@@ -33,7 +39,58 @@
         <dd>{{ unit.request_form_details }}</dd>
     </dl>
     {% else %}
-    <div class="empty-state"><strong>No unit is assigned to this account</strong>Please contact the VPA to be linked to a service unit.</div>
+    <div class="empty-state"><strong>No unit is assigned to this account</strong>Please contact the VPA to be linked to
+        a service unit.</div>
+    {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="incoming-requests-heading">
+    <div class="panel-heading">
+        <div>
+            <p class="eyebrow">Service workflow</p>
+            <h2 id="incoming-requests-heading">Incoming requests</h2>
+            <p class="muted">Requests routed to your unit, grouped by status.</p>
+        </div>
+        <span class="status-pill">{{ request_count }} request{{ request_count|pluralize }}</span>
+    </div>
+    {% if unit and request_groups %}
+    {% for group in request_groups %}
+    <div class="panel-heading">
+        <h3 id="request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
+    </div>
+    <div class="table-wrap">
+        <table aria-labelledby="request-group-{{ forloop.counter }}">
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Job type</th>
+                    <th scope="col">Work category</th>
+                    <th scope="col">Building and room</th>
+                    <th scope="col">Submitted</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for service_request in group.requests %}
+                <tr>
+                    <td>{{ service_request.request_number }}</td>
+                    <td>{{ service_request.get_job_type_display }}</td>
+                    <td>{% if service_request.work_category == "Others" and service_request.other_category_text %}{{
+                        service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display
+                        }}{% endif %}</td>
+                    <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
+                    <td>{{ service_request.submitted_at|date:"Y-m-d" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endfor %}
+    {% elif unit %}
+    <div class="empty-state"><strong>No requests have been routed to your unit yet</strong>New requests will appear here
+        grouped by status.</div>
+    {% else %}
+    <div class="empty-state"><strong>Requests are unavailable without an assigned unit</strong>Please contact the VPA to
+        be linked to a service unit.</div>
     {% endif %}
 </section>
 
@@ -68,7 +125,8 @@
                     <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
                     <td>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</td>
                     <td>
-                        <a class="button button-secondary" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
+                        <a class="button button-secondary"
+                            href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
                     </td>
                 </tr>
                 {% endfor %}
@@ -76,7 +134,8 @@
         </table>
     </div>
     {% else %}
-    <div class="empty-state"><strong>No submitted service requests</strong>New requests routed to your unit will appear here.</div>
+    <div class="empty-state"><strong>No submitted service requests</strong>New requests routed to your unit will appear
+        here.</div>
     {% endif %}
 </section>
 
@@ -85,13 +144,17 @@
         <div>
             <p class="eyebrow">Service workflow</p>
             <h2 id="task-list-heading">Prioritized tasks</h2>
-            <p class="muted">Tasks are ordered by priority level, then planned start date.</p>
+            <p class="muted">Tasks are grouped by status, then ordered by priority level and planned start date.</p>
         </div>
         <span class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
     </div>
-    {% if unit and tasks %}
+    {% if unit and task_groups %}
+    {% for group in task_groups %}
+    <div class="panel-heading">
+        <h3 id="task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
+    </div>
     <div class="table-wrap">
-        <table>
+        <table aria-labelledby="task-group-{{ forloop.counter }}">
             <thead>
                 <tr>
                     <th scope="col">Priority</th>
@@ -100,28 +163,31 @@
                     <th scope="col">Planned start</th>
                     <th scope="col">Planned end</th>
                     <th scope="col">Urgency</th>
-                    <th scope="col">Status</th>
                 </tr>
             </thead>
             <tbody>
-                {% for task in tasks %}
+                {% for task in group.tasks %}
                 <tr>
-                    <td><span class="status-pill {% if task.priority_level == 4 %}danger{% elif task.priority_level == 3 %}warning{% endif %}">Priority {{ task.priority_level }}</span></td>
+                    <td><span
+                            class="status-pill {% if task.priority_level == 4 %}danger{% elif task.priority_level == 3 %}warning{% endif %}">Priority
+                            {{ task.priority_level }}</span></td>
                     <td>{{ task.description }}</td>
                     <td>{{ task.request.request_number }}</td>
                     <td>{{ task.planned_start|date:"Y-m-d" }}</td>
                     <td>{{ task.planned_end|date:"Y-m-d" }}</td>
                     <td>{{ task.urgency }}</td>
-                    <td>{{ task.status }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
+    {% endfor %}
     {% elif unit %}
-    <div class="empty-state"><strong>No tasks are assigned to your unit yet</strong>Tasks will appear here in priority order when they are scheduled.</div>
+    <div class="empty-state"><strong>No tasks are assigned to your unit yet</strong>Tasks will appear here in priority
+        order when they are scheduled.</div>
     {% else %}
-    <div class="empty-state"><strong>Tasks are unavailable without an assigned unit</strong>Please contact the VPA to be linked to a service unit.</div>
+    <div class="empty-state"><strong>Tasks are unavailable without an assigned unit</strong>Please contact the VPA to be
+        linked to a service unit.</div>
     {% endif %}
 </section>
 

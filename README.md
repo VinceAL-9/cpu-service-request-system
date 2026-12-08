@@ -59,7 +59,8 @@ cpu-service-request-system/
 │   ├── apps.py
 │   ├── forms.py            # CrewFilterForm
 │   ├── services.py         # Unit-scoped, bounded crew roster & detail services
-│   ├── views.py            # crew_dashboard_view, crew_detail_view
+│   ├── views.py            # Crew roster, detail, and unit task display
+│   ├── templates/crew/     # Crew roster, detail, and monitor templates
 │   ├── urls.py
 │   └── tests.py
 ├── manage.py
@@ -99,6 +100,9 @@ Required keys:
 
 - `DATABASE_URL` — Pooled Neon PostgreSQL connection string (`postgresql://...`), used for normal runtime with `conn_max_age=600`, `conn_health_checks=True`, and `ssl_require=True`.
 - `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string, automatically used by `config/settings.py` when running `manage.py test` (`conn_max_age=0`, `ssl_require=True`) so test database creation and teardown bypass PgBouncer session locks. It is also primarily used for migrations.
+- `FMS_DISPLAY_SIGNING_KEY` — A private random key used to sign permanent, unit-scoped public task-display links. Generate one with `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it private in `.env` or the hosting platform's secret settings.
+
+Unit staff can open the FMS monitor from their unit dashboard. The link is a permanent bearer URL scoped to that unit; anyone with it can view the task display, so only use it on the intended monitor and do not post it publicly. Rotating `FMS_DISPLAY_SIGNING_KEY` invalidates all existing links. The display keeps its last loaded task state in browser `localStorage` and polls for updates every five seconds, resyncing immediately when the browser reports that connectivity has returned.
 
 ### 3. Verify Database & Apply Migrations
 

@@ -1,0 +1,94 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>FMS Task Display — {{ unit.name }}</title>
+    <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
+    <script defer src="{% static 'js/task-display.js' %}"></script>
+</head>
+<body class="fms-display-page" data-updated-at="{{ updated_at }}" data-working-day="{{ working_day|yesno:'true,false' }}">
+    <header class="fms-display-header">
+        <div>
+            <p class="eyebrow">Facilities Management System</p>
+            <h1>{{ unit.name }} — Task Display</h1>
+        </div>
+        <div class="fms-display-status">
+            <p id="connection-state" role="status" aria-live="polite">Connecting to task service…</p>
+            <p id="last-updated">Last updated: {{ updated_at|date:"M j, Y, g:i:s A" }}</p>
+        </div>
+    </header>
+
+    <main
+        class="fms-display-content"
+        data-task-display
+        data-unit-id="{{ unit.unit_id }}"
+        data-data-url="{% url 'crew:task_display_data' token=token %}"
+    >
+        <section class="fms-task-panel" aria-labelledby="fms-task-heading">
+            <div class="fms-task-panel-heading">
+                <div>
+                    <p class="eyebrow">Unit operations · IF-004 / IF-005</p>
+                    <h2 id="fms-task-heading">Current tasks</h2>
+                </div>
+                <p id="task-count" class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</p>
+            </div>
+            <form id="task-filters" class="fms-task-filters" role="search" aria-label="Filter tasks" hidden>
+                <div class="field">
+                    <label for="task-status-filter">Status</label>
+                    <select id="task-status-filter" name="status">
+                        <option value="">All</option>
+                        <option value="Pending">Pending</option>
+                        <option value="In Progress">In Progress</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="task-crew-search">Crew name</label>
+                    <input id="task-crew-search" name="crew" type="search" autocomplete="off" spellcheck="false" placeholder="Search by crew name">
+                </div>
+            </form>
+            <p id="no-match-state" class="empty-state" role="status" hidden>no matching tasks</p>
+            <p id="empty-state" class="empty-state" {% if tasks or not working_day %}hidden{% endif %}>
+                <strong>No tasks are currently listed for this unit.</strong>
+                Scheduled tasks will appear here automatically.
+            </p>
+            <p id="weekend-state" class="empty-state" {% if working_day %}hidden{% endif %}>
+                <strong>The task display lists tasks on working days only.</strong>
+            </p>
+            <div id="task-table-wrap" class="table-wrap" {% if not tasks %}hidden{% endif %}>
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Priority</th>
+                            <th scope="col">Task</th>
+                            <th scope="col">Request</th>
+                            <th scope="col">Crew</th>
+                            <th scope="col">Planned start</th>
+                            <th scope="col">Planned end</th>
+                            <th scope="col">Urgency</th>
+                            <th scope="col">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="task-rows">
+                        {% for task in tasks %}
+                        <tr>
+                            <td><span class="priority-badge priority-{{ task.priority_level }}">Priority {{ task.priority_level }}</span></td>
+                            <td>{{ task.description }}</td>
+                            <td>{{ task.request_number }}</td>
+                            <td>{{ task.crew_names|join:", " }}</td>
+                            <td>{{ task.planned_start }}</td>
+                            <td>{{ task.planned_end }}</td>
+                            <td>{{ task.urgency }}</td>
+                            <td>{{ task.status }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+    {{ tasks|json_script:"initial-task-data" }}
+</body>
+</html>
