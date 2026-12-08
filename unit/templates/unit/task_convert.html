@@ -1,74 +1,78 @@
-{% extends "requester/base.html" %}
+{% extends "unit/base.html" %}
 
 {% block title %}Convert {{ service_request.request_number }} — {{ interface_id }}{% endblock %}
 
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Dashboard /</a>{% endblock %}
+{% block heading %}Convert service request to task{% endblock %}
+{% block subheading %}<p>Complete the task details for {{ service_request.request_number }}.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+{% endblock %}
+
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Task conversion · {{ interface_id }}</p>
-        <h1>Convert service request to task</h1>
-        <p class="page-description">Complete the task details for {{ service_request.request_number }}.</p>
-    </div>
-    <a class="button button-secondary" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
-</div>
-
-{% if error_message %}
-<p class="alert" role="alert">{{ error_message }}</p>
-{% endif %}
-
-<section class="panel" aria-labelledby="request-summary-heading">
-    <div class="panel-heading">
-        <div>
-            <p class="eyebrow">Incoming request</p>
-            <h2 id="request-summary-heading">{{ service_request.request_number }}</h2>
-        </div>
-        <span class="status-pill warning">{{ service_request.status }}</span>
-    </div>
-    <dl class="definition-list">
-        <dt>Job type</dt>
-        <dd>{{ service_request.job_type }}</dd>
-        <dt>Work category</dt>
-        <dd>{{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</dd>
-        <dt>Request details</dt>
-        <dd>{{ service_request.details }}</dd>
-        <dt>Location</dt>
-        <dd>{{ service_request.building.name }}, Room {{ service_request.room_number }}</dd>
-        <dt>Requester</dt>
-        <dd>{{ service_request.requester.full_name }}</dd>
-    </dl>
-</section>
-
-<section class="panel" aria-labelledby="task-form-heading">
-    <div class="panel-heading">
-        <div>
-            <p class="eyebrow">Task details</p>
-            <h2 id="task-form-heading">Schedule this work</h2>
-            <p class="muted">Priority is calculated automatically from urgency and cost class.</p>
-        </div>
-    </div>
-
-    <form method="post" novalidate>
+<div class="split">
+    <form class="wide form glass" method="post" novalidate aria-labelledby="task-form-heading">
         {% csrf_token %}
-        <div class="form-layout">
-            {% for field in form %}
-            <div class="field{% if field.name == 'description' or field.name == 'materials' %} full-width{% endif %}"{% if field.errors %} data-invalid="true"{% endif %}>
-                {{ field.label_tag }}
-                {{ field }}
-                {% for error in field.errors %}
-                <p class="field-error">{{ error }}</p>
-                {% endfor %}
+        <div class="panel-head">
+            <div>
+                <h2 id="task-form-heading">Schedule this work</h2>
+                <p>Priority is calculated automatically from urgency and cost class.</p>
             </div>
-            {% endfor %}
         </div>
+
+        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
         {% if form.non_field_errors %}
         {% for error in form.non_field_errors %}
-        <p class="field-error">{{ error }}</p>
+        <p class="field-error" role="alert">{{ error }}</p>
         {% endfor %}
         {% endif %}
+
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        {% endfor %}
+
         <div class="form-actions">
-            <button type="submit">Convert to task</button>
-            <a class="button button-secondary" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Convert to task</button>
         </div>
     </form>
-</section>
+
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="request-summary-heading">
+            <div class="panel-head">
+                <h2 id="request-summary-heading">{{ service_request.request_number }}</h2>
+                <span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span>
+            </div>
+            <dl class="facts">
+                <div>
+                    <dt>Job type</dt>
+                    <dd>{{ service_request.job_type }}</dd>
+                </div>
+                <div>
+                    <dt>Work category</dt>
+                    <dd>{{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</dd>
+                </div>
+                <div class="span-all">
+                    <dt>Request details</dt>
+                    <dd class="prose">{{ service_request.details }}</dd>
+                </div>
+                <div class="span-all">
+                    <dt>Location</dt>
+                    <dd>{{ service_request.building.name }}, Room {{ service_request.room_number }}</dd>
+                </div>
+                <div class="span-all">
+                    <dt>Requester</dt>
+                    <dd>{{ service_request.requester.full_name }}</dd>
+                </div>
+            </dl>
+        </section>
+    </aside>
+</div>
 {% endblock %}

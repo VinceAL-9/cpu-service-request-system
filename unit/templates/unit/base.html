@@ -1,27 +1,2 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Unit Staff Web Interface (IF-002){% endblock %}</title>
-</head>
-<body>
-    <header>
-        <h1>Unit Staff Web Interface (IF-002)</h1>
-        {% if request.user_account %}
-        <nav aria-label="Unit Staff Navigation">
-            <ul>
-                <li><a href="{% url 'unit:dashboard' %}">Task Dashboard</a></li>
-            </ul>
-            <form method="post" action="{% url 'core:logout' %}">
-                {% csrf_token %}
-                <button type="submit">Log Out</button>
-            </form>
-        </nav>
-        {% endif %}
-    </header>
-    <main>
-        {% block content %}{% endblock %}
-    </main>
-</body>
-</html>
+{% extends "core/app_base.html" %}
+{# Unit staff screens share the app shell in core/app_base.html. #}

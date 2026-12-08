@@ -1,7 +1,27 @@
+/* Standalone FMS Task Display (IF-004) styles.
+   Self-contained surface tokens prevent collisions with design-system.css. */
+
 .fms-display-page {
+    --display-canvas: #F4F6FB;
+    --display-surface: #FFFFFF;
+    --display-border: rgba(20, 24, 63, 0.14);
+    --display-shadow: 0 12px 32px rgba(20, 24, 63, 0.08);
+    --display-blue-soft: #E8EEFC;
+    --display-warning-soft: #FEF3C7;
+    --display-danger-soft: #FEE4E2;
+
     min-height: 100vh;
     padding: clamp(20px, 3vw, 48px);
-    background: var(--canvas);
+    background: var(--display-canvas);
+    color: var(--ink);
+}
+
+.fms-display-page .eyebrow {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
 }
 
 .fms-display-header {
@@ -28,13 +48,13 @@
 }
 
 #connection-state.online {
-    color: var(--success);
-    font-weight: 750;
+    color: var(--st-green);
+    font-weight: 700;
 }
 
 #connection-state.offline {
-    color: var(--danger);
-    font-weight: 750;
+    color: var(--st-red);
+    font-weight: 700;
 }
 
 .fms-display-content {
@@ -44,10 +64,10 @@
 
 .fms-task-panel {
     padding: clamp(18px, 2.5vw, 32px);
-    border: 1px solid var(--border);
+    border: 1px solid var(--display-border);
     border-radius: 20px;
-    background: var(--surface);
-    box-shadow: var(--shadow);
+    background: var(--display-surface);
+    box-shadow: var(--display-shadow);
 }
 
 .fms-task-panel-heading {
@@ -64,6 +84,18 @@
     font-size: clamp(21px, 2.5vw, 30px);
 }
 
+.fms-display-page .status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--display-blue-soft);
+    color: var(--navy);
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
 .fms-task-filters {
     display: grid;
     grid-template-columns: minmax(160px, 220px) minmax(0, 360px);
@@ -75,13 +107,28 @@
     display: none;
 }
 
+.fms-display-page .empty-state {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 20px 16px;
+    border-radius: 14px;
+    background: var(--display-canvas);
+    color: var(--muted);
+    font-size: 16px;
+}
+
+.fms-display-page .empty-state strong {
+    color: var(--ink);
+}
+
 .priority-badge {
     display: inline-flex;
     min-height: 28px;
     align-items: center;
     padding: 4px 10px;
     border-radius: 999px;
-    background: var(--blue-light);
+    background: var(--display-blue-soft);
     color: var(--navy);
     font-size: 13px;
     font-weight: 800;
@@ -89,13 +136,13 @@
 }
 
 .priority-badge.priority-3 {
-    background: var(--warning-soft);
-    color: var(--warning);
+    background: var(--display-warning-soft);
+    color: var(--st-amber);
 }
 
 .priority-badge.priority-4 {
-    background: var(--danger-soft);
-    color: var(--danger);
+    background: var(--display-danger-soft);
+    color: var(--st-red);
 }
 
 .fms-display-page .table-wrap {
@@ -103,16 +150,28 @@
     overflow: auto;
 }
 
+.fms-display-page table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
 .fms-display-page th,
 .fms-display-page td {
     padding: 16px 18px;
+    text-align: left;
     font-size: clamp(14px, 1.15vw, 18px);
+    border-bottom: 1px solid var(--display-border);
 }
 
 .fms-display-page th {
     position: sticky;
     top: 0;
     z-index: 1;
+    background: var(--display-surface);
+    color: var(--muted);
+    font-weight: 700;
+    border-bottom: 2px solid var(--display-border);
 }
 
 @media (max-width: 700px) {

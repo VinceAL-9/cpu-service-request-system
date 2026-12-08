@@ -3,61 +3,27 @@
 
 {% block title %}Unit Staff Sign In — IF-002{% endblock %}
 
+{% block hero %}
+<h1>Keep service requests moving.</h1>
+<p>Review prioritized tasks and coordinate your service unit's maintenance crew.</p>
+{% endblock %}
+
 {% block content %}
-<div class="auth-layout">
-    <section class="auth-intro" aria-label="Unit operations">
-        <div>
-            <a class="brand" href="{% url 'core:home' %}">
-                <span class="brand-mark" aria-hidden="true">CPU</span>
-                <span class="brand-copy">CPU Service Desk<small>Facilities services</small></span>
-            </a>
-            <p class="eyebrow eyebrow-accent">Unit operations · IF-002</p>
-            <h1>Keep service requests moving.</h1>
-            <p>Review prioritized tasks and coordinate your service unit's maintenance crew.</p>
-        </div>
-        <p class="auth-note">Authorized Unit Secretaries and Supervisors only.</p>
-    </section>
-    <section class="auth-card-wrap" aria-labelledby="unit-login-heading">
-        <div class="auth-card">
-            <p class="eyebrow">Unit staff access</p>
-            <h2 id="unit-login-heading">Sign in</h2>
-            <p class="muted">Use your Supervisor ID and 15-character passcode.</p>
-            {% if error_message %}
-            <p class="alert" role="alert">{{ error_message }}</p>
-            {% endif %}
-            <form method="post" action="{% url 'unit:login' %}" data-unit-login-form>
-                {% csrf_token %}
-                <div class="field">
-                    <label for="{{ form.login_id.id_for_label }}">Supervisor ID</label>
-                    <input
-                        id="{{ form.login_id.id_for_label }}"
-                        name="{{ form.login_id.html_name }}"
-                        type="text"
-                        maxlength="20"
-                        autocomplete="username"
-                        value="{{ form.login_id.value|default_if_none:'' }}"
-                        required
-                    >
-                </div>
-                <div class="field">
-                    <label for="{{ form.passcode.id_for_label }}">15-character passcode</label>
-                    <input
-                        id="{{ form.passcode.id_for_label }}"
-                        name="{{ form.passcode.html_name }}"
-                        type="password"
-                        maxlength="15"
-                        autocomplete="current-password"
-                        required
-                    >
-                </div>
-                <p id="unit-login-status" class="muted" aria-live="polite"></p>
-                <div class="form-actions"><button type="submit">Sign in to unit</button></div>
-            </form>
-            <nav class="auth-links" aria-label="Other sign-in options">
-                <a href="{% url 'core:login' %}">Other account types</a>
-            </nav>
-        </div>
-    </section>
-</div>
+<h2 id="auth-heading">Unit staff log in</h2>
+<p class="lede">Use your Supervisor ID and 15-character passcode.</p>
+<form method="post" action="{% url 'unit:login' %}" data-unit-login-form>
+    {% csrf_token %}
+    <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
+        <label for="{{ form.login_id.id_for_label }}">Supervisor ID</label>
+        <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20" autocomplete="username" value="{{ form.login_id.value|default_if_none:'' }}"{% if error_message %} aria-invalid="true" aria-describedby="login-error"{% endif %} required>
+    </div>
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="15-character passcode" maxlength=15 describedby=error_message|yesno:"login-error," invalid=error_message %}
+    {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
+    <p id="unit-login-status" class="hint" aria-live="polite"></p>
+    <button class="btn btn-gold btn-lg btn-block" type="submit">Sign in to unit</button>
+</form>
+<p class="auth-links">
+    <a href="{% url 'core:login' %}">Other account types</a>
+</p>
 <script src="{% static 'js/unit-login.js' %}" defer></script>
 {% endblock %}
