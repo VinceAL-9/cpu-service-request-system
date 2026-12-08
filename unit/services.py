@@ -11,7 +11,14 @@ from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 
 from core.approvals import forward_over_budget_task_to_vpa
-from core.models import AuditLogEntry, ServiceRequest, Task, ServiceRequest, Unit, UserAccount
+from core.models import (
+    AuditLogEntry,
+    ServiceRequest,
+    Task,
+    ServiceRequest,
+    Unit,
+    UserAccount,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +133,7 @@ def derive_priority_level(urgency: str | None, cost_class: str | None) -> int:
 
     return PRIORITY_MATRIX[(normalized_urgency, normalized_cost_class)]
 
+
 # FR-023: display order of the dashboard groups.
 REQUEST_STATUS_ORDER: tuple[str, ...] = (
     ServiceRequest.Status.SUBMITTED,
@@ -179,9 +187,7 @@ def list_unit_tasks(user: UserAccount) -> QuerySet[Task]:
 
     return (
         Task.objects.select_related(
-            
             "request", "request__requester", "request__office", "request__building"
-        
         )
         .filter(request__unit=unit)
         .order_by("-priority_level", "planned_start", "task_id")
@@ -195,9 +201,7 @@ def list_unit_service_requests(user: UserAccount) -> QuerySet[ServiceRequest]:
         return ServiceRequest.objects.none()
 
     return (
-        ServiceRequest.objects.select_related(
-            "requester", "office", "building", "unit"
-        )
+        ServiceRequest.objects.select_related("requester", "office", "building", "unit")
         .filter(unit=unit, status=ServiceRequest.Status.SUBMITTED)
         .order_by("submitted_at", "request_id")
     )
@@ -209,9 +213,7 @@ def get_unit_service_request(
 ) -> ServiceRequest:
     """Fetch a Service Request while enforcing Unit-level ownership."""
     service_request = (
-        ServiceRequest.objects.select_related(
-            "requester", "office", "building", "unit"
-        )
+        ServiceRequest.objects.select_related("requester", "office", "building", "unit")
         .filter(request_id=request_id)
         .first()
     )
@@ -294,7 +296,10 @@ def _forward_to_vpa_or_log_failure(
             service_request=service_request,
         ) from exc
 
+
 """Shared budget routing logic for FR-026 and FR-027"""
+
+
 def determine_task_budget_status(
     *,
     estimated_total_cost: Decimal,
@@ -302,12 +307,13 @@ def determine_task_budget_status(
 ) -> Task.Status:
     """Determine initial task status from validated costs (FR-026, FR-027)."""
 
-    #Within or equal to budget (FR-027).
+    # Within or equal to budget (FR-027).
     if estimated_total_cost <= budget_limit:
         return Task.Status.PENDING
 
-    #Exceeds budget (FR-026).
+    # Exceeds budget (FR-026).
     return Task.Status.AWAITING_APPROVAL
+
 
 def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
     """Evaluate a task against its unit's budget limit and forward to VPA if exceeded (FR-026)."""
@@ -323,7 +329,7 @@ def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
         with transaction.atomic():
             locked_task = (
                 Task.objects.select_for_update()
-                .select_related("request", "request__unit")
+                .select_related("request")
                 .get(task_id=task.task_id)
             )
             locked_request = locked_task.request
@@ -332,13 +338,13 @@ def forward_over_budget_task(*, actor: UserAccount, task: Task) -> Task:
                     "Unit staff may only manage requests routed to their own unit."
                 )
 
-            #Shared budget evaluation (FR-026, FR-027).
+            # Shared budget evaluation (FR-026, FR-027).
             budget_status = determine_task_budget_status(
                 estimated_total_cost=locked_task.estimated_total_cost,
                 budget_limit=unit.budget_limit,
             )
 
-            #Skip VPA forwarding and preserve the existing task status.
+            # Skip VPA forwarding and preserve the existing task status.
             if budget_status == Task.Status.PENDING:
                 return locked_task
 
@@ -528,10 +534,8 @@ def record_task_for_request(
     exceeds_budget = initial_task_status == Task.Status.AWAITING_APPROVAL
     try:
         with transaction.atomic():
-            locked_request = (
-                ServiceRequest.objects.select_for_update()
-                .select_related("unit")
-                .get(request_id=service_request.request_id)
+            locked_request = ServiceRequest.objects.select_for_update().get(
+                request_id=service_request.request_id
             )
             if locked_request.unit_id != unit.unit_id:
                 raise PermissionError(
