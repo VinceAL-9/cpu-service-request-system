@@ -4,8 +4,7 @@
 {% block title %}Unit Staff Dashboard — {{ interface_id }}{% endblock %}
 
 {% block heading %}Welcome, {{ user_account.full_name|first_name }}{% endblock %}
-{% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock
-%}
+{% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
 {% block actions %}
 <a class="btn btn-gold" href="{% url 'crew:dashboard' %}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -19,20 +18,31 @@
 {% endblock %}
 
 {% block content %}
-<div class="page-heading">
-    <div>
-        <p class="eyebrow">Unit operations · {{ interface_id }}</p>
-        <h1>Unit staff dashboard</h1>
-        <p class="page-description">Review incoming requests, prioritize current tasks, and check your maintenance crew.
-        </p>
-        {% if unit %}
-        <section class="tally" aria-label="Your unit">
-            <div class="tally-item">
-                <span class="tally-k">Budget limit</span>
-                <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
-            </div>
-            <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
+    <div class="page-heading">
+        <div>
+            <p class="eyebrow">Unit operations · {{ interface_id }}</p>
+            <h1>Unit staff dashboard</h1>
+            <p class="page-description">Review incoming requests, prioritize current tasks, and check your maintenance crew.</p>
+        </div>
+        <a class="button" href="{% url 'crew:dashboard' %}">View crew roster</a>
     </div>
+
+    {% if unit %}
+    <section class="tally" aria-label="Your unit">
+        <div class="tally-item">
+            <span class="tally-k">Budget limit</span>
+            <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+        </div>
+        <div class="tally-item">
+            <span class="tally-k">Supervisor</span>
+            <span class="tally-v is-text">{{ unit.supervisor.full_name }}</span>
+        </div>
+        <div class="tally-item">
+            <span class="tally-k">Secretary</span>
+            <span class="tally-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
+        </div>
+    </section>
+    {% endif %}
 
     <section class="panel" aria-labelledby="unit-overview-heading">
         <div class="panel-heading">
@@ -40,16 +50,8 @@
                 <h2 id="unit-overview-heading">Your service unit</h2>
                 <p class="muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
             </div>
-            <div class="tally-item">
-                <span class="tally-k">Supervisor</span>
-                <span class="tally-v is-text">{{ unit.supervisor.full_name }}</span>
-            </div>
-            <div class="tally-item">
-                <span class="tally-k">Secretary</span>
-                <span class="tally-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not
-                    assigned{% endif %}</span>
-            </div>
-            {% if unit %}
+        </div>
+        {% if unit %}
             <form method="post" action="{% url 'crew:create_task_display_link' %}" class="form-actions">
                 {% csrf_token %}
                 <button type="submit">Open FMS task display</button>
@@ -104,9 +106,7 @@
                     <tr>
                         <td>{{ service_request.request_number }}</td>
                         <td>{{ service_request.get_job_type_display }}</td>
-                        <td>{% if service_request.work_category == "Others" and service_request.other_category_text %}{{
-                            service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display
-                            }}{% endif %}</td>
+                        <td>{% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</td>
                         <td>{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
                         <td>{{ service_request.submitted_at|date:"Y-m-d" }}</td>
                     </tr>
@@ -133,8 +133,7 @@
                 <h2 id="incoming-requests-heading">Incoming service requests</h2>
                 <p class="muted">Convert submitted requests routed to your unit into scheduled tasks.</p>
             </div>
-            <span class="status-pill">{{ service_requests|length }} request{{ service_requests|length|pluralize
-                }}</span>
+            <span class="status-pill">{{ service_requests|length }} request{{ service_requests|length|pluralize }}</span>
         </div>
         {% if service_requests %}
         <div class="table-wrap">
@@ -227,37 +226,10 @@
         {% endif %}
     </section>
 
-    <div class="split">
-        <section class="wide panel glass" aria-labelledby="intake-heading">
-            <div class="panel-head">
-                <h2 id="intake-heading">Incoming requests</h2>
-            </div>
-            <div class="empty">
-                <strong>Request intake is not available here yet</strong>
-                <p>Request intake and task management pages are not yet available in this interface. Crew records are
-                    ready in Crew members.</p>
-            </div>
-        </section>
-        <aside class="narrow">
-            <section class="side-card glass" aria-labelledby="guidance-heading">
-                <h2 id="guidance-heading">Request guidance</h2>
-                <p class="muted">{{ unit.request_form_details }}</p>
-                <p class="hint">Signed in as {{ user_account.full_name }}, {{ user_account.role }}.</p>
-            </section>
-        </aside>
-    </div>
-    {% else %}
-    <section class="panel glass" aria-labelledby="no-unit-heading">
-        <div class="empty">
-            <strong id="no-unit-heading">No unit is assigned to this account</strong>
-            <p>Ask the Office of the VPA to link your account to a service unit.</p>
-        </div>
-    </section>
-    {% endif %}
     <section class="panel" aria-labelledby="crew-access-heading">
         <p class="eyebrow">Team directory</p>
         <h2 id="crew-access-heading">Maintenance crew</h2>
         <p class="muted">Review crew availability and details for your unit.</p>
         <a class="button button-secondary" href="{% url 'crew:dashboard' %}">Open crew roster</a>
     </section>
-    {% endblock %}
+{% endblock %}
