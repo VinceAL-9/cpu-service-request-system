@@ -26,7 +26,7 @@ cpu-service-request-system/
 ├── core/                   # Shared domain foundation (models, auth/RBAC, middleware, entry routes)
 │   ├── migrations/         # Database migrations (0001_initial.py)
 │   ├── models.py           # 11-entity SRS data schema
-│   ├── auth.py             # Shared session auth, RBAC guards, and audit logging
+│   ├── auth.py             # Shared session auth, Unit login cooldown, RBAC, and audit logging
 │   ├── middleware.py       # UserAccountSessionMiddleware
 │   ├── responses.py        # Shared HTTP response helpers
 │   ├── forms.py            # Shared LoginForm
@@ -44,10 +44,11 @@ cpu-service-request-system/
 │   └── tests.py            # TC-002 VPA authentication & isolation tests
 ├── unit/                   # Unit Secretary/Supervisor user-class application (IF-002, "/unit/")
 │   ├── apps.py
-│   ├── services.py
-│   ├── views.py            # unit_dashboard_view
-│   ├── urls.py
-│   └── tests.py
+│   ├── forms.py            # Unit staff login form
+│   ├── services.py         # Unit-scoped task services
+│   ├── views.py            # unit_login_view, unit_dashboard_view
+│   ├── urls.py             # Unit staff sign-in ("/unit/login/") and dashboard
+│   └── tests.py            # Unit login, dashboard, and task service tests
 ├── requester/              # Requester user-class application (IF-003, "/requester/")
 │   ├── apps.py
 │   ├── services.py
@@ -113,6 +114,39 @@ uv run python manage.py showmigrations core
 uv run python manage.py test
 uv run python manage.py runserver
 ```
+
+Unit Secretaries and Supervisors sign in at `/unit/login/` with their account ID and
+15-character passcode. Successful sign-in opens the existing unit operations dashboard at
+`/unit/`; failed attempts trigger a five-second cooldown. The shared `/login/` route also
+uses the Unit authentication policy for linked unit accounts.
+
+## Passcode Security
+
+Passcode rules are enforced on the server for every registration and login route:
+
+- VPA accounts require exactly 20 characters.
+- Unit Secretary/Supervisor accounts require exactly 15 characters.
+- Requester accounts require exactly 15 characters.
+
+When an account is created, the submitted passcode is converted by
+`core.auth.hash_passcode` into a salted Django cryptographic hash before it is saved in
+`UserAccount.passcode_hash`. During login, the system checks the entered length for the
+account's role and then verifies the passcode with the stored hash; it never compares or
+stores the plaintext value. The shared `/login/` route now applies the same role-specific
+length policy as the dedicated VPA, Unit, and Requester portals.
+
+This protects the whole authentication flow: invalid-length passcodes cannot be used to
+log in, and a database inspection exposes only salted hashes rather than usable credentials.
+
+### Files changed for this requirement
+
+| File | Why it changed |
+| :--- | :--- |
+| `core/auth.py` | Added the shared role-to-length policy and enforced it in the shared login authenticator before checking the stored hash. |
+| `README.md` | Records the behavior and the security impact in plain language for future maintainers. |
+
+The dedicated role services already use the same hashing helper and already validate their
+own lengths, so no database migration or CSS change is needed for this incremental update.
 
 ---
 

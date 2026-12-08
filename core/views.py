@@ -1,18 +1,20 @@
 """Shared authentication and entry-point views for all user classes."""
 
+from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from core.auth import (
     authenticate_user,
+    authenticate_unit_staff,
     get_role_home_url,
     login_user,
     logout_user,
 )
 from core.forms import LoginForm
 from core.models import UserAccount
-from core.responses import plain_text_response
 
 
 @require_GET
@@ -32,18 +34,60 @@ def login_view(request: HttpRequest) -> HttpResponse:
         return redirect(get_role_home_url(existing_user.role))
 
     if request.method == "GET":
-        return plain_text_response("Login", status=200, never_cache=True)
+        response = render(
+            request,
+            "core/login.html",
+            {"form": LoginForm(), "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
 
     form = LoginForm(request.POST)
     if not form.is_valid():
-        return plain_text_response("Invalid login request.", status=400, never_cache=False)
+        return render(
+            request,
+            "core/login.html",
+            {"form": form, "error_message": "Invalid login request."},
+            status=400,
+        )
+
+    unit_staff = UserAccount.objects.filter(
+        login_id=form.cleaned_data["login_id"],
+        role=UserAccount.Role.UNIT_STAFF,
+        unit__isnull=False,
+    ).exists()
+    if unit_staff:
+        result = authenticate_unit_staff(
+            login_id=form.cleaned_data["login_id"],
+            passcode=form.cleaned_data["passcode"],
+            path=request.path,
+        )
+        if result.authenticated and result.user is not None:
+            login_user(request, result.user)
+            messages.success(request, "Signed in successfully.")
+            return redirect(get_role_home_url(result.user.role))
+
+        response = render(
+            request,
+            "core/login.html",
+            {"form": form, "error_message": "Invalid credentials."},
+            status=401,
+        )
+        add_never_cache_headers(response)
+        return response
 
     user = authenticate_user(
         login_id=form.cleaned_data["login_id"],
         passcode=form.cleaned_data["passcode"],
     )
     if user is None:
-        return plain_text_response("Invalid credentials.", status=401, never_cache=False)
+        return render(
+            request,
+            "core/login.html",
+            {"form": form, "error_message": "Invalid credentials."},
+            status=401,
+        )
 
     login_user(request, user)
     return redirect(get_role_home_url(user.role))

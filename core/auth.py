@@ -2,14 +2,19 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import wraps
+import hashlib
 import logging
+import math
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.shortcuts import redirect
 from django.urls import reverse
+from django.utils import timezone
 
 from core.models import AuditLogEntry, UserAccount
 
@@ -19,6 +24,25 @@ SESSION_USER_ID_KEY = "user_account_id"
 ACCESS_DENIED_MESSAGE = "Access denied."
 _DUMMY_PASSCODE_HASH = make_password("dummy-passcode-for-timing-parity")
 
+UNIT_STAFF_PASSCODE_LENGTH: int = getattr(settings, "UNIT_STAFF_PASSCODE_LENGTH", 15)
+UNIT_STAFF_COOLDOWN_SECONDS: int = getattr(settings, "UNIT_STAFF_COOLDOWN_SECONDS", 5)
+UNIT_STAFF_COOLDOWN_CACHE_TTL: int = getattr(settings, "UNIT_STAFF_COOLDOWN_CACHE_TTL", 60)
+UNIT_STAFF_INVALID_CREDENTIALS_MESSAGE = (
+    "Invalid supervisor ID or passcode. Please wait {seconds} seconds before trying again."
+)
+_UNIT_STAFF_COOLDOWN_CACHE_PREFIX = "unit_staff_login_cooldown"
+
+
+def _passcode_length_for_role(role: str) -> int | None:
+    """Return the configured exact passcode length for a UserAccount role."""
+    role_lengths = {
+        UserAccount.Role.VPA: getattr(settings, "VPA_PASSCODE_LENGTH", 20),
+        UserAccount.Role.UNIT_STAFF: getattr(settings, "UNIT_STAFF_PASSCODE_LENGTH", 15),
+        UserAccount.Role.REQUESTER: getattr(settings, "REQUESTER_PASSCODE_LENGTH", 15),
+    }
+    configured_length = role_lengths.get(role)
+    return int(configured_length) if configured_length is not None else None
+
 
 @dataclass(frozen=True, slots=True)
 class RoleScreen:
@@ -27,6 +51,17 @@ class RoleScreen:
     interface_id: str
     name: str
     url_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class UnitStaffAuthResult:
+    """Outcome of a Unit Secretary or Supervisor login attempt."""
+
+    authenticated: bool
+    user: UserAccount | None
+    cooldown_remaining_seconds: int
+    error_code: str
+    message: str
 
 
 DEFAULT_ROLE_INTERFACES: dict[str, tuple[dict[str, str], ...]] = {
@@ -71,10 +106,172 @@ def verify_dummy_passcode(raw_passcode: str = "invalid") -> None:
     check_password(raw_passcode or "invalid", _DUMMY_PASSCODE_HASH)
 
 
+def _get_unit_staff_passcode_length() -> int:
+    return int(getattr(settings, "UNIT_STAFF_PASSCODE_LENGTH", UNIT_STAFF_PASSCODE_LENGTH))
+
+
+def _get_unit_staff_cooldown_seconds() -> int:
+    return int(getattr(settings, "UNIT_STAFF_COOLDOWN_SECONDS", UNIT_STAFF_COOLDOWN_SECONDS))
+
+
+def _get_unit_staff_cooldown_cache_ttl() -> int:
+    return int(
+        getattr(settings, "UNIT_STAFF_COOLDOWN_CACHE_TTL", UNIT_STAFF_COOLDOWN_CACHE_TTL)
+    )
+
+
+def _unit_staff_cooldown_cache_key(account_key: str) -> str:
+    return f"{_UNIT_STAFF_COOLDOWN_CACHE_PREFIX}:{account_key}"
+
+
+def get_unit_staff_cooldown_remaining(account_key: str) -> int:
+    """Return whole seconds remaining in an active Unit staff login cooldown, or 0."""
+    cache_key = _unit_staff_cooldown_cache_key(account_key)
+    cooldown_until: datetime | None = cache.get(cache_key)
+    if cooldown_until is None:
+        return 0
+
+    remaining_seconds = (cooldown_until - timezone.now()).total_seconds()
+    if remaining_seconds <= 0:
+        cache.delete(cache_key)
+        return 0
+    return max(1, math.ceil(remaining_seconds))
+
+
+def trigger_unit_staff_cooldown(account_key: str) -> int:
+    """Start the configured login cooldown for a Unit staff account key."""
+    cooldown_seconds = _get_unit_staff_cooldown_seconds()
+    cache.set(
+        _unit_staff_cooldown_cache_key(account_key),
+        timezone.now() + timedelta(seconds=cooldown_seconds),
+        timeout=_get_unit_staff_cooldown_cache_ttl(),
+    )
+    return cooldown_seconds
+
+
+def clear_unit_staff_cooldown(account_key: str) -> None:
+    """Clear any stored Unit staff cooldown state."""
+    cache.delete(_unit_staff_cooldown_cache_key(account_key))
+
+
+def _unit_staff_account_key(login_id: str, user: UserAccount | None) -> str:
+    if user is not None:
+        return str(user.user_id)
+    digest = hashlib.sha256(login_id.casefold().encode("utf-8")).hexdigest()
+    return f"missing:{digest}"
+
+
+def _failed_unit_staff_authentication(
+    *,
+    user: UserAccount | None,
+    account_key: str,
+    path: str,
+    error_code: str,
+) -> UnitStaffAuthResult:
+    cooldown_seconds = trigger_unit_staff_cooldown(account_key)
+    if user is not None:
+        record_denied_access(
+            user=user,
+            path=path,
+            method="POST",
+            reason=f"Unit staff login failed: {error_code}.",
+        )
+    return UnitStaffAuthResult(
+        authenticated=False,
+        user=None,
+        cooldown_remaining_seconds=cooldown_seconds,
+        error_code=error_code,
+        message=UNIT_STAFF_INVALID_CREDENTIALS_MESSAGE.format(seconds=cooldown_seconds),
+    )
+
+
+def authenticate_unit_staff(
+    *,
+    login_id: str,
+    passcode: str,
+    path: str = "/unit/login/",
+) -> UnitStaffAuthResult:
+    """Authenticate active, unit-linked Unit staff with a 15-character passcode and cooldown."""
+    passcode_length = _get_unit_staff_passcode_length()
+    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
+    user = (
+        UserAccount.objects.select_related("unit", "office")
+        .filter(
+            login_id=normalized_login_id,
+            role=UserAccount.Role.UNIT_STAFF,
+            unit__isnull=False,
+        )
+        .first()
+        if normalized_login_id
+        else None
+    )
+    account_key = _unit_staff_account_key(normalized_login_id, user)
+
+    remaining = get_unit_staff_cooldown_remaining(account_key)
+    if remaining > 0:
+        logger.warning(
+            "Unit staff login blocked by active cooldown",
+            extra={
+                "cooldown_remaining_seconds": remaining,
+                "path": path,
+            },
+        )
+        return UnitStaffAuthResult(
+            authenticated=False,
+            user=None,
+            cooldown_remaining_seconds=remaining,
+            error_code="cooldown_active",
+            message=f"Too many attempts. Please wait {remaining} second(s) before trying again.",
+        )
+
+    if not normalized_login_id or not isinstance(passcode, str) or len(passcode) != passcode_length:
+        verify_dummy_passcode(passcode if isinstance(passcode, str) and passcode else "invalid")
+        return _failed_unit_staff_authentication(
+            user=user,
+            account_key=account_key,
+            path=path,
+            error_code="invalid_length",
+        )
+
+    if user is None:
+        verify_dummy_passcode(passcode)
+        return _failed_unit_staff_authentication(
+            user=None,
+            account_key=account_key,
+            path=path,
+            error_code="invalid_credentials",
+        )
+
+    if not verify_passcode(passcode, user.passcode_hash):
+        return _failed_unit_staff_authentication(
+            user=user,
+            account_key=account_key,
+            path=path,
+            error_code="invalid_credentials",
+        )
+
+    if not user.is_active or user.account_status != UserAccount.AccountStatus.ACTIVE:
+        return _failed_unit_staff_authentication(
+            user=user,
+            account_key=account_key,
+            path=path,
+            error_code="account_inactive",
+        )
+
+    clear_unit_staff_cooldown(account_key)
+    return UnitStaffAuthResult(
+        authenticated=True,
+        user=user,
+        cooldown_remaining_seconds=0,
+        error_code="",
+        message="",
+    )
+
+
 def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
     """Authenticate an active, approved UserAccount by login_id and passcode."""
-    normalized_login_id = login_id.strip()
-    if not normalized_login_id or not passcode:
+    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
+    if not normalized_login_id or not isinstance(passcode, str) or not passcode:
         verify_dummy_passcode("invalid")
         return None
 
@@ -84,6 +281,11 @@ def authenticate_user(login_id: str, passcode: str) -> UserAccount | None:
         .first()
     )
     if user is None:
+        verify_dummy_passcode(passcode)
+        return None
+
+    expected_length = _passcode_length_for_role(user.role)
+    if expected_length is None or len(passcode) != expected_length:
         verify_dummy_passcode(passcode)
         return None
 

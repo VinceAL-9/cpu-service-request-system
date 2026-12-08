@@ -4,14 +4,20 @@ import ast
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.http import HttpRequest, HttpResponse
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+
+from core.approvals import (
+    forward_over_budget_task_to_vpa,
+    list_over_budget_requests_for_vpa,
+)
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -57,10 +63,14 @@ class ApplicationIsolationBoundaryTests(SimpleTestCase):
         for app_name in sorted(USER_CLASS_APPS):
             forbidden = USER_CLASS_APPS - {app_name}
             app_dir = base_dir / app_name
-            self.assertTrue(app_dir.is_dir(), f"Missing user-class app directory: {app_name}")
+            self.assertTrue(
+                app_dir.is_dir(), f"Missing user-class app directory: {app_name}"
+            )
 
             for py_file in sorted(app_dir.rglob("*.py")):
-                with self.subTest(app=app_name, file=str(py_file.relative_to(base_dir))):
+                with self.subTest(
+                    app=app_name, file=str(py_file.relative_to(base_dir))
+                ):
                     imports = _extract_top_level_imports(py_file)
                     violations = imports & forbidden
                     self.assertEqual(
@@ -226,14 +236,16 @@ class RoleBasedAccessControlTC001Tests(TestCase):
     """TC-001: Role-isolated screens and cross-role Access denied enforcement over HTTPS."""
 
     def setUp(self) -> None:
-        self.passcode = "SecurePass#2026"
-        passcode_hash = hash_passcode(self.passcode)
+        self.requester_passcode = "SecurePass#2026"
+        self.passcode = self.requester_passcode
+        self.unit_passcode = "UnitPass#202601"
+        self.vpa_passcode = "Vpa#2026!SecurePassX"
 
         self.office = Office.objects.create(name="Office of the Registrar")
         self.requester = UserAccount.objects.create(
             login_id="req_tc001",
             full_name="Ana Cruz",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.requester_passcode),
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -242,15 +254,22 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.unit_staff = UserAccount.objects.create(
             login_id="unit_tc001",
             full_name="Benito Ramos",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.unit_passcode),
             role=UserAccount.Role.UNIT_STAFF,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
         )
+        self.unit = Unit.objects.create(
+            name="TC-001 Maintenance Unit",
+            request_form_details="Facilities service requests.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
         self.vpa = UserAccount.objects.create(
             login_id="vpa_tc001",
             full_name="Clara Villanueva",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.vpa_passcode),
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -263,11 +282,17 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.vpa_url = reverse("vpa:dashboard")
 
     def _https_login(self, login_id: str, passcode: str | None = None) -> HttpResponse:
+        if passcode is None:
+            passcode = {
+                self.requester.login_id: self.requester_passcode,
+                self.unit_staff.login_id: self.unit_passcode,
+                self.vpa.login_id: self.vpa_passcode,
+            }.get(login_id, self.requester_passcode)
         return self.client.post(
             self.login_url,
             data={
                 "login_id": login_id,
-                "passcode": passcode if passcode is not None else self.passcode,
+                "passcode": passcode,
             },
             secure=True,
             headers={"X-Forwarded-Proto": "https"},
@@ -276,8 +301,20 @@ class RoleBasedAccessControlTC001Tests(TestCase):
     def test_tc001_login_renders_only_role_designated_screen_over_https(self) -> None:
         cases = [
             (self.vpa.login_id, self.vpa_url, "/vpa/", "IF-001", ("IF-002", "IF-003")),
-            (self.unit_staff.login_id, self.unit_url, "/unit/", "IF-002", ("IF-001", "IF-003")),
-            (self.requester.login_id, self.requester_url, "/requester/", "IF-003", ("IF-001", "IF-002")),
+            (
+                self.unit_staff.login_id,
+                self.unit_url,
+                "/unit/",
+                "IF-002",
+                ("IF-001", "IF-003"),
+            ),
+            (
+                self.requester.login_id,
+                self.requester_url,
+                "/requester/",
+                "IF-003",
+                ("IF-001", "IF-002"),
+            ),
         ]
         for login_id, expected_url, expected_path, expected_if, forbidden_ifs in cases:
             with self.subTest(login_id=login_id, expected_if=expected_if):
@@ -293,7 +330,9 @@ class RoleBasedAccessControlTC001Tests(TestCase):
                     headers={"X-Forwarded-Proto": "https"},
                 )
                 self.assertEqual(screen_response.status_code, 200)
-                self.assertIn("no-store", screen_response.headers.get("Cache-Control", ""))
+                self.assertIn(
+                    "no-store", screen_response.headers.get("Cache-Control", "")
+                )
                 body = screen_response.content.decode("utf-8")
                 self.assertIn(expected_if, body)
                 for forbidden_if in forbidden_ifs:
@@ -323,7 +362,9 @@ class RoleBasedAccessControlTC001Tests(TestCase):
                         headers={"X-Forwarded-Proto": "https"},
                     )
                     self.assertEqual(response.status_code, 403)
-                    self.assertEqual(response.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                    self.assertEqual(
+                        response.content.decode("utf-8"), ACCESS_DENIED_MESSAGE
+                    )
 
                     after_logs = AuditLogEntry.objects.filter(
                         action=AuditLogEntry.Action.DENIED_ACCESS,
@@ -343,7 +384,9 @@ class RoleBasedAccessControlTC001Tests(TestCase):
                 self.assertEqual(response.status_code, 302)
                 self.assertEqual(response["Location"], self.login_url)
 
-    def test_authentication_rejects_invalid_pending_rejected_and_inactive_accounts(self) -> None:
+    def test_authentication_rejects_invalid_pending_rejected_and_inactive_accounts(
+        self,
+    ) -> None:
         pending_user = UserAccount.objects.create(
             login_id="pend001",
             full_name="Pending User",
@@ -367,8 +410,12 @@ class RoleBasedAccessControlTC001Tests(TestCase):
             is_active=False,
         )
 
-        self.assertEqual(self._https_login(self.requester.login_id, "WrongPass!").status_code, 401)
-        self.assertEqual(self._https_login("unknown_user", self.passcode).status_code, 401)
+        self.assertEqual(
+            self._https_login(self.requester.login_id, "WrongPass!").status_code, 401
+        )
+        self.assertEqual(
+            self._https_login("unknown_user", self.passcode).status_code, 401
+        )
 
         for blocked in (pending_user, rejected_user, inactive_user):
             with self.subTest(login_id=blocked.login_id):
@@ -388,8 +435,12 @@ class RoleBasedAccessControlTC001Tests(TestCase):
         self.assertEqual(login_resp.status_code, 302)
         self.assertNotEqual(self.client.session.session_key, old_session_key)
 
-        self.assertEqual(self.client.get(self.home_url, secure=True)["Location"], self.requester_url)
-        self.assertEqual(self.client.get(self.login_url, secure=True)["Location"], self.requester_url)
+        self.assertEqual(
+            self.client.get(self.home_url, secure=True)["Location"], self.requester_url
+        )
+        self.assertEqual(
+            self.client.get(self.login_url, secure=True)["Location"], self.requester_url
+        )
 
         self.requester.is_active = False
         self.requester.save(update_fields=["is_active"])
@@ -413,4 +464,180 @@ class RoleBasedAccessControlTC001Tests(TestCase):
             role_required()(dummy_view)
 
         with self.assertRaises(ValueError):
-            role_required("Student")(dummy_view)  # type: ignore[arg-type]
+            role_required("Student")(dummy_view)
+
+
+class OverBudgetApprovalQueueTests(TestCase):
+    """Unit tests for core.approvals over-budget queue listing and VPA forwarding (FR-026)."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("CoreTestPass#26")
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_core_26",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_core_26",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.active_vpa = UserAccount.objects.create(
+            login_id="vpa_core_active",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.inactive_vpa = UserAccount.objects.create(
+            login_id="vpa_core_inactive",
+            full_name="Retired VPA",
+            passcode_hash=hash_passcode("VpaPasscode#20265678"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=False,
+        )
+
+    def _create_pair(
+        self,
+        *,
+        request_number: str,
+        request_status: str,
+        task_status: str,
+        cost: Decimal = Decimal("150000.00"),
+    ) -> tuple[ServiceRequest, Task]:
+        req = ServiceRequest.objects.create(
+            request_number=request_number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Over-budget roof repair details.",
+            room_number="301",
+            status=request_status,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description="Roof repair task",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=cost,
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 10),
+            status=task_status,
+            request=req,
+        )
+        return req, task
+
+    def test_list_over_budget_requests_for_vpa_filters_exact_pair(self) -> None:
+        matching_req, _ = self._create_pair(
+            request_number="SR-2026-80001",
+            request_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+        )
+        self._create_pair(
+            request_number="SR-2026-80002",
+            request_status=ServiceRequest.Status.SUBMITTED,
+            task_status=Task.Status.PENDING,
+        )
+        self._create_pair(
+            request_number="SR-2026-80003",
+            request_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.PENDING,
+        )
+
+        queued = list(list_over_budget_requests_for_vpa())
+        self.assertEqual(queued, [matching_req])
+
+    def test_forward_over_budget_task_to_vpa_notifies_active_vpas_only(self) -> None:
+        req, task = self._create_pair(
+            request_number="SR-2026-80004",
+            request_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+            cost=Decimal("125500.50"),
+        )
+
+        notifications = forward_over_budget_task_to_vpa(service_request=req, task=task)
+
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0].user, self.active_vpa)
+        self.assertEqual(notifications[0].request, req)
+        self.assertIn("SR-2026-80004", notifications[0].message)
+        self.assertIn(f"Task #{task.task_id}", notifications[0].message)
+        self.assertIn("125500.50", notifications[0].message)
+        self.assertLessEqual(len(notifications[0].message), 200)
+        self.assertFalse(
+            Notification.objects.filter(user=self.inactive_vpa, request=req).exists()
+        )
+
+    def test_forward_over_budget_task_to_vpa_rejects_invalid_state_or_mismatch(
+        self,
+    ) -> None:
+        req_ok, task_ok = self._create_pair(
+            request_number="SR-2026-80005",
+            request_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+        )
+        req_pending, task_pending = self._create_pair(
+            request_number="SR-2026-80006",
+            request_status=ServiceRequest.Status.SUBMITTED,
+            task_status=Task.Status.PENDING,
+        )
+
+        with self.assertRaises(ValueError):
+            forward_over_budget_task_to_vpa(
+                service_request=req_pending, task=task_pending
+            )
+
+        with self.assertRaises(ValueError):
+            forward_over_budget_task_to_vpa(service_request=req_ok, task=task_pending)
+
+        unsaved_req = ServiceRequest(
+            request_number="SR-2026-80099",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Unsaved service request.",
+            room_number="101",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        with self.assertRaises(ValueError):
+            forward_over_budget_task_to_vpa(service_request=unsaved_req, task=task_ok)
+
+    def test_forward_over_budget_task_to_vpa_rolls_back_on_notification_db_error(
+        self,
+    ) -> None:
+        req, task = self._create_pair(
+            request_number="SR-2026-80007",
+            request_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+        )
+
+        with patch(
+            "core.approvals.Notification.objects.create",
+            side_effect=DatabaseError("simulated DB failure"),
+        ):
+            with self.assertRaises(DatabaseError):
+                forward_over_budget_task_to_vpa(service_request=req, task=task)
+
+        self.assertFalse(Notification.objects.filter(request=req).exists())  # type: ignore[arg-type]

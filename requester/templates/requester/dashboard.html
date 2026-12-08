@@ -3,17 +3,30 @@
 {% block title %}Requester Portal — {{ interface_id }}{% endblock %}
 
 {% block content %}
-<section aria-labelledby="requester-dashboard-heading">
-    <h2 id="requester-dashboard-heading">Requester Portal ({{ interface_id }})</h2>
-    <p>Signed in as: {{ user_account.full_name }} ({{ user_account.login_id }} — {{ user_account.role }})</p>
-    {% if user_account.office %}
-    <p>Office: {{ user_account.office.name }}</p>
-    {% endif %}
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">Requester portal · {{ interface_id }}</p>
+        <h1 id="requester-dashboard-heading">Good day, {{ user_account.full_name|truncatewords:2 }}</h1>
+        <p class="page-description">Review your maintenance requests and keep track of their progress.</p>
+    </div>
+    <a class="button" href="{% url 'requester:request_create' %}">New service request</a>
+</div>
+
+<section class="stats-grid" aria-label="Request summary">
+    <div class="stat-card"><span>Requests submitted</span><strong>{{ request_page.total_count }}</strong></div>
+    <div class="stat-card"><span>Current page</span><strong>{{ request_page.page_number }} / {{ request_page.total_pages }}</strong></div>
+    <div class="stat-card"><span>Your office</span><strong class="stat-office">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</strong></div>
 </section>
 
-<section aria-labelledby="my-requests-heading">
-    <h3 id="my-requests-heading">My Submitted Service Requests</h3>
+<section class="panel" aria-labelledby="my-requests-heading">
+    <div class="panel-heading">
+        <div>
+            <h2 id="my-requests-heading">My Submitted Service Requests</h2>
+            <p class="muted">Select a request number to see its full details.</p>
+        </div>
+    </div>
     {% if service_requests %}
+    <div class="table-wrap">
     <table>
         <thead>
             <tr>
@@ -24,7 +37,7 @@
                 <th scope="col">Location</th>
                 <th scope="col">Unit</th>
                 <th scope="col">Source</th>
-                <th scope="col">Request Status</th>
+                <th scope="col">Status</th>
                 <th scope="col">Task Status</th>
                 <th scope="col">Submitted At</th>
                 <th scope="col">Notes / Photos</th>
@@ -33,41 +46,49 @@
         <tbody>
             {% for req in service_requests %}
             <tr>
-                <td><a href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a></td>
+                <td><a href="{% url 'requester:request_detail' req.request_id %}"><strong>{{ req.request_number }}</strong></a></td>
                 <td>{{ req.job_type }}</td>
                 <td>
                     {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}
                 </td>
                 <td>{{ req.details }}</td>
-                <td>{{ req.building.name }}, Room {{ req.room_number }} ({{ req.office.name }})</td>
+                <td>{{ req.building.name }}, Room {{ req.room_number }}<br><span class="muted">{{ req.office.name }}</span></td>
                 <td>{% if req.unit %}{{ req.unit.name }}{% else %}Held (VPA Alerted){% endif %}</td>
                 <td>{{ req.source }}{% if req.is_emergency %} (Emergency){% endif %}</td>
-                <td>{{ req.status }}</td>
-                <td>{% if req.task %}{{ req.task.status }}{% else %}Not yet converted{% endif %}</td>
+                <td><span class="status-pill {% if req.status == 'Processed' %}success{% elif req.status == 'Declined' %}danger{% elif req.status == 'For VPA Approval' %}warning{% endif %}">{{ req.status }}</span></td>
+                <td>{% if req.task %}<span class="status-pill">{{ req.task.status }}</span>{% else %}<span class="muted">Not yet converted</span>{% endif %}</td>
                 <td>{{ req.submitted_at|date:"Y-m-d H:i" }}</td>
                 <td>
-                    {% if req.decline_reason %}Decline reason: {{ req.decline_reason }}{% endif %}
+                    {% if req.decline_reason %}{{ req.decline_reason }}{% endif %}
                     {% with photo_count=req.photos.all|length %}
-                    {% if photo_count > 0 %}{% if req.decline_reason %} | {% endif %}Photos: {{ photo_count }}{% endif %}
+                    {% if photo_count > 0 %}{% if req.decline_reason %}<br>{% endif %}Photos: {{ photo_count }}{% endif %}
                     {% endwith %}
                 </td>
             </tr>
             {% endfor %}
         </tbody>
     </table>
+    </div>
     {% if request_page.total_pages > 1 %}
-    <nav aria-label="Pagination">
+    <nav class="pagination" aria-label="Request pagination">
         <p>Page {{ request_page.page_number }} of {{ request_page.total_pages }} ({{ request_page.total_count }} total)</p>
+        <div class="form-actions">
         {% if request_page.has_previous %}
-        <a href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
+        <a class="button button-secondary" href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
         {% endif %}
         {% if request_page.has_next %}
-        <a href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
+        <a class="button button-secondary" href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
         {% endif %}
+        </div>
     </nav>
     {% endif %}
     {% else %}
-    <p>No service requests submitted yet.</p>
+    <div class="empty-state">
+        <strong>No service requests yet</strong>
+        No service requests submitted yet.
+        When you submit a request, it will appear here with its tracking number and status.
+        <p class="form-actions form-actions-centered"><a class="button" href="{% url 'requester:request_create' %}">Create your first request</a></p>
+    </div>
     {% endif %}
 </section>
 {% endblock %}

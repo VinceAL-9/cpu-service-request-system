@@ -3,17 +3,21 @@
 {% block title %}Register Service Unit — IF-001{% endblock %}
 
 {% block content %}
-<section aria-labelledby="unit-register-heading">
-    <h2 id="unit-register-heading">Register Service Unit</h2>
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">VPA oversight · IF-001</p>
+        <h1 id="unit-register-heading">Register a service unit</h1>
+        <p class="page-description">Set up the team responsible for a group of facilities requests.</p>
+    </div>
+    <a class="button button-secondary" href="{% url 'vpa:dashboard' %}">Back to overview</a>
+</div>
 
-    {% if error_message %}
-    <p role="alert">{{ error_message }}</p>
-    {% endif %}
-
+<section class="panel" aria-labelledby="unit-register-heading">
+    {% if error_message %}<p class="alert" role="alert">{{ error_message }}</p>{% endif %}
     <form method="post" action="{% url 'vpa:unit_register' %}" novalidate>
         {% csrf_token %}
-
-        <div>
+        <div class="form-layout">
+        <div class="field">
             <label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
             <input
                 id="{{ form.name.id_for_label }}"
@@ -25,17 +29,17 @@
             >
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.supervisor.id_for_label }}">{{ form.supervisor.label }}</label>
             {{ form.supervisor }}
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.secretary.id_for_label }}">{{ form.secretary.label }}</label>
             {{ form.secretary }}
         </div>
 
-        <div>
+        <div class="field">
             <label for="{{ form.budget_limit.id_for_label }}">{{ form.budget_limit.label }}</label>
             <input
                 id="{{ form.budget_limit.id_for_label }}"
@@ -47,9 +51,10 @@
                 value="{{ form.budget_limit.value|default_if_none:'100000.00' }}"
                 required
             >
+            <p class="field-hint">Enter the maximum allowed budget in Philippine pesos.</p>
         </div>
 
-        <div>
+        <div class="field full-width">
             <label for="{{ form.request_form_details.id_for_label }}">{{ form.request_form_details.label }}</label>
             <textarea
                 id="{{ form.request_form_details.id_for_label }}"
@@ -58,9 +63,13 @@
                 rows="4"
                 required
             >{{ form.request_form_details.value|default_if_none:'' }}</textarea>
+            <p class="field-hint">These details can guide request intake for this unit.</p>
         </div>
-
-        <button type="submit">Register Unit</button>
+        </div>
+        <div class="form-actions">
+            <button type="submit">Register service unit</button>
+            <a class="button button-secondary" href="{% url 'vpa:dashboard' %}">Cancel</a>
+        </div>
     </form>
 </section>
 {% endblock %}

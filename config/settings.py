@@ -99,6 +99,11 @@ REQUESTER_PASSCODE_LENGTH = 15
 REQUESTER_COOLDOWN_SECONDS = 5
 REQUESTER_COOLDOWN_CACHE_TTL = 60
 
+# Unit Secretary and Supervisor login configuration.
+UNIT_STAFF_PASSCODE_LENGTH = 15
+UNIT_STAFF_COOLDOWN_SECONDS = 5
+UNIT_STAFF_COOLDOWN_CACHE_TTL = 60
+
 # Crew roster pagination bounds.
 CREW_LIST_DEFAULT_PAGE_SIZE = 25
 CREW_LIST_MAX_PAGE_SIZE = 100
@@ -196,6 +201,7 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATICFILES_DIRS = [BASE_DIR / 'static']
 
 
 # Email

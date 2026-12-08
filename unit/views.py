@@ -1,16 +1,224 @@
 """HTTP views for the Unit Secretary/Supervisor user-class application (IF-002)."""
 
+from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
-from django.views.decorators.http import require_GET
+from django.shortcuts import redirect, render
+from django.utils.cache import add_never_cache_headers
+from django.views.decorators.http import require_GET, require_http_methods
 
-from core.auth import role_required
-from core.models import UserAccount
-from core.responses import render_role_screen
+from core.auth import (
+    ACCESS_DENIED_MESSAGE,
+    authenticate_unit_staff,
+    login_user,
+    record_denied_access,
+    role_required,
+)
+from core.models import Task, UserAccount
+from core.responses import plain_text_response
+from unit.services import (
+    TaskBudgetForwardingError,
+    TaskPriorityError,
+    TaskRecordingError,
+    get_unit_service_request,
+    list_unit_service_requests,
+    record_task_for_request,
+    UnitServiceRequestAccessError,
+    UnitServiceRequestNotFoundError,
+)
+from unit.forms import TaskConversionForm, UnitStaffLoginForm
+from unit.services import get_assigned_unit, list_unit_tasks
+
+
+@require_http_methods(["GET", "POST"])
+def unit_login_view(request: HttpRequest) -> HttpResponse:
+    """Authenticate a unit-linked Unit Secretary or Supervisor."""
+    existing_user: UserAccount | None = getattr(request, "user_account", None)
+    if existing_user is not None:
+        if existing_user.role == UserAccount.Role.UNIT_STAFF:
+            return redirect("unit:dashboard")
+        record_denied_access(
+            user=existing_user,
+            path=request.path,
+            method=request.method or "GET",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        response = render(
+            request,
+            "unit/login.html",
+            {"form": UnitStaffLoginForm(), "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = UnitStaffLoginForm(request.POST)
+    if form.is_valid():
+        login_id = form.cleaned_data["login_id"]
+        passcode = form.cleaned_data["passcode"]
+    else:
+        login_id = request.POST.get("login_id", "")
+        passcode = request.POST.get("passcode", "")
+    result = authenticate_unit_staff(
+        login_id=login_id,
+        passcode=passcode,
+        path=request.path,
+    )
+    if result.authenticated and result.user is not None:
+        login_user(request, result.user)
+        messages.success(request, "Signed in successfully.")
+        return redirect("unit:dashboard")
+
+    status_code = 429 if result.error_code == "cooldown_active" else 401
+    response = render(
+        request,
+        "unit/login.html",
+        {
+            "form": form,
+            "error_message": result.message,
+        },
+        status=status_code,
+    )
+    if result.cooldown_remaining_seconds > 0:
+        response["Retry-After"] = str(result.cooldown_remaining_seconds)
+    add_never_cache_headers(response)
+    return response
 
 
 @require_GET
 @role_required(UserAccount.Role.UNIT_STAFF)
 def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """IF-002: Unit Secretary or Supervisor role landing screen."""
+    """IF-002 / FR-037: Unit task dashboard with deterministic priority sorting."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    return render_role_screen(user, interface_id="IF-002")
+    unit = get_assigned_unit(user)
+    tasks = list_unit_tasks(user)
+    service_requests = list_unit_service_requests(user)
+    response = render(
+        request,
+        "unit/dashboard.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": user,
+            "unit": unit,
+            "tasks": tasks,
+            "service_requests": service_requests,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+def _render_task_conversion_page(
+    request: HttpRequest,
+    *,
+    service_request: object,
+    form: TaskConversionForm,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    """Render the Unit staff Task conversion page with consistent cache headers."""
+    response = render(
+        request,
+        "unit/task_convert.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": request.user_account,  # type: ignore[attr-defined]
+            "service_request": service_request,
+            "form": form,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """Display and process conversion of an owned submitted request into a Task."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        service_request = get_unit_service_request(user, request_id)
+    except UnitServiceRequestNotFoundError:
+        return plain_text_response("Service request not found.", status=404, never_cache=True)
+    except UnitServiceRequestAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit service request access denied for request_id={request_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=TaskConversionForm(),
+        )
+
+    form = TaskConversionForm(request.POST)
+    if not form.is_valid():
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message="Please correct the highlighted fields.",
+            status=400,
+        )
+
+    try:
+        task = record_task_for_request(
+            actor=user,
+            service_request=service_request,
+            description=form.cleaned_data["description"],
+            urgency=form.cleaned_data["urgency"],
+            cost_class=form.cleaned_data["cost_class"],
+            estimated_total_cost=form.cleaned_data["estimated_total_cost"],
+            planned_start=form.cleaned_data["planned_start"],
+            planned_end=form.cleaned_data["planned_end"],
+            materials=form.cleaned_data.get("materials", ""),
+        )
+    except TaskPriorityError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name, message)
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=400,
+        )
+    except TaskRecordingError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name, message)
+        status_code = 409 if exc.error_code in {"duplicate_task", "invalid_request_status"} else 400
+        if exc.error_code == "save_failed":
+            status_code = 500
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=status_code,
+        )
+    except TaskBudgetForwardingError as exc:
+        return _render_task_conversion_page(
+            request,
+            service_request=service_request,
+            form=form,
+            error_message=exc.message,
+            status=500,
+        )
+
+    if task.status == Task.Status.AWAITING_APPROVAL:
+        messages.warning(
+            request,
+            f"Task #{task.task_id} was created and sent to the VPA for budget approval.",
+        )
+    else:
+        messages.success(request, f"Task #{task.task_id} created successfully.")
+    return redirect("unit:dashboard")

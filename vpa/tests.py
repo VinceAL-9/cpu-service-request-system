@@ -47,7 +47,7 @@ class VPALoginPasscodeTC002Tests(TestCase):
         self.requester = UserAccount.objects.create(
             login_id="req_tc002",
             full_name="Carlos Navarro",
-            passcode_hash=hash_passcode("ReqPass#2026"),
+            passcode_hash=hash_passcode("ReqPass#2026!15"),
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -161,7 +161,7 @@ class VPALoginPasscodeTC002Tests(TestCase):
     def test_tc002_inactive_vpa_and_cross_role_access_to_vpa_login(self) -> None:
         self.client.post(
             self.login_url,
-            data={"login_id": self.requester.login_id, "passcode": "ReqPass#2026"},
+            data={"login_id": self.requester.login_id, "passcode": "ReqPass#2026!15"},
             secure=True,
         )
         cross_resp = self.client.get(self.vpa_login_url, secure=True)

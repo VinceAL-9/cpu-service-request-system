@@ -1,11 +1,55 @@
 """Unit tests for the Unit user-class application (IF-002)."""
 
-from django.test import TestCase, override_settings
-from django.urls import reverse
+from datetime import date, timedelta
+from decimal import Decimal
+from unittest.mock import patch
 
-from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, Unit, UserAccount
-from unit.services import get_assigned_unit
+from django.core.cache import cache
+from django.db import DatabaseError
+from django.http import HttpResponse
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from core.approvals import (
+    forward_over_budget_task_to_vpa,
+    list_over_budget_requests_for_vpa,
+)
+
+from core.auth import (
+    ACCESS_DENIED_MESSAGE,
+    SESSION_USER_ID_KEY,
+    UNIT_STAFF_COOLDOWN_SECONDS,
+    hash_passcode,
+)
+from core.models import (
+    AuditLogEntry,
+    Building,
+    Notification,
+    Office,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
+from unit.services import (
+    COST_CLASS_REQUIRED_MESSAGE,
+    INVALID_ESTIMATED_COST_MESSAGE,
+    INVALID_PLANNED_DATES_MESSAGE,
+    INVALID_COST_CLASS_MESSAGE,
+    INVALID_URGENCY_MESSAGE,
+    NOT_SENT_TO_VPA_MESSAGE,
+    URGENCY_REQUIRED_MESSAGE,
+    TaskBudgetForwardingError,
+    TaskRecordingError,
+    TaskPriorityError,
+    derive_priority_level,
+    determine_task_budget_status,
+    forward_over_budget_task,
+    get_assigned_unit,
+    list_unit_tasks,
+    record_task_for_request,
+)
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -13,7 +57,7 @@ class UnitApplicationTests(TestCase):
     """Verify Unit routes, role isolation, and unit-scoping services."""
 
     def setUp(self) -> None:
-        self.passcode = "UnitPass#2026"
+        self.passcode = "UnitPass#202615"
         passcode_hash = hash_passcode(self.passcode)
 
         self.unit_staff = UserAccount.objects.create(
@@ -59,6 +103,9 @@ class UnitApplicationTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode("utf-8")
         self.assertIn("IF-002", body)
+        self.assertIn("Prioritized tasks", body)
+        self.assertEqual(resp.context["unit"], self.unit)
+        self.assertNotIn("assigned_unit", resp.context)
         self.assertNotIn("IF-001", body)
         self.assertNotIn("IF-003", body)
 
@@ -83,3 +130,1181 @@ class UnitApplicationTests(TestCase):
         self.assertEqual(get_assigned_unit(self.unit_staff), self.unit)
         with self.assertRaises(PermissionError):
             get_assigned_unit(self.requester)
+
+    def test_task_list_sorts_by_priority_then_planned_start(self) -> None:
+        office = Office.objects.create(name="Finance Office")
+        building = Building.objects.create(name="Main Building")
+
+        lower_priority_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Lower priority task in this unit.",
+            room_number="101",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+        earlier_tied_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90002",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Earlier tied task in this unit.",
+            room_number="102",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+        later_tied_request = ServiceRequest.objects.create(
+            request_number="SR-2026-90003",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Later tied task in this unit.",
+            room_number="103",
+            requester=self.requester,
+            office=office,
+            building=building,
+            unit=self.unit,
+        )
+
+        lower = Task.objects.create(
+            description="Lower priority",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=2,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 11, 1),
+            planned_end=date(2026, 11, 2),
+            request=lower_priority_request,
+        )
+        later = Task.objects.create(
+            description="Later tied",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=4,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 10),
+            planned_end=date(2026, 12, 11),
+            request=later_tied_request,
+        )
+        earlier = Task.objects.create(
+            description="Earlier tied",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=4,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 1),
+            planned_end=date(2026, 12, 2),
+            request=earlier_tied_request,
+        )
+
+        tasks = list(list_unit_tasks(self.unit_staff))
+        self.assertEqual(tasks, [earlier, later, lower])
+
+        self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        response = self.client.get(self.unit_dashboard_url, secure=True)
+        body = response.content.decode("utf-8")
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(body.rindex("Earlier tied"), body.rindex("Later tied"))
+        self.assertLess(body.rindex("Later tied"), body.rindex("Lower priority"))
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class TaskConversionViewTests(TestCase):
+    """Verify the Unit staff HTTP workflow for converting requests into Tasks."""
+
+    def setUp(self) -> None:
+        self.passcode = "UnitPass#202615"
+        passcode_hash = hash_passcode(self.passcode)
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_convert_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_unit_staff = UserAccount.objects.create(
+            login_id="unit_convert_02",
+            full_name="Nora Santos",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="requester_convert_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Conversion Unit",
+            request_form_details="Conversion intake.",
+            supervisor=self.unit_staff,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Other Conversion Unit",
+            request_form_details="Other intake.",
+            supervisor=self.other_unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+        self.other_unit_staff.unit = self.other_unit
+        self.other_unit_staff.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="Engineering Office")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-98001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair the leaking laboratory faucet.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.other_request = ServiceRequest.objects.create(
+            request_number="SR-2026-98002",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair the broken cabinet hinge.",
+            room_number="205",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.other_unit,
+        )
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.convert_url = reverse(
+            "unit:task_convert",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+    def _login(self, user: UserAccount) -> None:
+        response = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def _valid_payload(self) -> dict[str, str]:
+        return {
+            "description": "Replace faucet cartridge and test for leaks.",
+            "urgency": Task.Urgency.URGENT,
+            "cost_class": Task.CostClass.AFFORDABLE,
+            "estimated_total_cost": "2500.00",
+            "materials": "Faucet cartridge, plumber tape",
+            "planned_start": "2026-12-06",
+            "planned_end": "2026-12-07",
+        }
+
+    def test_dashboard_and_conversion_form_show_only_own_submitted_requests(self) -> None:
+        self._login(self.unit_staff)
+
+        dashboard = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dashboard.status_code, 200)
+        body = dashboard.content.decode("utf-8")
+        self.assertIn(self.service_request.request_number, body)
+        self.assertNotIn(self.other_request.request_number, body)
+
+        form_page = self.client.get(self.convert_url, secure=True)
+        self.assertEqual(form_page.status_code, 200)
+        self.assertContains(form_page, "Convert service request to task")
+        self.assertContains(form_page, self.service_request.details)
+
+    def test_successful_conversion_creates_task_and_audit_log(self) -> None:
+        self._login(self.unit_staff)
+
+        response = self.client.post(
+            self.convert_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+        task = Task.objects.get(request=self.service_request)
+        self.assertEqual(task.priority_level, 3)
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                request=self.service_request,
+                user=self.unit_staff,
+            ).exists()
+        )
+
+    def test_fr027_equal_budget_conversion_routes_to_pending(self) -> None:
+        """Verify FR-027 equality boundary through HTTP task conversion."""
+
+        self._login(self.unit_staff)
+
+        self.unit.budget_limit = Decimal("100000.00")
+        self.unit.save(update_fields=["budget_limit"])
+
+        payload = self._valid_payload()
+        payload["estimated_total_cost"] = "100000.00"
+
+        with patch(
+            "unit.services.forward_over_budget_task_to_vpa"
+        ) as forward_mock:
+            response = self.client.post(
+                self.convert_url,
+                data=payload,
+                secure=True,
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+
+        task = Task.objects.get(request=self.service_request)
+
+        self.assertEqual(
+            task.estimated_total_cost,
+            self.unit.budget_limit,
+        )
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertEqual(task.priority_level, 3)
+
+        self.assertIn(
+            task,
+            list(list_unit_tasks(self.unit_staff)),
+        )
+
+        self.assertNotIn(
+            self.service_request,
+            list(list_over_budget_requests_for_vpa()),
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                request=self.service_request,
+                user__role=UserAccount.Role.VPA,
+            ).exists()
+        )
+
+        forward_mock.assert_not_called()
+
+    def test_fr027_invalid_cost_preserves_conversion_form(self) -> None:
+        """Verify FR-027 invalid cost rejection and form-state preservation."""
+
+        self._login(self.unit_staff)
+
+        invalid_costs = (
+            "abc",
+            "-1.00",
+            "",
+        )
+
+        for cost in invalid_costs:
+            with self.subTest(cost=cost):
+                payload = self._valid_payload()
+                payload["estimated_total_cost"] = cost
+
+                with patch(
+                    "unit.views.record_task_for_request"
+                ) as record_mock, patch(
+                    "unit.services.determine_task_budget_status"
+                ) as budget_mock, patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+
+                    response = self.client.post(
+                        self.convert_url,
+                        data=payload,
+                        secure=True,
+                    )
+
+                self.assertEqual(response.status_code, 400)
+
+                self.assertTemplateUsed(
+                    response,
+                    "unit/task_convert.html",
+                )
+
+                self.assertContains(
+                    response,
+                    "Convert service request to task",
+                    status_code=400,
+                )
+
+                self.assertContains(
+                    response,
+                    "Please correct the highlighted fields.",
+                    status_code=400,
+                )
+
+                form = response.context["form"]
+
+                self.assertTrue(form.is_bound)
+                self.assertIn(
+                    "estimated_total_cost",
+                    form.errors,
+                )
+
+                for field_name, submitted_value in payload.items():
+                    self.assertEqual(
+                        form[field_name].value(),
+                        submitted_value,
+                    )
+
+                self.assertFalse(
+                    Task.objects.filter(
+                        request=self.service_request,
+                    ).exists()
+                )
+
+                self.service_request.refresh_from_db()
+
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.SUBMITTED,
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(
+                        request=self.service_request,
+                    ).exists()
+                )
+
+                record_mock.assert_not_called()
+                budget_mock.assert_not_called()
+                forward_mock.assert_not_called()
+
+    def test_invalid_conversion_does_not_create_task(self) -> None:
+        self._login(self.unit_staff)
+        payload = self._valid_payload()
+        payload["planned_end"] = "2026-12-05"
+
+        response = self.client.post(self.convert_url, data=payload, secure=True)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertContains(
+            response,
+            "Planned end cannot be before planned start.",
+            status_code=400,
+        )
+        self.assertFalse(Task.objects.filter(request=self.service_request).exists())
+
+    def test_cross_unit_conversion_is_denied_and_audited(self) -> None:
+        self._login(self.unit_staff)
+        other_url = reverse(
+            "unit:task_convert",
+            kwargs={"request_id": self.other_request.request_id},
+        )
+
+        response = self.client.get(other_url, secure=True)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.unit_staff,
+                new_value=other_url,
+            ).exists()
+        )
+
+    def test_duplicate_conversion_is_rejected(self) -> None:
+        self._login(self.unit_staff)
+        self.client.post(self.convert_url, data=self._valid_payload(), secure=True)
+
+        response = self.client.post(
+            self.convert_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(
+            response,
+            "A task already exists for this service request.",
+            status_code=409,
+        )
+        self.assertEqual(Task.objects.filter(request=self.service_request).count(), 1)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitStaffLoginTests(TestCase):
+    """Verify Unit staff login, passcode validation, cooldown, and dashboard navigation."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "UnitPass#202615"
+        passcode_hash = hash_passcode(self.passcode)
+        self.supervisor = UserAccount.objects.create(
+            login_id="unit_supervisor_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="unit_secretary_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance Unit",
+            request_form_details="Facilities maintenance intake.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+        self.login_url = reverse("unit:login")
+        self.dashboard_url = reverse("unit:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _submit_login(self, login_id: str, passcode: str) -> HttpResponse:
+        return self.client.post(
+            self.login_url,
+            data={"login_id": login_id, "passcode": passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+
+    def test_supervisor_and_secretary_login_open_unit_dashboard(self) -> None:
+        for account in (self.supervisor, self.secretary):
+            with self.subTest(role_account=account.login_id):
+                self.client.logout()
+                response = self._submit_login(account.login_id, self.passcode)
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response["Location"], self.dashboard_url)
+                self.assertEqual(
+                    self.client.session.get(SESSION_USER_ID_KEY),
+                    account.user_id,
+                )
+
+                dashboard = self.client.get(self.dashboard_url, secure=True)
+                self.assertEqual(dashboard.status_code, 200)
+                self.assertContains(dashboard, "Prioritized tasks")
+                self.assertContains(dashboard, account.full_name)
+                self.assertContains(dashboard, "Signed in successfully.")
+
+    def test_unknown_and_incorrect_credentials_use_the_same_failure_message(
+        self,
+    ) -> None:
+        unknown = self._submit_login("unknown_supervisor", self.passcode)
+        with self.assertLogs("core.auth", level="WARNING") as auth_logs:
+            incorrect = self._submit_login(self.supervisor.login_id, "WrongPasscode15")
+
+        self.assertEqual(unknown.status_code, 401)
+        self.assertEqual(incorrect.status_code, 401)
+        self.assertEqual(
+            unknown.context["error_message"], incorrect.context["error_message"]
+        )
+        self.assertNotIn(self.passcode, unknown.content.decode("utf-8"))
+        self.assertNotIn("WrongPasscode15", incorrect.content.decode("utf-8"))
+        self.assertNotIn("WrongPasscode15", "\n".join(auth_logs.output))
+        self.assertNotIn(SESSION_USER_ID_KEY, self.client.session)
+
+    def test_passcode_must_be_exactly_15_characters(self) -> None:
+        for passcode in ("Short", "UnitPass#202615X"):
+            with self.subTest(passcode_length=len(passcode)):
+                cache.clear()
+                response = self._submit_login(self.supervisor.login_id, passcode)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(
+                    response.headers.get("Retry-After"),
+                    str(UNIT_STAFF_COOLDOWN_SECONDS),
+                )
+                self.assertIn(
+                    "Invalid supervisor ID or passcode",
+                    response.content.decode("utf-8"),
+                )
+
+    def test_failed_attempt_enforces_five_second_cooldown_then_allows_login(
+        self,
+    ) -> None:
+        now = timezone.now()
+        with patch("core.auth.timezone.now", return_value=now):
+            failed = self._submit_login(self.supervisor.login_id, "WrongPasscode15")
+            self.assertEqual(failed.status_code, 401)
+            self.assertEqual(
+                failed.headers.get("Retry-After"),
+                str(UNIT_STAFF_COOLDOWN_SECONDS),
+            )
+
+            blocked = self._submit_login(self.supervisor.login_id, self.passcode)
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(
+                blocked.headers.get("Retry-After"),
+                str(UNIT_STAFF_COOLDOWN_SECONDS),
+            )
+            self.assertIn("Too many attempts", blocked.content.decode("utf-8"))
+
+        with patch(
+            "core.auth.timezone.now",
+            return_value=now + timedelta(seconds=UNIT_STAFF_COOLDOWN_SECONDS),
+        ):
+            allowed = self._submit_login(self.supervisor.login_id, self.passcode)
+        self.assertEqual(allowed.status_code, 302)
+        self.assertEqual(allowed["Location"], self.dashboard_url)
+
+    def test_shared_login_cannot_bypass_unit_staff_cooldown(self) -> None:
+        shared_login = reverse("core:login")
+        failed = self.client.post(
+            shared_login,
+            data={"login_id": self.supervisor.login_id, "passcode": "WrongPasscode15"},
+            secure=True,
+        )
+        self.assertEqual(failed.status_code, 401)
+
+        still_blocked = self.client.post(
+            shared_login,
+            data={"login_id": self.supervisor.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(still_blocked.status_code, 401)
+        self.assertNotIn("Too many attempts", still_blocked.content.decode("utf-8"))
+
+        unknown = self.client.post(
+            shared_login,
+            data={"login_id": "unknown_supervisor", "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(unknown.status_code, 401)
+        self.assertEqual(
+            still_blocked.context["error_message"],
+            unknown.context["error_message"],
+        )
+
+        blocked = self._submit_login(self.supervisor.login_id, self.passcode)
+        self.assertEqual(blocked.status_code, 429)
+
+
+class TaskBudgetForwardingTests(TestCase):
+    """Verify FR-026 and FR-027 budget routing, VPA forwarding, and failure handling."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("UnitPass#202615")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_fr26_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance intake.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.other_unit_staff = UserAccount.objects.create(
+            login_id="unit_fr26_02",
+            full_name="Marco Santos",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Auxiliary Services Unit",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Auxiliary intake.",
+            supervisor=self.other_unit_staff,
+        )
+        self.other_unit_staff.unit = self.other_unit
+        self.other_unit_staff.save(update_fields=["unit"])
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_fr26_01",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_fr26_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self._seq = 1
+
+    def _create_request_and_task(self, *, cost: Decimal) -> tuple[ServiceRequest, Task]:
+        number = f"SR-2026-{93000 + self._seq:05d}"
+        self._seq += 1
+        req = ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair facility fixture.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description="Scheduled maintenance work",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=cost,
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 10),
+            request=req,
+        )
+        return req, task
+
+    def test_at_or_below_budget_limit_does_not_forward_to_vpa(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("100000.00"))
+
+        result = forward_over_budget_task(actor=self.unit_staff, task=task)
+        req.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.PENDING)
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+        self.assertNotIn(req, list(list_over_budget_requests_for_vpa()))
+        self.assertFalse(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_over_budget_task_sets_awaiting_approval_and_forwards_to_vpa(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("100000.01"))
+
+        result = forward_over_budget_task(actor=self.unit_staff, task=task)
+        req.refresh_from_db()
+        task.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertIn(req, list(list_over_budget_requests_for_vpa()))
+        self.assertIn(task, list(list_unit_tasks(self.unit_staff)))
+
+        notif = Notification.objects.get(request=req, user=self.vpa)
+        self.assertIn(req.request_number, notif.message)
+        self.assertIn(str(task.task_id), notif.message)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=req,
+            user=self.unit_staff,
+        )
+        self.assertIn(ServiceRequest.Status.FOR_VPA_APPROVAL, audit.new_value)
+        self.assertIn(Task.Status.AWAITING_APPROVAL, audit.new_value)
+
+    def test_forwarding_failure_keeps_awaiting_approval_logs_failure_and_allows_retry(
+        self,
+    ) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("150000.00"))
+
+        with patch(
+            "core.approvals.Notification.objects.create",
+            side_effect=DatabaseError("simulated VPA notification failure"),
+        ):
+            with self.assertRaises(TaskBudgetForwardingError) as ctx:
+                forward_over_budget_task(actor=self.unit_staff, task=task)
+
+        self.assertEqual(ctx.exception.message, NOT_SENT_TO_VPA_MESSAGE)
+        req.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertIn(task, list(list_unit_tasks(self.unit_staff)))
+        self.assertFalse(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+        failure_audit = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=req,
+            user=self.unit_staff,
+            old_value=Task.Status.AWAITING_APPROVAL,
+            new_value=Task.Status.AWAITING_APPROVAL,
+        ).first()
+        self.assertIsNotNone(failure_audit)
+        assert failure_audit is not None
+        self.assertIn(NOT_SENT_TO_VPA_MESSAGE, failure_audit.reason)
+
+        retried = forward_over_budget_task(actor=self.unit_staff, task=task)
+        self.assertEqual(retried.status, Task.Status.AWAITING_APPROVAL)
+        self.assertTrue(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_audit_log_failure_cancels_status_transition(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("200000.00"))
+
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit log failure"),
+        ):
+            with self.assertRaises(TaskBudgetForwardingError) as ctx:
+                forward_over_budget_task(actor=self.unit_staff, task=task)
+
+        self.assertEqual(ctx.exception.error_code, "save_failed")
+        req.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+
+    def test_authorization_and_core_contract_guards(self) -> None:
+        req, task = self._create_request_and_task(cost=Decimal("120000.00"))
+
+        with self.assertRaises(PermissionError):
+            forward_over_budget_task(actor=self.other_unit_staff, task=task)
+
+        with self.assertRaises(PermissionError):
+            forward_over_budget_task(actor=self.requester, task=task)
+
+        with self.assertRaises(ValueError):
+            forward_over_budget_task_to_vpa(service_request=req, task=task)
+
+    def test_fr027_within_budget_tasks_remain_pending(self) -> None:
+        """Verify FR-027 within-budget routing, including the equality boundary."""
+
+        costs = (
+            Decimal("0.00"),
+            Decimal("50000.00"),
+            Decimal("99999.99"),
+            Decimal("100000.00"),
+        )
+
+        for cost in costs:
+            with self.subTest(cost=cost):
+                req, task = self._create_request_and_task(cost=cost)
+
+                with patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+                    result = forward_over_budget_task(
+                        actor=self.unit_staff,
+                        task=task,
+                    )
+
+                task.refresh_from_db()
+                req.refresh_from_db()
+
+                self.assertEqual(result.status, Task.Status.PENDING)
+                self.assertEqual(task.status, Task.Status.PENDING)
+
+                self.assertIn(
+                    task,
+                    list(list_unit_tasks(self.unit_staff)),
+                )
+
+                self.assertNotIn(
+                    req,
+                    list(list_over_budget_requests_for_vpa()),
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(
+                        request=req,
+                        user__role=UserAccount.Role.VPA,
+                    ).exists()
+                )
+
+                forward_mock.assert_not_called()
+
+    def test_fr027_zero_cost_with_zero_budget_remains_pending(self) -> None:
+        """Verify FR-027 when estimated cost and budget limit are both zero."""
+
+        self.unit.budget_limit = Decimal("0.00")
+        self.unit.save(update_fields=["budget_limit"])
+
+        req, task = self._create_request_and_task(
+            cost=Decimal("0.00"),
+        )
+
+        with patch(
+            "unit.services.forward_over_budget_task_to_vpa"
+        ) as forward_mock:
+            result = forward_over_budget_task(
+                actor=self.unit_staff,
+                task=task,
+            )
+
+        task.refresh_from_db()
+
+        self.assertEqual(result.status, Task.Status.PENDING)
+        self.assertEqual(task.status, Task.Status.PENDING)
+
+        self.assertNotIn(
+            req,
+            list(list_over_budget_requests_for_vpa()),
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                request=req,
+                user__role=UserAccount.Role.VPA,
+            ).exists()
+        )
+
+        forward_mock.assert_not_called()
+
+
+class TaskPriorityDerivationTests(TestCase):
+    """Verify FR-025 automatic priority derivation from urgency and cost class."""
+
+    def test_derive_priority_level_matrix(self) -> None:
+        cases = [
+            (Task.Urgency.URGENT, Task.CostClass.SIGNIFICANT, 4),
+            (Task.Urgency.URGENT, Task.CostClass.AFFORDABLE, 3),
+            (Task.Urgency.NOT_URGENT, Task.CostClass.SIGNIFICANT, 2),
+            (Task.Urgency.NOT_URGENT, Task.CostClass.AFFORDABLE, 1),
+        ]
+        for urgency, cost_class, expected_priority in cases:
+            with self.subTest(urgency=urgency, cost_class=cost_class):
+                self.assertEqual(
+                    derive_priority_level(urgency, cost_class), expected_priority
+                )
+
+    def test_empty_or_invalid_inputs_raise_field_errors(self) -> None:
+        invalid_cases = [
+            ("", Task.CostClass.AFFORDABLE, "urgency", URGENCY_REQUIRED_MESSAGE),
+            (None, Task.CostClass.SIGNIFICANT, "urgency", URGENCY_REQUIRED_MESSAGE),
+            ("   ", Task.CostClass.SIGNIFICANT, "urgency", URGENCY_REQUIRED_MESSAGE),
+            ("High", Task.CostClass.AFFORDABLE, "urgency", INVALID_URGENCY_MESSAGE),
+            (Task.Urgency.URGENT, "", "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (Task.Urgency.NOT_URGENT, None, "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (Task.Urgency.NOT_URGENT, "   ", "cost_class", COST_CLASS_REQUIRED_MESSAGE),
+            (
+                Task.Urgency.URGENT,
+                "Expensive",
+                "cost_class",
+                INVALID_COST_CLASS_MESSAGE,
+            ),
+        ]
+        for urgency, cost_class, expected_field, expected_msg in invalid_cases:
+            with self.subTest(urgency=urgency, cost_class=cost_class):
+                with self.assertRaises(TaskPriorityError) as ctx:
+                    derive_priority_level(urgency, cost_class)
+                self.assertEqual(ctx.exception.error_code, "invalid_priority_inputs")
+                self.assertEqual(
+                    ctx.exception.field_errors[expected_field], expected_msg
+                )
+
+    def test_both_missing_reports_both_field_errors(self) -> None:
+        with self.assertRaises(TaskPriorityError) as ctx:
+            derive_priority_level("", "")
+        self.assertEqual(
+            ctx.exception.field_errors,
+            {
+                "urgency": URGENCY_REQUIRED_MESSAGE,
+                "cost_class": COST_CLASS_REQUIRED_MESSAGE,
+            },
+        )
+
+
+class TaskRecordingIntegrationTests(TestCase):
+    """Verify FR-025 + FR-026, and FR-027 end-to-end backend recording, validation, and audit rollback."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("UnitPass#202615")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_rec_01",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance intake.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_rec_01",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_rec_01",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self._seq = 1
+
+    def _create_request(self) -> ServiceRequest:
+        number = f"SR-2026-{94000 + self._seq:05d}"
+        self._seq += 1
+        return ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair broken cabinet hinges.",
+            room_number="204",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+    def test_missing_urgency_or_cost_class_does_not_save_task(self) -> None:
+        req = self._create_request()
+        with self.assertRaises(TaskPriorityError) as ctx:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Fix door",
+                urgency="",
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost=Decimal("500.00"),
+                planned_start=date(2026, 12, 6),
+                planned_end=date(2026, 12, 7),
+            )
+        self.assertEqual(
+            ctx.exception.field_errors["urgency"], URGENCY_REQUIRED_MESSAGE
+        )
+        self.assertFalse(Task.objects.filter(request=req).exists())
+
+    def test_within_budget_records_pending_with_derived_priority(self) -> None:
+        """Verify FR-027 task conversion, including the equality boundary."""
+
+        costs = (
+            Decimal("0.00"),
+            Decimal("2500.00"),
+            Decimal("50000.00"),
+            Decimal("99999.99"),
+            Decimal("100000.00"),
+        )
+
+        for cost in costs:
+            with self.subTest(cost=cost):
+                req = self._create_request()
+
+                with patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+                    task = record_task_for_request(
+                        actor=self.unit_staff,
+                        service_request=req,
+                        description="Replace door lock",
+                        urgency=Task.Urgency.URGENT,
+                        cost_class=Task.CostClass.AFFORDABLE,
+                        estimated_total_cost=cost,
+                        planned_start=date(2026, 12, 6),
+                        planned_end=date(2026, 12, 7),
+                    )
+
+                task.refresh_from_db()
+                req.refresh_from_db()
+
+                self.assertEqual(task.priority_level, 3)
+                self.assertEqual(task.status, Task.Status.PENDING)
+                self.assertEqual(task.estimated_total_cost, cost)
+
+                self.assertIn(
+                    task,
+                    list(list_unit_tasks(self.unit_staff)),
+                )
+
+                self.assertNotIn(
+                    req,
+                    list(list_over_budget_requests_for_vpa()),
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(request=req).exists()
+                )
+
+                forward_mock.assert_not_called()
+
+    def test_over_budget_records_awaiting_approval_derives_priority_and_forwards(
+        self,
+    ) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Major roof overhaul",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            estimated_total_cost=Decimal("150000.00"),
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 12),
+        )
+        req.refresh_from_db()
+        self.assertEqual(task.priority_level, 4)
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertTrue(
+            Notification.objects.filter(request=req, user=self.vpa).exists()
+        )
+
+    def test_invalid_cost_and_dates_do_not_save_task(self) -> None:
+        req = self._create_request()
+        with self.assertRaises(TaskRecordingError) as ctx_cost:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Invalid cost",
+                urgency=Task.Urgency.NOT_URGENT,
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost="-1.00",
+                planned_start=date(2026, 12, 6),
+                planned_end=date(2026, 12, 7),
+            )
+        self.assertEqual(
+            ctx_cost.exception.field_errors["estimated_total_cost"],
+            INVALID_ESTIMATED_COST_MESSAGE,
+        )
+
+        with self.assertRaises(TaskRecordingError) as ctx_dates:
+            record_task_for_request(
+                actor=self.unit_staff,
+                service_request=req,
+                description="Invalid dates",
+                urgency=Task.Urgency.NOT_URGENT,
+                cost_class=Task.CostClass.AFFORDABLE,
+                estimated_total_cost="100.00",
+                planned_start=date(2026, 12, 10),
+                planned_end=date(2026, 12, 8),
+            )
+        self.assertEqual(
+            ctx_dates.exception.field_errors["planned_end"],
+            INVALID_PLANNED_DATES_MESSAGE,
+        )
+        self.assertFalse(Task.objects.filter(request=req).exists())
+
+    def test_fr027_invalid_cost_prevents_task_creation(self) -> None:
+        """Verify FR-027 defers invalid cost handling to FR-024."""
+
+        invalid_costs = (
+            "abc",
+            "-1.00",
+            "",
+            None,
+        )
+
+        for cost in invalid_costs:
+            with self.subTest(cost=cost):
+                req = self._create_request()
+
+                with patch(
+                    "unit.services.determine_task_budget_status"
+                ) as budget_mock, patch(
+                    "unit.services.forward_over_budget_task_to_vpa"
+                ) as forward_mock:
+
+                    with self.assertRaises(TaskRecordingError) as ctx:
+                        record_task_for_request(
+                            actor=self.unit_staff,
+                            service_request=req,
+                            description="Repair facility fixture",
+                            urgency=Task.Urgency.URGENT,
+                            cost_class=Task.CostClass.AFFORDABLE,
+                            estimated_total_cost=cost,
+                            planned_start=date(2026, 12, 6),
+                            planned_end=date(2026, 12, 7),
+                        )
+
+                self.assertEqual(
+                    ctx.exception.field_errors["estimated_total_cost"],
+                    INVALID_ESTIMATED_COST_MESSAGE,
+                )
+
+                req.refresh_from_db()
+
+                self.assertFalse(
+                    Task.objects.filter(request=req).exists()
+                )
+
+                self.assertEqual(
+                    req.status,
+                    ServiceRequest.Status.SUBMITTED,
+                )
+
+                self.assertFalse(
+                    Notification.objects.filter(request=req).exists()
+                )
+
+                budget_mock.assert_not_called()
+                forward_mock.assert_not_called()
+    def test_audit_log_failure_rolls_back_task_creation(self) -> None:
+        req = self._create_request()
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit log failure"),
+        ):
+            with self.assertRaises(TaskRecordingError) as ctx:
+                record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Audit failure task",
+                    urgency=Task.Urgency.URGENT,
+                    cost_class=Task.CostClass.SIGNIFICANT,
+                    estimated_total_cost=Decimal("200000.00"),
+                    planned_start=date(2026, 12, 7),
+                    planned_end=date(2026, 12, 9),
+                )
+        self.assertEqual(ctx.exception.error_code, "save_failed")
+        req.refresh_from_db()
+        self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+        self.assertFalse(Task.objects.filter(request=req).exists())
+
+
+class TaskBudgetStatusTests(SimpleTestCase):
+    """Verify initial budget-status decisions (FR-026, FR-027)."""
+
+    def test_budget_status_decision(self) -> None:
+        """Verify below, equal, and above-budget status decisions."""
+
+        cases = (
+            ("0.00", "100000.00", Task.Status.PENDING),
+            ("50000.00", "100000.00", Task.Status.PENDING),
+            ("99999.99", "100000.00", Task.Status.PENDING),
+            ("100000.00", "100000.00", Task.Status.PENDING),
+            ("100000.01", "100000.00", Task.Status.AWAITING_APPROVAL),
+            ("0.00", "0.00", Task.Status.PENDING),
+            ("0.01", "0.00", Task.Status.AWAITING_APPROVAL),
+            ("25000.00", "25000.00", Task.Status.PENDING),
+        )
+
+        for cost, budget, expected_status in cases:
+            with self.subTest(cost=cost, budget=budget):
+                result = determine_task_budget_status(
+                    estimated_total_cost=Decimal(cost),
+                    budget_limit=Decimal(budget),
+                )
+
+                self.assertEqual(result, expected_status)

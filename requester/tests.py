@@ -75,14 +75,16 @@ class RequesterApplicationTests(TestCase):
     """Verify Requester routes, role isolation, and office-scoping services."""
 
     def setUp(self) -> None:
-        self.passcode = "ReqPass#2026"
-        passcode_hash = hash_passcode(self.passcode)
+        self.requester_passcode = "ReqPass#2026!15"
+        self.vpa_passcode = "Vpa#2026!Requester20"
+        requester_passcode_hash = hash_passcode(self.requester_passcode)
+        vpa_passcode_hash = hash_passcode(self.vpa_passcode)
 
         self.office = Office.objects.create(name="College of Arts and Sciences")
         self.requester = UserAccount.objects.create(
             login_id="req_app_01",
             full_name="Grace Bautista",
-            passcode_hash=passcode_hash,
+            passcode_hash=requester_passcode_hash,
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -91,7 +93,7 @@ class RequesterApplicationTests(TestCase):
         self.vpa = UserAccount.objects.create(
             login_id="vpa_req_test",
             full_name="Dr. Ramon Sy",
-            passcode_hash=passcode_hash,
+            passcode_hash=vpa_passcode_hash,
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -108,7 +110,7 @@ class RequesterApplicationTests(TestCase):
 
         self.client.post(
             self.login_url,
-            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            data={"login_id": self.requester.login_id, "passcode": self.requester_passcode},
             secure=True,
         )
         resp = self.client.get(self.requester_dashboard_url, secure=True)
@@ -121,7 +123,7 @@ class RequesterApplicationTests(TestCase):
     def test_cross_role_access_to_requester_dashboard_is_denied_and_audited(self) -> None:
         self.client.post(
             self.login_url,
-            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            data={"login_id": self.vpa.login_id, "passcode": self.vpa_passcode},
             secure=True,
         )
         resp = self.client.get(self.requester_dashboard_url, secure=True)
@@ -941,6 +943,7 @@ class RequesterDashboardTC014Tests(TestCase):
     def setUp(self) -> None:
         cache.clear()
         self.passcode = "ReqPass#2026!15"
+        self.vpa_passcode = "Vpa#2026!TC014Pass20"
         passcode_hash = hash_passcode(self.passcode)
 
         self.office = Office.objects.create(name="College of Computer Studies")
@@ -985,7 +988,7 @@ class RequesterDashboardTC014Tests(TestCase):
         self.vpa = UserAccount.objects.create(
             login_id="VPA-TC014",
             full_name="Dr. Ramon Sy",
-            passcode_hash=passcode_hash,
+            passcode_hash=hash_passcode(self.vpa_passcode),
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -1209,7 +1212,9 @@ class ServiceRequestSubmissionTC015Tests(TestCase):
     def setUp(self) -> None:
         cache.clear()
         self.passcode = "ReqPass#2026!15"
+        self.vpa_passcode = "Vpa#2026!TC015Pass20"
         passcode_hash = hash_passcode(self.passcode)
+        vpa_passcode_hash = hash_passcode(self.vpa_passcode)
 
         self.office = Office.objects.create(name="College of Arts and Sciences")
         self.other_office = Office.objects.create(name="College of Theology")
@@ -1253,7 +1258,7 @@ class ServiceRequestSubmissionTC015Tests(TestCase):
         self.vpa = UserAccount.objects.create(
             login_id="VPA-TC015",
             full_name="Dr. Ramon Sy",
-            passcode_hash=passcode_hash,
+            passcode_hash=vpa_passcode_hash,
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -1507,7 +1512,7 @@ class ServiceRequestSubmissionTC015Tests(TestCase):
         # Non-Requester (VPA) denied with 403 + DENIED_ACCESS audit log
         self.client.post(
             self.core_login_url,
-            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            data={"login_id": self.vpa.login_id, "passcode": self.vpa_passcode},
             secure=True,
         )
         forbidden = self.client.get(self.create_url, secure=True)
@@ -1844,7 +1849,9 @@ class RequesterPrivacyIsolationTC018Tests(TestCase):
     def setUp(self) -> None:
         cache.clear()
         self.passcode = "ReqPass#2026!15"
+        self.vpa_passcode = "Vpa#2026!TC018Pass20"
         passcode_hash = hash_passcode(self.passcode)
+        vpa_passcode_hash = hash_passcode(self.vpa_passcode)
 
         self.office_a = Office.objects.create(name="College of Arts and Sciences")
         self.office_b = Office.objects.create(name="College of Pharmacy")
@@ -1888,7 +1895,7 @@ class RequesterPrivacyIsolationTC018Tests(TestCase):
         self.vpa = UserAccount.objects.create(
             login_id="VPA-TC018",
             full_name="Dr. Ramon Sy",
-            passcode_hash=passcode_hash,
+            passcode_hash=vpa_passcode_hash,
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
@@ -2043,9 +2050,10 @@ class RequesterPrivacyIsolationTC018Tests(TestCase):
         for staff in (self.vpa, self.supervisor):
             with self.subTest(role=staff.role):
                 self.client.post(self.logout_url, secure=True)
+                passcode = self.vpa_passcode if staff is self.vpa else self.passcode
                 self.client.post(
                     self.core_login_url,
-                    data={"login_id": staff.login_id, "passcode": self.passcode},
+                    data={"login_id": staff.login_id, "passcode": passcode},
                     secure=True,
                 )
                 denied = self.client.get(self.detail_a_url, secure=True)
