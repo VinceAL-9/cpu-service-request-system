@@ -1,6 +1,6 @@
 """Unit tests for the VPA user-class application (IF-001, TC-002, TC-004)."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -12,7 +12,18 @@ from django.urls import reverse
 from django.utils import timezone
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, Notification, Unit, UserAccount
+from core.models import (
+    AuditLogEntry,
+    Building,
+    CrewMember,
+    Notification,
+    Office,
+    ServiceRequest,
+    Task,
+    TaskAssignment,
+    Unit,
+    UserAccount,
+)
 from vpa.services import (
     APPROVAL_NOT_SAVED_MESSAGE,
     INVALID_VALUES_MESSAGE,
@@ -853,3 +864,206 @@ class VPARequesterRejectionTC010Tests(TestCase):
             ).status_code,
             409,
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAApprovalsScreenFR008Tests(TestCase):
+    """FR-008 / TC-006 / TC-008: VPA Approvals Screen listing over-budget requests and weekend overtime tasks."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Approvals08"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Nursing")
+        self.building = Building.objects.create(name="Loreto Hall")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_fr008",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_fr008",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_fr008",
+            full_name="Prof. Private Requester Name",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.crew = CrewMember.objects.create(
+            full_name="Private Crew Worker Name",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=2,
+            unit=self.unit,
+        )
+        self.approvals_url = reverse("vpa:approvals")
+        self.vpa_login_url = reverse("vpa:login")
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_fr008_approvals_screen_empty_state_and_role_guards(self) -> None:
+        # Unauthenticated redirects to login
+        anon_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+
+        # Non-VPA roles get 403 Access denied.
+        for actor in (self.requester, self.supervisor):
+            with self.subTest(role=actor.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.login_url,
+                    data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+                    secure=True,
+                )
+                resp = self.client.get(self.approvals_url, secure=True)
+                self.assertEqual(resp.status_code, 403)
+                self.assertEqual(resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+        # VPA sees empty states cleanly
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+        resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "No over-budget requests")
+        self.assertContains(resp, "No weekend overtime tasks")
+
+    def test_fr008_approvals_screen_lists_over_budget_and_overtime_without_pii(self) -> None:
+        over_budget_req = ServiceRequest.objects.create(
+            request_number="SR-2026-71001",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Major auditorium floor renovation.",
+            room_number="101",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Auditorium floor replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("180000.00"),
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 10),
+            status=Task.Status.AWAITING_APPROVAL,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=over_budget_req,
+        )
+
+        overtime_req = ServiceRequest.objects.create(
+            request_number="SR-2026-71002",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Weekend water line maintenance.",
+            room_number="202",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        overtime_task = Task.objects.create(
+            description="Weekend main valve replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("4500.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 6),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=overtime_req,
+        )
+        TaskAssignment.objects.create(task=overtime_task, crew=self.crew)
+
+        weekday_req = ServiceRequest.objects.create(
+            request_number="SR-2026-71003",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Normal weekday door repair.",
+            room_number="103",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Regular weekday door hinge fix",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 7),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=weekday_req,
+        )
+
+        self._login_as_vpa()
+        dash_resp = self.client.get(reverse("vpa:dashboard"), secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, self.approvals_url)
+
+        resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+
+        # Over-budget request & weekend overtime task are listed
+        self.assertIn("SR-2026-71001", body)
+        self.assertIn("Auditorium floor replacement", body)
+        self.assertIn("SR-2026-71002", body)
+        self.assertIn("Weekend main valve replacement", body)
+        self.assertIn("Awaiting VPA", body)
+
+        # Normal weekday task is NOT listed
+        self.assertNotIn("SR-2026-71003", body)
+        self.assertNotIn("Regular weekday door hinge fix", body)
+
+        # Privacy check (FR-007 / NFR-008): no requester or crew PII exposed
+        self.assertNotIn(self.requester.full_name, body)
+        self.assertNotIn(self.crew.full_name, body)
+
+        # Cancelling overtime removes task from VPA Approvals Screen
+        overtime_task.overtime_status = Task.OvertimeStatus.NOT_NEEDED
+        overtime_task.save(update_fields=["overtime_status"])
+        resp_after_cancel = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp_after_cancel.status_code, 200)
+        self.assertNotIn("Weekend main valve replacement", resp_after_cancel.content.decode("utf-8"))
+        self.assertContains(resp_after_cancel, "No weekend overtime tasks")

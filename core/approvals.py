@@ -1,5 +1,7 @@
 """Shared VPA approval queue services for pending requester registrations (FR-008, FR-009, FR-012)."""
 
+from datetime import date
+
 from django.db import DatabaseError, transaction
 from django.db.models import QuerySet
 
@@ -107,6 +109,65 @@ def forward_over_budget_task_to_vpa(
             notifications.append(
                 Notification.objects.create(
                     message=message, user=vpa_user, request=service_request
+                )
+            )
+        return notifications
+
+
+def is_weekend_date(target_date: date) -> bool:
+    """Return True when target_date falls on Saturday (5) or Sunday (6) (FR-006, BR-15)."""
+    return target_date.weekday() in (5, 6)
+
+
+def list_overtime_tasks_for_vpa() -> QuerySet[Task]:
+    """Return tasks awaiting VPA weekend overtime approval (FR-006, FR-008, DR-048)."""
+    return (
+        Task.objects.select_related(
+            "request",
+            "request__unit",
+            "request__office",
+            "request__building",
+        )
+        .filter(overtime_status=Task.OvertimeStatus.AWAITING_VPA)
+        .order_by("planned_start", "-priority_level", "task_id")
+    )
+
+
+def escalate_overtime(*, task: Task) -> list[Notification]:
+    """Verify a weekend task is queued for VPA overtime approval and notify active VPA accounts (FR-006, Figure 8.2)."""
+    if (
+        task.pk is None
+        or task.overtime_status != Task.OvertimeStatus.AWAITING_VPA
+    ):
+        raise ValueError(
+            "Only persisted tasks with Awaiting VPA overtime status can be escalated to the VPA."
+        )
+
+    service_request = task.request
+    vpa_users = UserAccount.objects.filter(
+        role=UserAccount.Role.VPA,
+        is_active=True,
+        account_status=UserAccount.AccountStatus.ACTIVE,
+    ).order_by("user_id")
+
+    message = (
+        f"{service_request.request_number} (Task #{task.task_id}) requires VPA overtime approval: "
+        f"planned start {task.planned_start.isoformat()} falls on a weekend."
+    )[:200]
+
+    with transaction.atomic():
+        if not list_overtime_tasks_for_vpa().filter(task_id=task.task_id).exists():
+            raise DatabaseError(
+                "Overtime task is not visible in the VPA approval queue."
+            )
+
+        notifications: list[Notification] = []
+        for vpa_user in vpa_users:
+            notifications.append(
+                Notification.objects.create(
+                    message=message,
+                    user=vpa_user,
+                    request=service_request,
                 )
             )
         return notifications

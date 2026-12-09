@@ -14,4 +14,9 @@ urlpatterns = [
         views.task_conversion_view,
         name="task_convert",
     ),
+    path(
+        "tasks/<int:task_id>/reschedule/",
+        views.task_reschedule_view,
+        name="task_reschedule",
+    ),
 ]

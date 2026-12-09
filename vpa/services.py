@@ -12,9 +12,13 @@ from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from core.approvals import list_pending_requester_registrations
+from core.approvals import (
+    list_over_budget_requests_for_vpa,
+    list_overtime_tasks_for_vpa,
+    list_pending_requester_registrations,
+)
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import AuditLogEntry, ServiceRequest, Unit, UserAccount
+from core.models import AuditLogEntry, ServiceRequest, Task, Unit, UserAccount
 from core.routing import list_held_unrouted_requests
 
 logger = logging.getLogger(__name__)
@@ -327,6 +331,16 @@ def list_pending_requesters() -> QuerySet[UserAccount]:
 def list_held_requests() -> QuerySet[ServiceRequest]:
     """Return SUBMITTED service requests held awaiting VPA unit routing (FR-017)."""
     return list_held_unrouted_requests()
+
+
+def list_over_budget_approvals() -> QuerySet[ServiceRequest]:
+    """Return service requests with FOR VPA APPROVAL status for the Approvals Screen (FR-008)."""
+    return list_over_budget_requests_for_vpa()
+
+
+def list_overtime_approvals() -> QuerySet[Task]:
+    """Return weekend tasks awaiting VPA overtime approval for the Approvals Screen (FR-006, FR-008)."""
+    return list_overtime_tasks_for_vpa()
 
 
 def approve_requester_registration(

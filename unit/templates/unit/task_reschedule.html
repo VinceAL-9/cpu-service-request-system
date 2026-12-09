@@ -1,0 +1,82 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Reschedule Task #{{ task.task_id }} — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Dashboard /</a>{% endblock %}
+{% block heading %}Reschedule task #{{ task.task_id }}{% endblock %}
+{% block subheading %}<p>Update planned dates for {{ task.request.request_number }}. Moving to or from a weekend updates VPA overtime status automatically.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+{% endblock %}
+
+{% block content %}
+<div class="split">
+    <form class="wide form glass" method="post" novalidate aria-labelledby="reschedule-form-heading">
+        {% csrf_token %}
+        <div class="panel-head">
+            <div>
+                <h2 id="reschedule-form-heading">Planned schedule</h2>
+                <p>A reason is required and recorded in the audit log.</p>
+            </div>
+        </div>
+
+        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
+        {% if form.non_field_errors %}
+        {% for error in form.non_field_errors %}
+        <p class="field-error" role="alert">{{ error }}</p>
+        {% endfor %}
+        {% endif %}
+
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        {% endfor %}
+
+        <div class="form-actions">
+            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Save new dates</button>
+        </div>
+    </form>
+
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="task-summary-heading">
+            <div class="panel-head">
+                <h2 id="task-summary-heading">Task #{{ task.task_id }}</h2>
+                <span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span>
+            </div>
+            <dl class="facts">
+                <div>
+                    <dt>Service request</dt>
+                    <dd>{{ task.request.request_number }}</dd>
+                </div>
+                <div>
+                    <dt>Task status</dt>
+                    <dd>{{ task.status }}</dd>
+                </div>
+                <div>
+                    <dt>Current start</dt>
+                    <dd>{{ task.planned_start|date:"Y-m-d" }}</dd>
+                </div>
+                <div>
+                    <dt>Current end</dt>
+                    <dd>{{ task.planned_end|date:"Y-m-d" }}</dd>
+                </div>
+                <div class="span-all">
+                    <dt>Overtime status</dt>
+                    <dd>{{ task.overtime_status }}</dd>
+                </div>
+                <div class="span-all">
+                    <dt>Description</dt>
+                    <dd class="prose">{{ task.description }}</dd>
+                </div>
+            </dl>
+        </section>
+    </aside>
+</div>
+{% endblock %}

@@ -24,6 +24,8 @@ from vpa.services import (
     approve_requester_registration,
     authenticate_vpa_passcode,
     list_held_requests,
+    list_over_budget_approvals,
+    list_overtime_approvals,
     list_pending_requesters,
     list_registered_units,
     register_unit,
@@ -90,6 +92,8 @@ def _render_vpa_dashboard(
     error_message: str = "",
     status: int = 200,
 ) -> HttpResponse:
+    over_budget_requests = list(list_over_budget_approvals())
+    overtime_tasks = list(list_overtime_approvals())
     response = render(
         request,
         "vpa/dashboard.html",
@@ -99,6 +103,9 @@ def _render_vpa_dashboard(
             "units": list_registered_units(),
             "pending_requesters": list_pending_requesters(),
             "held_requests": list_held_requests(),
+            "over_budget_requests": over_budget_requests,
+            "overtime_tasks": overtime_tasks,
+            "pending_approvals_count": len(over_budget_requests) + len(overtime_tasks),
             "error_message": error_message,
         },
         status=status,
@@ -113,6 +120,28 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-001: VPA role landing screen showing registered units and pending requester registrations."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return _render_vpa_dashboard(request, user=user)
+
+
+@require_GET
+@role_required(UserAccount.Role.VPA)
+def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
+    """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    over_budget_requests = list(list_over_budget_approvals())
+    overtime_tasks = list(list_overtime_approvals())
+    response = render(
+        request,
+        "vpa/approvals.html",
+        {
+            "interface_id": "IF-001",
+            "user_account": user,
+            "over_budget_requests": over_budget_requests,
+            "overtime_tasks": overtime_tasks,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
 
 
 @require_POST

@@ -10,12 +10,15 @@ import logging
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
 
-from core.approvals import forward_over_budget_task_to_vpa
+from core.approvals import (
+    escalate_overtime,
+    forward_over_budget_task_to_vpa,
+    is_weekend_date,
+)
 from core.models import (
     AuditLogEntry,
     ServiceRequest,
     Task,
-    ServiceRequest,
     Unit,
     UserAccount,
 )
@@ -48,6 +51,9 @@ MATERIALS_TOO_LONG_MESSAGE = "Materials must be at most 500 characters."
 INVALID_ESTIMATED_COST_MESSAGE = "Estimated cost must be a number of 0 or more."
 ESTIMATED_COST_TOO_HIGH_MESSAGE = "Estimated cost must not exceed 10,000,000.00."
 INVALID_PLANNED_DATES_MESSAGE = "Planned end cannot be before planned start."
+DATE_CHANGE_REASON_MAX_LENGTH = 300
+DATE_CHANGE_REASON_REQUIRED_MESSAGE = "Please enter a reason for changing the planned dates."
+DATE_CHANGE_REASON_TOO_LONG_MESSAGE = "Reason must be at most 300 characters."
 
 
 class TaskBudgetForwardingError(Exception):
@@ -106,6 +112,48 @@ class UnitServiceRequestNotFoundError(LookupError):
 
 class UnitServiceRequestAccessError(PermissionError):
     """Raised when Unit staff attempt to access another Unit's Service Request."""
+
+
+class TaskOvertimeEscalationError(Exception):
+    """Raised when FR-006 weekend overtime escalation to VPA fails."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        task: Task | None = None,
+        service_request: ServiceRequest | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.task = task
+        self.service_request = service_request
+
+
+class TaskRescheduleError(Exception):
+    """Raised when rescheduling a task's planned dates fails validation or persistence (FR-006, FR-036)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+class UnitTaskNotFoundError(LookupError):
+    """Raised when a Task is not found for the Unit staff actor."""
+
+
+class UnitTaskAccessError(PermissionError):
+    """Raised when Unit staff attempt to access another Unit's Task."""
 
 
 def derive_priority_level(urgency: str | None, cost_class: str | None) -> int:
@@ -230,6 +278,33 @@ def get_unit_service_request(
     return service_request
 
 
+def get_unit_task(
+    user: UserAccount,
+    task_id: int,
+) -> Task:
+    """Fetch a Task while enforcing Unit-level ownership."""
+    task = (
+        Task.objects.select_related(
+            "request",
+            "request__requester",
+            "request__office",
+            "request__building",
+            "request__unit",
+        )
+        .filter(task_id=task_id)
+        .first()
+    )
+    if task is None:
+        raise UnitTaskNotFoundError(f"Task {task_id} does not exist.")
+
+    unit = get_assigned_unit(user)
+    if unit is None or task.request.unit_id != unit.unit_id:
+        raise UnitTaskAccessError(
+            "Unit staff may only access tasks routed to their own Unit."
+        )
+    return task
+
+
 def _require_active_unit_staff_for_request(
     actor: UserAccount, service_request: ServiceRequest
 ) -> Unit:
@@ -291,6 +366,54 @@ def _forward_to_vpa_or_log_failure(
 
         raise TaskBudgetForwardingError(
             "vpa_forward_failed",
+            NOT_SENT_TO_VPA_MESSAGE,
+            task=task,
+            service_request=service_request,
+        ) from exc
+
+
+def _escalate_overtime_or_log_failure(
+    *,
+    actor: UserAccount,
+    service_request: ServiceRequest,
+    task: Task,
+) -> None:
+    """Escalate an Awaiting VPA weekend task to the VPA, or keep status and log failure (FR-006, Figure 8.2)."""
+    try:
+        escalate_overtime(task=task)
+    except DatabaseError as exc:
+        logger.warning(
+            "Failed to escalate weekend overtime task to VPA",
+            extra={
+                "actor_id": actor.user_id,
+                "request_id": service_request.request_id,
+                "task_id": task.task_id,
+            },
+        )
+        try:
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value=f"Overtime: {Task.OvertimeStatus.AWAITING_VPA}",
+                new_value=f"Overtime: {Task.OvertimeStatus.AWAITING_VPA}",
+                reason=(
+                    f"VPA overtime escalation failed for {service_request.request_number} "
+                    f"(Task #{task.task_id}): {NOT_SENT_TO_VPA_MESSAGE}"
+                )[:300],
+                user=actor,
+                request=service_request,
+            )
+        except DatabaseError:
+            logger.exception(
+                "Failed to record VPA overtime escalation failure in audit log",
+                extra={
+                    "actor_id": actor.user_id,
+                    "request_id": service_request.request_id,
+                    "task_id": task.task_id,
+                },
+            )
+
+        raise TaskOvertimeEscalationError(
+            "overtime_escalation_failed",
             NOT_SENT_TO_VPA_MESSAGE,
             task=task,
             service_request=service_request,
@@ -532,6 +655,12 @@ def record_task_for_request(
     )
 
     exceeds_budget = initial_task_status == Task.Status.AWAITING_APPROVAL
+    needs_overtime = is_weekend_date(planned_start)
+    initial_overtime_status = (
+        Task.OvertimeStatus.AWAITING_VPA
+        if needs_overtime
+        else Task.OvertimeStatus.NOT_NEEDED
+    )
     try:
         with transaction.atomic():
             locked_request = ServiceRequest.objects.select_for_update().get(
@@ -563,6 +692,7 @@ def record_task_for_request(
                 planned_start=planned_start,
                 planned_end=planned_end,
                 status=initial_task_status,
+                overtime_status=initial_overtime_status,
                 request=locked_request,
             )
 
@@ -590,6 +720,19 @@ def record_task_for_request(
                     user=actor,
                     request=locked_request,
                 )
+
+            if needs_overtime:
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value=f"Overtime: {Task.OvertimeStatus.NOT_NEEDED}",
+                    new_value=f"Overtime: {Task.OvertimeStatus.AWAITING_VPA}",
+                    reason=(
+                        f"Task #{task.task_id} planned start {planned_start.isoformat()} falls on a weekend; "
+                        "escalated to VPA for overtime approval"
+                    )[:300],
+                    user=actor,
+                    request=locked_request,
+                )
     except ServiceRequest.DoesNotExist as exc:
         raise TaskRecordingError(
             "request_not_found", "Service request not found."
@@ -613,7 +756,164 @@ def record_task_for_request(
             task=task,
         )
 
+    if needs_overtime:
+        _escalate_overtime_or_log_failure(
+            actor=actor,
+            service_request=locked_request,
+            task=task,
+        )
+
     return task
+
+
+def reschedule_task_dates(
+    *,
+    actor: UserAccount,
+    task: Task,
+    planned_start: date,
+    planned_end: date,
+    reason: str,
+) -> Task:
+    """Update a task's planned dates with mandatory audit reason and weekend overtime sync (FR-006, FR-036, FR-042)."""
+    if task.pk is None:
+        raise TaskRescheduleError(
+            "task_not_saved", "Task must be saved before rescheduling."
+        )
+
+    service_request = task.request
+    unit = _require_active_unit_staff_for_request(actor, service_request)
+
+    field_errors: dict[str, str] = {}
+    if (
+        not isinstance(planned_start, date)
+        or not isinstance(planned_end, date)
+        or planned_end < planned_start
+    ):
+        field_errors["planned_end"] = INVALID_PLANNED_DATES_MESSAGE
+
+    normalized_reason = reason.strip() if isinstance(reason, str) else ""
+    if not normalized_reason:
+        field_errors["reason"] = DATE_CHANGE_REASON_REQUIRED_MESSAGE
+    elif len(normalized_reason) > DATE_CHANGE_REASON_MAX_LENGTH:
+        field_errors["reason"] = DATE_CHANGE_REASON_TOO_LONG_MESSAGE
+
+    if field_errors:
+        raise TaskRescheduleError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    should_escalate = False
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .get(task_id=task.task_id)
+            )
+            locked_request = locked_task.request
+            if locked_request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only manage requests routed to their own unit."
+                )
+
+            if locked_task.status not in {
+                Task.Status.PENDING,
+                Task.Status.AWAITING_APPROVAL,
+            }:
+                raise TaskRescheduleError(
+                    "invalid_task_status",
+                    "Only Pending or Awaiting Approval tasks can be rescheduled.",
+                )
+
+            old_start = locked_task.planned_start
+            old_end = locked_task.planned_end
+            old_overtime = locked_task.overtime_status
+            overtime_cancelled = False
+
+            if is_weekend_date(planned_start):
+                if old_overtime in {
+                    Task.OvertimeStatus.NOT_NEEDED,
+                    Task.OvertimeStatus.DECLINED,
+                }:
+                    new_overtime = Task.OvertimeStatus.AWAITING_VPA
+                    should_escalate = True
+                else:
+                    new_overtime = old_overtime
+            else:
+                if old_overtime == Task.OvertimeStatus.AWAITING_VPA:
+                    new_overtime = Task.OvertimeStatus.NOT_NEEDED
+                    overtime_cancelled = True
+                else:
+                    new_overtime = old_overtime
+
+            locked_task.planned_start = planned_start
+            locked_task.planned_end = planned_end
+            locked_task.overtime_status = new_overtime
+            locked_task.save(
+                update_fields=["planned_start", "planned_end", "overtime_status"]
+            )
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.DATE_CHANGE,
+                old_value=f"Start: {old_start.isoformat()}, End: {old_end.isoformat()}",
+                new_value=f"Start: {planned_start.isoformat()}, End: {planned_end.isoformat()}",
+                reason=normalized_reason,
+                user=actor,
+                request=locked_request,
+            )
+
+            if overtime_cancelled:
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value=f"Overtime: {old_overtime}",
+                    new_value=f"Overtime: {new_overtime}",
+                    reason=(
+                        f"Task #{locked_task.task_id} moved to weekday {planned_start.isoformat()}; "
+                        "overtime request cancelled"
+                    )[:300],
+                    user=actor,
+                    request=locked_request,
+                )
+            elif should_escalate:
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value=f"Overtime: {old_overtime}",
+                    new_value=f"Overtime: {new_overtime}",
+                    reason=(
+                        f"Task #{locked_task.task_id} moved to weekend {planned_start.isoformat()}; "
+                        "escalated to VPA for overtime approval"
+                    )[:300],
+                    user=actor,
+                    request=locked_request,
+                )
+    except Task.DoesNotExist as exc:
+        raise TaskRescheduleError("task_not_found", "Task not found.") from exc
+    except (PermissionError, TaskRescheduleError):
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to reschedule task dates",
+            extra={
+                "actor_id": actor.user_id,
+                "task_id": task.task_id,
+            },
+        )
+        raise TaskRescheduleError("save_failed", TASK_NOT_SAVED_MESSAGE) from exc
+
+    task.planned_start = locked_task.planned_start
+    task.planned_end = locked_task.planned_end
+    task.overtime_status = locked_task.overtime_status
+
+    if should_escalate:
+        _escalate_overtime_or_log_failure(
+            actor=actor,
+            service_request=locked_task.request,
+            task=locked_task,
+        )
+
+    return locked_task
 
 
 def list_unit_incoming_requests(user: UserAccount) -> list[RequestGroup]:

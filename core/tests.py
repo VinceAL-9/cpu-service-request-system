@@ -15,8 +15,11 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from core.approvals import (
+    escalate_overtime,
     forward_over_budget_task_to_vpa,
+    is_weekend_date,
     list_over_budget_requests_for_vpa,
+    list_overtime_tasks_for_vpa,
 )
 
 from core.auth import (
@@ -639,5 +642,180 @@ class OverBudgetApprovalQueueTests(TestCase):
         ):
             with self.assertRaises(DatabaseError):
                 forward_over_budget_task_to_vpa(service_request=req, task=task)
+
+        self.assertFalse(Notification.objects.filter(request=req).exists())  # type: ignore[arg-type]
+
+
+class WeekendOvertimeApprovalQueueTests(TestCase):
+    """Unit tests for core.approvals weekend detection, overtime queue, and escalate_overtime (FR-006, FR-008)."""
+
+    def setUp(self) -> None:
+        passcode_hash = hash_passcode("CoreTestPass#06")
+        self.office = Office.objects.create(name="College of Science")
+        self.building = Building.objects.create(name="Rizal Hall")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_core_06",
+            full_name="Roberto Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS intake form.",
+            supervisor=self.supervisor,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_core_06",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.active_vpa = UserAccount.objects.create(
+            login_id="vpa_ot_active",
+            full_name="Dr. Elena Cruz",
+            passcode_hash=hash_passcode("VpaPasscode#20261234"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.inactive_vpa = UserAccount.objects.create(
+            login_id="vpa_ot_inactive",
+            full_name="Retired VPA",
+            passcode_hash=hash_passcode("VpaPasscode#20265678"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=False,
+        )
+
+    def _create_task(
+        self,
+        *,
+        request_number: str,
+        planned_start: date,
+        overtime_status: str,
+    ) -> tuple[ServiceRequest, Task]:
+        req = ServiceRequest.objects.create(
+            request_number=request_number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Weekend maintenance repair details.",
+            room_number="204",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description="Weekend maintenance task",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1500.00"),
+            planned_start=planned_start,
+            planned_end=planned_start,
+            status=Task.Status.PENDING,
+            overtime_status=overtime_status,
+            request=req,
+        )
+        return req, task
+
+    def test_is_weekend_date_across_full_week(self) -> None:
+        # 2026-11-30 (Mon) through 2026-12-06 (Sun)
+        expected = [
+            (date(2026, 11, 30), False),  # Monday
+            (date(2026, 12, 1), False),   # Tuesday
+            (date(2026, 12, 2), False),   # Wednesday
+            (date(2026, 12, 3), False),   # Thursday
+            (date(2026, 12, 4), False),   # Friday
+            (date(2026, 12, 5), True),    # Saturday
+            (date(2026, 12, 6), True),    # Sunday
+        ]
+        for day, expected_weekend in expected:
+            with self.subTest(day=day.isoformat()):
+                self.assertEqual(is_weekend_date(day), expected_weekend)
+
+    def test_list_overtime_tasks_for_vpa_returns_only_awaiting_vpa(self) -> None:
+        _, awaiting_task = self._create_task(
+            request_number="SR-2026-90001",
+            planned_start=date(2026, 12, 5),
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+        )
+        self._create_task(
+            request_number="SR-2026-90002",
+            planned_start=date(2026, 12, 7),
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+        )
+        self._create_task(
+            request_number="SR-2026-90003",
+            planned_start=date(2026, 12, 5),
+            overtime_status=Task.OvertimeStatus.APPROVED,
+        )
+        self._create_task(
+            request_number="SR-2026-90004",
+            planned_start=date(2026, 12, 6),
+            overtime_status=Task.OvertimeStatus.DECLINED,
+        )
+
+        self.assertEqual(list(list_overtime_tasks_for_vpa()), [awaiting_task])
+
+    def test_escalate_overtime_notifies_active_vpa_only(self) -> None:
+        req, task = self._create_task(
+            request_number="SR-2026-90005",
+            planned_start=date(2026, 12, 5),
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+        )
+        notifications = escalate_overtime(task=task)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0].user, self.active_vpa)
+        self.assertEqual(notifications[0].request, req)
+        self.assertIn("SR-2026-90005", notifications[0].message)
+        self.assertIn(f"Task #{task.task_id}", notifications[0].message)
+        self.assertIn("2026-12-05", notifications[0].message)
+        self.assertLessEqual(len(notifications[0].message), 200)
+        self.assertFalse(
+            Notification.objects.filter(user=self.inactive_vpa, request=req).exists()
+        )
+
+    def test_escalate_overtime_rejects_non_awaiting_and_unsaved_tasks(self) -> None:
+        _, not_needed_task = self._create_task(
+            request_number="SR-2026-90006",
+            planned_start=date(2026, 12, 7),
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+        )
+        with self.assertRaises(ValueError):
+            escalate_overtime(task=not_needed_task)
+
+        unsaved_task = Task(
+            description="Unsaved",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("100.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 5),
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=not_needed_task.request,
+        )
+        with self.assertRaises(ValueError):
+            escalate_overtime(task=unsaved_task)
+
+    def test_escalate_overtime_rolls_back_on_notification_db_error(self) -> None:
+        req, task = self._create_task(
+            request_number="SR-2026-90007",
+            planned_start=date(2026, 12, 6),
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+        )
+        with patch(
+            "core.approvals.Notification.objects.create",
+            side_effect=DatabaseError("simulated DB failure"),
+        ):
+            with self.assertRaises(DatabaseError):
+                escalate_overtime(task=task)
 
         self.assertFalse(Notification.objects.filter(request=req).exists())  # type: ignore[arg-type]

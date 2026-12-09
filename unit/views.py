@@ -17,21 +17,25 @@ from core.models import Task, UserAccount
 from core.responses import plain_text_response
 from unit.services import (
     TaskBudgetForwardingError,
+    TaskOvertimeEscalationError,
     TaskPriorityError,
     TaskRecordingError,
-    get_unit_service_request,
-    list_unit_service_requests,
-    record_task_for_request,
+    TaskRescheduleError,
     UnitServiceRequestAccessError,
     UnitServiceRequestNotFoundError,
-)
-from unit.forms import TaskConversionForm, UnitStaffLoginForm
-from unit.services import (
+    UnitTaskAccessError,
+    UnitTaskNotFoundError,
     get_assigned_unit,
+    get_unit_service_request,
+    get_unit_task,
     group_unit_tasks,
     list_unit_incoming_requests,
+    list_unit_service_requests,
     list_unit_tasks,
+    record_task_for_request,
+    reschedule_task_dates,
 )
+from unit.forms import TaskConversionForm, TaskRescheduleForm, UnitStaffLoginForm
 
 
 @require_http_methods(["GET", "POST"])
@@ -214,7 +218,7 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
             error_message=exc.message,
             status=status_code,
         )
-    except TaskBudgetForwardingError as exc:
+    except (TaskBudgetForwardingError, TaskOvertimeEscalationError) as exc:
         return _render_task_conversion_page(
             request,
             service_request=service_request,
@@ -223,11 +227,141 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
             status=500,
         )
 
-    if task.status == Task.Status.AWAITING_APPROVAL:
+    if (
+        task.status == Task.Status.AWAITING_APPROVAL
+        and task.overtime_status == Task.OvertimeStatus.AWAITING_VPA
+    ):
+        messages.warning(
+            request,
+            f"Task #{task.task_id} was created and sent to the VPA for budget and weekend overtime approval.",
+        )
+    elif task.status == Task.Status.AWAITING_APPROVAL:
         messages.warning(
             request,
             f"Task #{task.task_id} was created and sent to the VPA for budget approval.",
         )
+    elif task.overtime_status == Task.OvertimeStatus.AWAITING_VPA:
+        messages.warning(
+            request,
+            f"Task #{task.task_id} was created and escalated to the VPA for weekend overtime approval.",
+        )
     else:
         messages.success(request, f"Task #{task.task_id} created successfully.")
+    return redirect("unit:dashboard")
+
+
+def _render_task_reschedule_page(
+    request: HttpRequest,
+    *,
+    task: Task,
+    form: TaskRescheduleForm,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    """Render the Unit staff Task reschedule page with consistent cache headers."""
+    response = render(
+        request,
+        "unit/task_reschedule.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": request.user_account,  # type: ignore[attr-defined]
+            "task": task,
+            "form": form,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_reschedule_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Display and process rescheduling of a unit's Task dates (FR-006, FR-036)."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit task access denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        form = TaskRescheduleForm(
+            initial={
+                "planned_start": task.planned_start,
+                "planned_end": task.planned_end,
+            }
+        )
+        return _render_task_reschedule_page(request, task=task, form=form)
+
+    form = TaskRescheduleForm(request.POST)
+    if not form.is_valid():
+        return _render_task_reschedule_page(
+            request,
+            task=task,
+            form=form,
+            error_message="Please correct the highlighted fields.",
+            status=400,
+        )
+
+    previous_overtime_status = task.overtime_status
+    try:
+        updated_task = reschedule_task_dates(
+            actor=user,
+            task=task,
+            planned_start=form.cleaned_data["planned_start"],
+            planned_end=form.cleaned_data["planned_end"],
+            reason=form.cleaned_data["reason"],
+        )
+    except TaskRescheduleError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name, message)
+        status_code = 409 if exc.error_code == "invalid_task_status" else 400
+        if exc.error_code == "save_failed":
+            status_code = 500
+        return _render_task_reschedule_page(
+            request,
+            task=task,
+            form=form,
+            error_message=exc.message,
+            status=status_code,
+        )
+    except TaskOvertimeEscalationError as exc:
+        return _render_task_reschedule_page(
+            request,
+            task=task,
+            form=form,
+            error_message=exc.message,
+            status=500,
+        )
+
+    if (
+        previous_overtime_status != Task.OvertimeStatus.AWAITING_VPA
+        and updated_task.overtime_status == Task.OvertimeStatus.AWAITING_VPA
+    ):
+        messages.warning(
+            request,
+            f"Task #{updated_task.task_id} rescheduled to a weekend and escalated to the VPA for overtime approval.",
+        )
+    elif (
+        previous_overtime_status == Task.OvertimeStatus.AWAITING_VPA
+        and updated_task.overtime_status == Task.OvertimeStatus.NOT_NEEDED
+    ):
+        messages.success(
+            request,
+            f"Task #{updated_task.task_id} rescheduled to a weekday; weekend overtime request cancelled.",
+        )
+    else:
+        messages.success(
+            request,
+            f"Task #{updated_task.task_id} dates updated successfully.",
+        )
     return redirect("unit:dashboard")

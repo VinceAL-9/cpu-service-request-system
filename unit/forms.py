@@ -69,3 +69,34 @@ class TaskConversionForm(forms.Form):
                 "Planned end cannot be before planned start.",
             )
         return cleaned_data
+
+
+class TaskRescheduleForm(forms.Form):
+    """Validate Unit staff inputs when changing a Task's planned dates (FR-006, FR-036)."""
+
+    planned_start = forms.DateField(
+        required=True,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    planned_end = forms.DateField(
+        required=True,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    reason = forms.CharField(
+        max_length=300,
+        required=True,
+        strip=True,
+        label="Reason for date change",
+        widget=forms.Textarea(attrs={"rows": 3}),
+    )
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean()
+        planned_start = cleaned_data.get("planned_start")
+        planned_end = cleaned_data.get("planned_end")
+        if planned_start and planned_end and planned_end < planned_start:
+            self.add_error(
+                "planned_end",
+                "Planned end cannot be before planned start.",
+            )
+        return cleaned_data

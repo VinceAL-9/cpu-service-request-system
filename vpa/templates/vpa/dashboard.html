@@ -19,6 +19,10 @@
         <span class="tally-k">Registrations to review</span>
         <span class="tally-v">{{ pending_requesters|length }}</span>
     </a>
+    <a class="tally-item{% if pending_approvals_count %} is-attention{% endif %}" href="{% url 'vpa:approvals' %}">
+        <span class="tally-k">Budget &amp; overtime approvals</span>
+        <span class="tally-v">{{ pending_approvals_count }}</span>
+    </a>
     <a class="tally-item" href="#registered-units">
         <span class="tally-k">Service units</span>
         <span class="tally-v">{{ units|length }}</span>
