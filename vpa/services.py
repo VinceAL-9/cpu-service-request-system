@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from core.approvals import list_pending_requester_registrations
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import AuditLogEntry, ServiceRequest, Unit, UserAccount
+from core.models import AuditLogEntry, Notification, ServiceRequest, Task, Unit, UserAccount
 from core.routing import list_held_unrouted_requests
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,9 @@ REJECTION_REASON_MAX_LENGTH = 300
 REJECTION_REASON_REQUIRED_MESSAGE = "Please enter a rejection reason."
 REJECTION_REASON_TOO_LONG_MESSAGE = "Rejection reason must be at most 300 characters."
 REJECTION_NOT_SAVED_MESSAGE = "Rejection not saved. Try again."
+OVERTIME_DECISION_NOT_SAVED_MESSAGE = "Decision not saved. Try again."
+DECISION_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
+OVERTIME_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
 
 
 class UnitRegistrationError(Exception):
@@ -64,6 +67,19 @@ class RequesterRejectionError(Exception):
         super().__init__(message)
         self.error_code = error_code
         self.message = message
+
+
+class OvertimeDecisionError(Exception):
+    """Domain or persistence error raised when saving a VPA overtime decision fails (FR-045)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class OverTimeDecisionError(OvertimeDecisionError):
+    """Backward-compatible spelling for overtime decision handling."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +343,126 @@ def list_pending_requesters() -> QuerySet[UserAccount]:
 def list_held_requests() -> QuerySet[ServiceRequest]:
     """Return SUBMITTED service requests held awaiting VPA unit routing (FR-017)."""
     return list_held_unrouted_requests()
+
+
+def list_overtime_tasks_for_vpa() -> QuerySet[Task]:
+    """Return tasks with overtime awaiting a VPA decision (FR-045)."""
+    return (
+        Task.objects.select_related(
+            "request",
+            "request__unit",
+            "request__unit__secretary",
+        )
+        .filter(overtime_status=Task.OvertimeStatus.AWAITING_VPA)
+        .order_by("-priority_level", "planned_start", "task_id")
+    )
+
+
+list_overtime_requests_for_vpa = list_overtime_tasks_for_vpa
+list_tasks_awaiting_overtime_vpa = list_overtime_tasks_for_vpa
+
+
+def handle_overtime_decision(
+    *,
+    vpa_user: UserAccount,
+    task_id: int,
+    decision: str,
+) -> Task:
+    """Atomically approve or decline task overtime and notify the Unit Secretary (FR-045, FR-042)."""
+    normalized_decision = decision.strip().lower() if isinstance(decision, str) else ""
+    decision_status = {
+        "approve": Task.OvertimeStatus.APPROVED,
+        "approved": Task.OvertimeStatus.APPROVED,
+        "decline": Task.OvertimeStatus.DECLINED,
+        "declined": Task.OvertimeStatus.DECLINED,
+    }.get(normalized_decision)
+
+    if decision_status is None:
+        raise OvertimeDecisionError("invalid_decision", "Please select Approve or Decline.")
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OvertimeDecisionError("invalid_actor", "Only an active VPA may decide overtime.")
+
+    try:
+        with transaction.atomic():
+            task = (
+                Task.objects.select_for_update()
+                .select_related("request", "request__unit", "request__unit__secretary")
+                .filter(task_id=task_id)
+                .first()
+            )
+            if task is None:
+                raise OvertimeDecisionError("not_found", "Overtime task not found.")
+            if task.overtime_status != Task.OvertimeStatus.AWAITING_VPA:
+                raise OvertimeDecisionError(
+                    "invalid_state",
+                    "Task overtime is not awaiting VPA approval.",
+                )
+
+            previous_status = task.overtime_status
+            task.overtime_status = decision_status
+            task.save(update_fields=["overtime_status"])
+
+            reason = (
+                f"VPA {'approved' if decision_status == Task.OvertimeStatus.APPROVED else 'declined'} "
+                f"overtime for Task #{task.task_id}"
+            )[:300]
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=previous_status,
+                new_value=decision_status,
+                reason=reason,
+                user=vpa_user,
+                request=task.request,
+            )
+
+            secretary = task.request.unit.secretary if task.request.unit_id is not None else None
+            if (
+                secretary is not None
+                and secretary.role == UserAccount.Role.UNIT_STAFF
+                and secretary.is_active
+                and secretary.account_status == UserAccount.AccountStatus.ACTIVE
+            ):
+                Notification.objects.create(
+                    message=(
+                        f"{task.request.request_number}: overtime "
+                        f"{'approved' if decision_status == Task.OvertimeStatus.APPROVED else 'declined'} "
+                        f"by the VPA for Task #{task.task_id}"
+                    )[:200],
+                    user=secretary,
+                    request=task.request,
+                )
+    except OvertimeDecisionError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save VPA overtime decision",
+            extra={"vpa_user_id": vpa_user.user_id, "task_id": task_id},
+        )
+        raise OvertimeDecisionError(
+            "save_failed",
+            OVERTIME_DECISION_NOT_SAVED_MESSAGE,
+        ) from exc
+
+    logger.info(
+        "VPA overtime decision saved",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "task_id": task.task_id,
+            "overtime_status": task.overtime_status,
+        },
+    )
+    return task
+
+
+# Short aliases for callers and tests that use a more direct service name.
+decide_overtime_task = handle_overtime_decision
+process_overtime_decision = handle_overtime_decision
+decide_overtime_request = handle_overtime_decision
+save_overtime_decision = handle_overtime_decision
 
 
 def approve_requester_registration(

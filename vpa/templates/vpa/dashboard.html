@@ -27,7 +27,59 @@
         <span class="tally-k">Held requests</span>
         <span class="tally-v">{{ held_requests|length }}</span>
     </a>
+    <a class="tally-item{% if overtime_tasks %} is-attention{% endif %}" href="#overtime-requests">
+        <span class="tally-k">Overtime approvals</span>
+        <span class="tally-v">{{ overtime_tasks|length }}</span>
+    </a>
 </nav>
+
+<section class="panel glass" id="overtime-requests" aria-labelledby="overtime-requests-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="overtime-requests-heading">Weekend overtime approvals</h2>
+            <p>Approve or decline tasks awaiting VPA authorization.</p>
+        </div>
+    </div>
+    {% if overtime_tasks %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Task</th>
+                    <th scope="col">Request</th>
+                    <th scope="col">Unit</th>
+                    <th scope="col">Planned dates</th>
+                    <th scope="col" class="end">Decision</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in overtime_tasks %}
+                <tr>
+                    <td><div class="cell-main">Task #{{ task.task_id }}</div><div class="cell-sub">{{ task.description }}</div></td>
+                    <td class="muted" data-label="Request">{{ task.request.request_number }}</td>
+                    <td class="muted" data-label="Unit">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}None{% endif %}</td>
+                    <td class="muted" data-label="Planned dates">{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</td>
+                    <td data-label="Decision">
+                        <div class="decision">
+                            <form method="post" action="{% url 'vpa:overtime_decline' task.task_id %}">
+                                {% csrf_token %}
+                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
+                            </form>
+                            <form method="post" action="{% url 'vpa:overtime_approve' task.task_id %}">
+                                {% csrf_token %}
+                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No overtime is awaiting approval</strong><p>Weekend overtime decisions will appear here.</p></div>
+    {% endif %}
+</section>
 
 <section class="panel glass" id="pending-requesters" aria-labelledby="pending-requesters-heading">
     <div class="panel-head">

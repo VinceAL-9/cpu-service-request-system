@@ -13,7 +13,7 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import Task, UserAccount
+from core.models import Notification, Task, UserAccount
 from core.responses import plain_text_response
 from unit.services import (
     TaskBudgetForwardingError,
@@ -112,6 +112,7 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
             "request_groups": request_groups,
             "request_count": sum(len(group["requests"]) for group in request_groups),
             "service_requests": service_requests,
+            "notifications": Notification.objects.filter(user=user).order_by("-created_at", "-notification_id")[:20],
         },
         status=200,
     )
