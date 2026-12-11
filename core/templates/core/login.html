@@ -1,6 +1,6 @@
 {% extends "core/base.html" %}
 
-{% block title %}Log in — FMS Service Desk{% endblock %}
+{% block title %}Log in — SRD Service Request Desk{% endblock %}
 
 {% block content %}
 <h2 id="auth-heading">Log in</h2>
@@ -15,9 +15,8 @@
     {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
     <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
 </form>
-<p class="auth-links">
-    <span>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></span>
-    <a href="{% url 'requester:login' %}">Requester log in</a>
-    <a href="{% url 'vpa:login' %}">VPA log in</a>
-</p>
+<div class="auth-links">
+    <p>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></p>
+    <p class="auth-alt">Or use the <a href="{% url 'requester:login' %}">requester</a> or <a href="{% url 'vpa:login' %}">VPA</a> log-in page.</p>
+</div>
 {% endblock %}

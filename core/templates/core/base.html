@@ -1,40 +1,34 @@
-{% load static %}<!DOCTYPE html>
+{% load static ui %}<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#141C62">
-    <title>{% block title %}Log in — FMS Service Desk{% endblock %}</title>
+    <title>{% block title %}Log in — SRD Service Request Desk{% endblock %}</title>
     <link rel="preload" href="{% static 'fonts/plus-jakarta-sans-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
-    <link rel="icon" href="{% static 'img/cpu-seal.svg' %}" type="image/svg+xml">
-    <script src="{% static 'js/app.js' %}" defer></script>
+    <link rel="stylesheet" href="{% asset 'css/design-system.css' %}">
+    <link rel="icon" href="{% static 'img/cpu-seal-64.png' %}" type="image/png">
+    <link rel="apple-touch-icon" href="{% static 'img/cpu-seal-180.png' %}">
+    <script src="{% asset 'js/app.js' %}" defer></script>
 </head>
 <body>
 <div class="auth">
-    <svg class="auth-rings" viewBox="0 0 800 800" aria-hidden="true">
-        <g fill="none" stroke="#FFFFFF" stroke-width="1.5">
-            <circle cx="400" cy="400" r="380"/><circle cx="400" cy="400" r="300"/><circle cx="400" cy="400" r="220"/>
-        </g>
-    </svg>
+    <aside class="auth-side">
+        <span class="auth-mark" aria-hidden="true">SRD</span>
 
-    <a class="auth-bar" href="{% url 'core:home' %}">
-        <span class="seal" role="img" aria-label="Central Philippine University seal"></span>
-        <span class="brand-copy">
-            <span class="brand-name">FMS Service Desk</span>
-            <span class="brand-sub">Central Philippine University</span>
-        </span>
-    </a>
+        <a class="auth-lockup" href="{% url 'core:home' %}">
+            <span class="auth-seal">
+                <img src="{% static 'img/cpu-seal.webp' %}" width="640" height="640" alt="Central Philippine University seal">
+            </span>
+            <span class="lockup-text">
+                <span class="brand-name">Service Request Desk</span>
+                <span class="brand-sub">Central Philippine University</span>
+            </span>
+        </a>
+    </aside>
 
-    <main class="auth-body">
-        <section class="auth-hero">
-            {% block hero %}
-            <h1>Report a repair.<br>Follow it to done.</h1>
-            <p>One place for facilities requests at Central Philippine University, for faculty, the FMS office and the Office of the VPA.</p>
-            {% endblock %}
-        </section>
-
-        <section class="auth-card{% block card_class %}{% endblock %}" aria-labelledby="auth-heading">
+    <main class="auth-main">
+        <section class="auth-form{% block card_class %}{% endblock %}" aria-labelledby="auth-heading">
             {% if messages %}
             <div class="messages" aria-label="Status messages">
                 {% for message in messages %}
@@ -44,12 +38,12 @@
             {% endif %}
             {% block content %}{% endblock %}
         </section>
-    </main>
 
-    <footer class="auth-foot">
-        <span>© {% now "Y" %} Central Philippine University</span>
-        <span>Office of the Vice President for Administration, Iloilo City</span>
-    </footer>
+        <footer class="auth-foot">
+            <span>© {% now "Y" %} Central Philippine University</span>
+            <span>Office of the Vice President for Administration, Iloilo City</span>
+        </footer>
+    </main>
 </div>
 </body>
 </html>
