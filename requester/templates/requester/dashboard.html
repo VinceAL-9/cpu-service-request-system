@@ -64,10 +64,10 @@
                         {% endif %}
                         {% endwith %}
                     </td>
-                    <td class="muted wrap" data-label="Location">{{ req.building.name }}, Rm {{ req.room_number }}<div class="cell-sub">{% if req.unit %}{{ req.unit.name }}{% else %}{{ req.office.name }}{% endif %}</div></td>
+                    <td class="muted wrap" data-label="Location">{{ req.building.name }}, Rm {{ req.room_number }}<div class="cell-sub">{{ req.office.name }}</div></td>
                     <td class="muted" data-label="Submitted">{{ req.submitted_at|date:"M j, Y" }}</td>
-                    <td data-label="Request status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span>{% if not req.unit %}<div class="cell-sub"><span class="status st-held">Held (VPA Alerted)</span></div>{% endif %}</td>
-                    <td data-label="Task status">{% if req.task %}<span class="status st-{{ req.task.status|slugify }}">{{ req.task.status }}</span>{% else %}<span class="status is-quiet">Not yet converted</span>{% endif %}</td>
+                    <td data-label="Request status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span>{% if req.unit %}<div class="cell-sub">{{ req.unit.name }}</div>{% else %}<div class="cell-sub"><span class="status st-held">Held (VPA Alerted)</span></div>{% endif %}</td>
+                    <td data-label="Task status">{% if req.task %}<span class="status st-{{ req.task.status|slugify }}">{{ req.task.status }}</span>{% else %}<span class="quiet-dash" aria-hidden="true">—</span><span class="sr-only">Not yet converted</span>{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>

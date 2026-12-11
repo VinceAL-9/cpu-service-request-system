@@ -40,7 +40,7 @@ class UnitRegistrationForm(forms.Form):
         max_length=UNIT_NAME_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Unit Name",
+        label="Unit name",
         error_messages={
             "required": INVALID_VALUES_MESSAGE,
             "max_length": INVALID_VALUES_MESSAGE,
@@ -59,7 +59,7 @@ class UnitRegistrationForm(forms.Form):
     secretary = forms.ModelChoiceField(
         queryset=get_eligible_unit_staff(),
         required=False,
-        empty_label="None (Optional)",
+        empty_label="None (optional)",
         label="Secretary",
         error_messages={
             "invalid_choice": INVALID_VALUES_MESSAGE,
@@ -68,13 +68,13 @@ class UnitRegistrationForm(forms.Form):
     budget_limit = forms.CharField(
         required=False,
         initial=f"{UNIT_BUDGET_DEFAULT:.2f}",
-        label="Budget Limit (PHP)",
+        label="Budget limit (₱)",
     )
     request_form_details = forms.CharField(
         max_length=UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Request Form Details",
+        label="Request form details",
         widget=forms.Textarea(attrs={"rows": 4}),
         error_messages={
             "required": INVALID_VALUES_MESSAGE,

@@ -1,7 +1,7 @@
 {% extends "requester/base.html" %}
 {% load ui %}
 
-{% block title %}Unit Staff Dashboard — {{ interface_id }}{% endblock %}
+{% block title %}Unit overview — {{ interface_id }}{% endblock %}
 
 {% block heading %}Welcome, {{ user_account.full_name|first_name }}{% endblock %}
 {% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
