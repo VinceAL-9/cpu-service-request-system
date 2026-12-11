@@ -1,4 +1,4 @@
-/* FMS Service Desk: small progressive enhancements. Every page works without this file. */
+/* SRD Service Request Desk: small progressive enhancements. Every page works without this file. */
 (function () {
     document.documentElement.classList.add("js");
 
@@ -13,6 +13,62 @@
             button.setAttribute("aria-label", shown ? "Show passcode" : "Hide passcode");
         });
     });
+
+    /* New request: picking a job type pre-picks the unit that handles it (the same
+       routing the server applies), unless the requester already chose one themselves. */
+    var routesEl = document.getElementById("job-type-routes");
+    var unitSelect = document.querySelector('select[name="unit"]');
+    if (routesEl && unitSelect) {
+        var routes = {};
+        try { routes = JSON.parse(routesEl.textContent) || {}; } catch (e) {}
+        var unitHint = document.querySelector("[data-unit-hint]");
+        var userPickedUnit = unitSelect.value !== "";
+        unitSelect.addEventListener("change", function () { userPickedUnit = true; });
+        document.querySelectorAll('input[name="job_type"]').forEach(function (radio) {
+            radio.addEventListener("change", function () {
+                var unitId = routes[radio.value];
+                if (!unitId || userPickedUnit) return;
+                unitSelect.value = String(unitId);
+                if (unitHint && unitSelect.selectedIndex > 0) {
+                    unitHint.textContent = radio.value + " requests go to " +
+                        unitSelect.options[unitSelect.selectedIndex].text + ". You can still change it.";
+                }
+            });
+        });
+    }
+
+    /* Show the "What kind of work?" field only while Others is the picked category */
+    document.querySelectorAll("[data-show-for-category]").forEach(function (field) {
+        var wanted = field.getAttribute("data-show-for-category");
+        var input = field.querySelector("input, textarea");
+        var radios = document.querySelectorAll('input[name="work_category"]');
+        var sync = function () {
+            var picked = document.querySelector('input[name="work_category"]:checked');
+            var keep = (picked && picked.value === wanted) ||
+                (input && input.value.trim() !== "") || field.hasAttribute("data-invalid");
+            field.hidden = !keep;
+        };
+        radios.forEach(function (r) { r.addEventListener("change", sync); });
+        sync();
+    });
+
+    /* Collapse the sidebar to an icon rail; the choice is remembered per browser */
+    var railToggle = document.querySelector(".rail-toggle");
+    if (railToggle) {
+        var root = document.documentElement;
+        var syncRail = function () {
+            var collapsed = root.classList.contains("rail-collapsed");
+            railToggle.setAttribute("aria-expanded", String(!collapsed));
+            railToggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+        };
+        railToggle.hidden = false;
+        syncRail();
+        railToggle.addEventListener("click", function () {
+            var collapsed = root.classList.toggle("rail-collapsed");
+            try { localStorage.setItem("fms-rail", collapsed ? "collapsed" : "open"); } catch (e) {}
+            syncRail();
+        });
+    }
 
     /* Sliding pill behind the selected item of a group. Each edge of the pill is
        its own inset (left, right, top, bottom), so the edge heading toward the new
