@@ -6,16 +6,11 @@
 {% block heading %}New service request{% endblock %}
 
 {% block content %}
+{{ job_type_routes|json_script:"job-type-routes" }}
 <div class="split">
     <form class="wide form glass" method="post" action="{% url 'requester:request_create' %}" novalidate aria-label="New service request">
         {% csrf_token %}
         {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
-
-        <div class="field"{% if form.unit.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.unit.id_for_label }}">Unit</label>
-            {{ form.unit }}
-            {% if form.unit.errors %}<p id="{{ form.unit.id_for_label }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
-        </div>
 
         <fieldset class="field"{% if form.job_type.errors %} data-invalid="true" aria-describedby="{{ form.job_type.id_for_label }}_error"{% endif %}>
             <legend>Job type</legend>
@@ -30,6 +25,13 @@
             {% if form.job_type.errors %}<p id="{{ form.job_type.id_for_label }}_error" class="field-error" role="alert">{{ form.job_type.errors.0 }}</p>{% endif %}
         </fieldset>
 
+        <div class="field"{% if form.unit.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.unit.id_for_label }}">Service unit</label>
+            {{ form.unit }}
+            <p class="hint" id="unit-hint" data-unit-hint>Picking a job type fills this in with the unit that handles it. You can still change it.</p>
+            {% if form.unit.errors %}<p id="{{ form.unit.id_for_label }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
+        </div>
+
         <fieldset class="field"{% if form.work_category.errors %} data-invalid="true" aria-describedby="{{ form.work_category.id_for_label }}_error"{% endif %}>
             <legend>Work category</legend>
             <div class="chips">
@@ -43,8 +45,8 @@
             {% if form.work_category.errors %}<p id="{{ form.work_category.id_for_label }}_error" class="field-error" role="alert">{{ form.work_category.errors.0 }}</p>{% endif %}
         </fieldset>
 
-        <div class="field"{% if form.other_category_text.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.other_category_text.id_for_label }}">If you picked Others, what kind of work? <span class="optional">(optional)</span></label>
+        <div class="field" data-show-for-category="Others"{% if form.other_category_text.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.other_category_text.id_for_label }}">What kind of work? <span class="optional">(optional)</span></label>
             {{ form.other_category_text }}
             {% if form.other_category_text.errors %}<p id="{{ form.other_category_text.id_for_label }}_error" class="field-error" role="alert">{{ form.other_category_text.errors.0 }}</p>{% endif %}
         </div>

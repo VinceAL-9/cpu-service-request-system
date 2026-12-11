@@ -55,7 +55,7 @@ class RequesterLoginForm(forms.Form):
     passcode = forms.CharField(
         required=False,
         strip=False,
-        label="15-Character Passcode",
+        label="15-character passcode",
         widget=forms.PasswordInput(render_value=False),
     )
 
@@ -77,7 +77,7 @@ class RequesterRegistrationForm(forms.Form):
         max_length=FULL_NAME_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Full Name",
+        label="Full name",
         error_messages={
             "required": FULL_NAME_REQUIRED_MESSAGE,
             "max_length": FULL_NAME_TOO_LONG_MESSAGE,
@@ -86,7 +86,7 @@ class RequesterRegistrationForm(forms.Form):
     passcode = forms.CharField(
         required=True,
         strip=False,
-        label="15-Character Passcode",
+        label="15-character passcode",
         widget=forms.PasswordInput(render_value=False),
         error_messages={
             "required": PASSCODE_LENGTH_MESSAGE,
@@ -171,7 +171,7 @@ class ServiceRequestForm(forms.Form):
         queryset=list_available_units(),
         required=True,
         empty_label="Select service unit",
-        label="Service Unit",
+        label="Service unit",
         error_messages={
             "required": UNIT_REQUIRED_MESSAGE,
             "invalid_choice": UNIT_REQUIRED_MESSAGE,
@@ -180,7 +180,7 @@ class ServiceRequestForm(forms.Form):
     job_type = forms.ChoiceField(
         choices=[("", "Select job type"), *ServiceRequest.JobType.choices],
         required=True,
-        label="Job Type",
+        label="Job type",
         error_messages={
             "required": JOB_TYPE_REQUIRED_MESSAGE,
             "invalid_choice": JOB_TYPE_REQUIRED_MESSAGE,
@@ -189,7 +189,7 @@ class ServiceRequestForm(forms.Form):
     work_category = forms.ChoiceField(
         choices=[("", "Select work category"), *ServiceRequest.WorkCategory.choices],
         required=True,
-        label="Work Category",
+        label="Work category",
         error_messages={
             "required": WORK_CATEGORY_REQUIRED_MESSAGE,
             "invalid_choice": WORK_CATEGORY_REQUIRED_MESSAGE,
@@ -199,7 +199,7 @@ class ServiceRequestForm(forms.Form):
         max_length=OTHER_CATEGORY_TEXT_MAX_LENGTH,
         strip=True,
         required=False,
-        label="Other Category Details",
+        label="Other category details",
         error_messages={
             "max_length": OTHER_CATEGORY_TOO_LONG_MESSAGE,
         },
@@ -221,7 +221,7 @@ class ServiceRequestForm(forms.Form):
         max_length=ROOM_NUMBER_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Room Number",
+        label="Room number",
         error_messages={
             "required": ROOM_NUMBER_REQUIRED_MESSAGE,
             "max_length": ROOM_NUMBER_TOO_LONG_MESSAGE,
