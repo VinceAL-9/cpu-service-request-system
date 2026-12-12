@@ -411,7 +411,7 @@ def _render_task_assign_page(
 @require_http_methods(["GET", "POST"])
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
-    """IF-002 / UC-05 / FR-030 / FR-031: Assign an AVAILABLE crew member or pull an OCCUPIED crew member onto a higher-priority task."""
+    """IF-002 / UC-05 / FR-030 / FR-031 / FR-032 / CR-036: Assign AVAILABLE crew or pull OCCUPIED crew onto a strictly higher-priority task."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     try:
         task = get_unit_task(user, task_id)

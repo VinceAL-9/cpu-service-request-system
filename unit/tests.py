@@ -2524,3 +2524,246 @@ class UnitCrewReassignmentTC031Tests(TestCase):
         self.assertFalse(
             TaskAssignment.objects.filter(task=self.high_task, crew=self.crew).exists()
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitCrewBlockedAssignmentTC032Tests(TestCase):
+    """TC-032: Block assigning OCCUPIED crew to lower/equal priority or duplicate same-task assignment (BR-016, CR-036)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc032",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc032",
+            full_name="Prof. Elena Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.crew = CrewMember.objects.create(
+            full_name="Carlo Villanueva",
+            trade="Electrical",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        self.current_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03201",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Main breaker panel inspection.",
+            room_number="EB101",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.current_task = Task.objects.create(
+            description="Main breaker panel repair",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("4000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.IN_PROGRESS,
+            request=self.current_req,
+        )
+        self.current_assignment = TaskAssignment.objects.create(
+            task=self.current_task,
+            crew=self.crew,
+        )
+
+        self.lower_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03202",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Replace corridor bulb.",
+            room_number="EB102",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.lower_task = Task.objects.create(
+            description="Corridor light bulb replacement",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("300.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.lower_req,
+        )
+
+        self.equal_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03203",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Urgent outlet rewiring in lab.",
+            room_number="EB201",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.equal_task = Task.objects.create(
+            description="Lab outlet rewiring",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("3500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.equal_req,
+        )
+
+        self.login_url = reverse("core:login")
+        self.current_assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.current_task.task_id},
+        )
+        self.lower_assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.lower_task.task_id},
+        )
+        self.equal_assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.equal_task.task_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_unit_staff(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc032_occupied_crew_blocked_from_lower_priority_task(self) -> None:
+        self._login_unit_staff()
+
+        for release_reason in ("", "Trying to pull to lower priority"):
+            with self.subTest(release_reason=release_reason):
+                resp = self.client.post(
+                    self.lower_assign_url,
+                    data={
+                        "crew_id": str(self.crew.crew_id),
+                        "release_reason": release_reason,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 409)
+                self.assertContains(
+                    resp,
+                    "Crew member is on a task of equal or higher priority.",
+                    status_code=409,
+                )
+
+                self.current_assignment.refresh_from_db()
+                self.assertIsNone(self.current_assignment.released_at)
+                self.assertEqual(self.current_assignment.release_reason, "")
+                self.assertFalse(
+                    TaskAssignment.objects.filter(
+                        task=self.lower_task,
+                        crew=self.crew,
+                    ).exists()
+                )
+                self.crew.refresh_from_db()
+                self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)
+                self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+    def test_tc032_occupied_crew_blocked_from_equal_priority_task(self) -> None:
+        self._login_unit_staff()
+
+        for release_reason in ("", "Trying to pull to equal priority"):
+            with self.subTest(release_reason=release_reason):
+                resp = self.client.post(
+                    self.equal_assign_url,
+                    data={
+                        "crew_id": str(self.crew.crew_id),
+                        "release_reason": release_reason,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 409)
+                self.assertContains(
+                    resp,
+                    "Crew member is on a task of equal or higher priority.",
+                    status_code=409,
+                )
+
+                self.current_assignment.refresh_from_db()
+                self.assertIsNone(self.current_assignment.released_at)
+                self.assertEqual(self.current_assignment.release_reason, "")
+                self.assertFalse(
+                    TaskAssignment.objects.filter(
+                        task=self.equal_task,
+                        crew=self.crew,
+                    ).exists()
+                )
+                self.crew.refresh_from_db()
+                self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)
+                self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+    def test_tc032_duplicate_assignment_to_same_task_rejected(self) -> None:
+        self._login_unit_staff()
+
+        for release_reason in ("", "Duplicate assignment attempt"):
+            with self.subTest(release_reason=release_reason):
+                resp = self.client.post(
+                    self.current_assign_url,
+                    data={
+                        "crew_id": str(self.crew.crew_id),
+                        "release_reason": release_reason,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 409)
+                self.assertContains(
+                    resp,
+                    "Already assigned to this task.",
+                    status_code=409,
+                )
+
+                self.assertEqual(
+                    TaskAssignment.objects.filter(
+                        task=self.current_task,
+                        crew=self.crew,
+                        released_at__isnull=True,
+                    ).count(),
+                    1,
+                )
+                self.current_assignment.refresh_from_db()
+                self.assertIsNone(self.current_assignment.released_at)
+                self.assertEqual(AuditLogEntry.objects.count(), 0)
