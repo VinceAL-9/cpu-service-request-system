@@ -200,6 +200,12 @@ class ServiceRequestForm(forms.Form):
         strip=True,
         required=False,
         label="Other category details",
+        widget=forms.TextInput(
+            attrs={
+                "maxlength": OTHER_CATEGORY_TEXT_MAX_LENGTH,
+                "placeholder": "e.g., Welding, Glass replacement",
+            }
+        ),
         error_messages={
             "max_length": OTHER_CATEGORY_TOO_LONG_MESSAGE,
         },
@@ -210,7 +216,14 @@ class ServiceRequestForm(forms.Form):
         strip=True,
         required=True,
         label="Details",
-        widget=forms.Textarea(attrs={"rows": 4}),
+        widget=forms.Textarea(
+            attrs={
+                "rows": 4,
+                "minlength": REQUEST_DETAILS_MIN_LENGTH,
+                "maxlength": REQUEST_DETAILS_MAX_LENGTH,
+                "placeholder": "e.g., Leaking faucet in Room 204 since Monday morning; floor is wet.",
+            }
+        ),
         error_messages={
             "required": DETAILS_REQUIRED_MESSAGE,
             "min_length": DETAILS_TOO_SHORT_MESSAGE,
@@ -222,6 +235,12 @@ class ServiceRequestForm(forms.Form):
         strip=True,
         required=True,
         label="Room number",
+        widget=forms.TextInput(
+            attrs={
+                "maxlength": ROOM_NUMBER_MAX_LENGTH,
+                "placeholder": "e.g., 204 or Lab 3",
+            }
+        ),
         error_messages={
             "required": ROOM_NUMBER_REQUIRED_MESSAGE,
             "max_length": ROOM_NUMBER_TOO_LONG_MESSAGE,

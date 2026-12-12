@@ -1558,3 +1558,143 @@ class PerformanceNFR001TC044Tests(TestCase):
         self.assertLessEqual(unit_p95, 3.0)
         self.assertLessEqual(vpa_p95, 1.5)
         self.assertLessEqual(unit_p95, 1.5)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UsabilityFormsNFR006TC049Tests(TestCase):
+    """TC-049 / NFR-006: Verify IF-003 request submission and IF-002 task conversion forms provide clear labels, inline helper text, mobile input hints, and accessible validation feedback."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.req_passcode = "Requester#2026!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc049",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc049",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-04901",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Leaking faucet in Room 204 since Monday morning.",
+            room_number="204",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.login_url = reverse("core:login")
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc049_if003_request_submission_form_usability_and_validation(self) -> None:
+        self._login(self.requester, self.req_passcode)
+        create_url = reverse("requester:request_create")
+
+        get_resp = self.client.get(create_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        body = get_resp.content.decode("utf-8")
+        self.assertIn("At least 10 characters.", body)
+        self.assertIn('minlength="10"', body)
+        self.assertIn('maxlength="1000"', body)
+        self.assertIn("e.g., 204 or Lab 3", body)
+        self.assertIn("What happens next", body)
+
+        # Short details trigger clear inline alert feedback
+        bad_resp = self.client.post(
+            create_url,
+            data={
+                "unit": str(self.unit.unit_id),
+                "job_type": ServiceRequest.JobType.PLUMBING,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "details": "Leak",
+                "room_number": "204",
+                "office": str(self.office.office_id),
+                "building": str(self.building.building_id),
+            },
+            secure=True,
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+        self.assertContains(bad_resp, 'data-invalid="true"', status_code=400)
+        self.assertContains(bad_resp, 'role="alert"', status_code=400)
+
+    def test_tc049_if002_task_conversion_form_usability_and_validation(self) -> None:
+        self._login(self.unit_staff, self.staff_passcode)
+        convert_url = reverse(
+            "unit:task_convert",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+        get_resp = self.client.get(convert_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        body = get_resp.content.decode("utf-8")
+        self.assertIn("Work description", body)
+        self.assertIn("Estimated total cost (PHP)", body)
+        self.assertIn('inputmode="decimal"', body)
+        self.assertIn("Weekend start dates automatically request VPA overtime approval.", body)
+        self.assertIn("Must be on or after the planned start date.", body)
+
+        # Missing description and reversed dates produce clear field-level alerts
+        bad_resp = self.client.post(
+            convert_url,
+            data={
+                "description": "",
+                "urgency": Task.Urgency.URGENT,
+                "cost_class": Task.CostClass.AFFORDABLE,
+                "estimated_total_cost": "1000.00",
+                "planned_start": "2026-12-18",
+                "planned_end": "2026-12-16",
+            },
+            secure=True,
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+        self.assertContains(
+            bad_resp,
+            "Please enter a brief description of the work to perform.",
+            status_code=400,
+        )
+        self.assertContains(
+            bad_resp,
+            "Planned end cannot be before planned start.",
+            status_code=400,
+        )

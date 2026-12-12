@@ -32,8 +32,9 @@
         <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
             {{ field.label_tag }}
             {{ field }}
+            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="hint">{{ field.help_text }}</p>{% endif %}
             {% for error in field.errors %}
-            <p class="field-error" role="alert">{{ error }}</p>
+            <p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ error }}</p>
             {% endfor %}
         </div>
         {% endfor %}

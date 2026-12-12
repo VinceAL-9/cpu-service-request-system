@@ -55,7 +55,7 @@
             <label for="{{ form.details.id_for_label }}">Details</label>
             {{ form.details }}
             {% if form.details.errors %}<p id="{{ form.details.id_for_label }}_error" class="field-error" role="alert">{{ form.details.errors.0 }}</p>{% endif %}
-            <p class="hint">What is wrong, since when, and how it affects the room.<span class="sr-only"> Up to 1,000 characters.</span> <span data-count-for="{{ form.details.id_for_label }}" data-max="1000" aria-hidden="true"></span></p>
+            <p class="hint" id="{{ form.details.id_for_label }}_help">At least 10 characters. Describe what is wrong, since when, and how it affects the room.<span class="sr-only"> Up to 1,000 characters.</span> <span data-count-for="{{ form.details.id_for_label }}" data-max="1000" aria-hidden="true"></span></p>
         </div>
 
         <div class="field-row">

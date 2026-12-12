@@ -27,35 +27,86 @@ class UnitStaffLoginForm(forms.Form):
 
 
 class TaskConversionForm(forms.Form):
-    """Validate Unit staff inputs before converting a Service Request into a Task."""
+    """Validate Unit staff inputs before converting a Service Request into a Task (FR-024, NFR-006)."""
 
     description = forms.CharField(
         max_length=TASK_DESCRIPTION_MAX_LENGTH,
         required=True,
         strip=True,
-        widget=forms.Textarea(attrs={"rows": 5}),
+        label="Work description",
+        help_text="Summarize the concrete maintenance work to be performed (up to 1,000 characters).",
+        error_messages={
+            "required": "Please enter a brief description of the work to perform.",
+        },
+        widget=forms.Textarea(
+            attrs={
+                "rows": 4,
+                "maxlength": TASK_DESCRIPTION_MAX_LENGTH,
+                "placeholder": "e.g., Replace damaged PVC elbow joint under sink #2.",
+            }
+        ),
     )
-    urgency = forms.ChoiceField(choices=Task.Urgency.choices, required=True)
-    cost_class = forms.ChoiceField(choices=Task.CostClass.choices, required=True)
+    urgency = forms.ChoiceField(
+        choices=Task.Urgency.choices,
+        required=True,
+        label="Urgency",
+        help_text="Urgent tasks receive Priority 3 or 4; Not Urgent tasks receive Priority 1 or 2.",
+        error_messages={"required": "Please select an urgency level."},
+    )
+    cost_class = forms.ChoiceField(
+        choices=Task.CostClass.choices,
+        required=True,
+        label="Cost class",
+        help_text="Combined with Urgency to calculate the automatic priority level (1–4).",
+        error_messages={"required": "Please select a cost class."},
+    )
     estimated_total_cost = forms.DecimalField(
         min_value=0,
         max_value=TASK_COST_MAX,
         max_digits=10,
         decimal_places=2,
         required=True,
+        label="Estimated total cost (PHP)",
+        help_text="Enter 0.00 if no material cost. Tasks over the unit budget limit forward to the VPA automatically.",
+        error_messages={
+            "required": "Please enter the estimated total cost (use 0.00 if none).",
+            "invalid": "Enter a valid peso amount (e.g., 1500.00).",
+        },
+        widget=forms.NumberInput(
+            attrs={
+                "step": "0.01",
+                "min": "0",
+                "inputmode": "decimal",
+                "placeholder": "0.00",
+            }
+        ),
     )
     materials = forms.CharField(
         max_length=TASK_MATERIALS_MAX_LENGTH,
         required=False,
         strip=True,
-        widget=forms.Textarea(attrs={"rows": 3}),
+        label="Materials needed (optional)",
+        help_text="Optional list of parts or supplies needed (up to 500 characters).",
+        widget=forms.Textarea(
+            attrs={
+                "rows": 3,
+                "maxlength": TASK_MATERIALS_MAX_LENGTH,
+                "placeholder": "e.g., 2x 1-inch PVC elbows, Teflon tape",
+            }
+        ),
     )
     planned_start = forms.DateField(
         required=True,
+        label="Planned start date",
+        help_text="Weekend start dates automatically request VPA overtime approval.",
+        error_messages={"required": "Please choose a planned start date."},
         widget=forms.DateInput(attrs={"type": "date"}),
     )
     planned_end = forms.DateField(
         required=True,
+        label="Planned end date",
+        help_text="Must be on or after the planned start date.",
+        error_messages={"required": "Please choose a planned end date."},
         widget=forms.DateInput(attrs={"type": "date"}),
     )
 
