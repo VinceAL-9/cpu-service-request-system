@@ -1194,4 +1194,31 @@ fieldset.field legend { padding: 0 0 10px; }
 
     .filters { display: grid; grid-template-columns: 1fr 1fr; }
     .filters .field:nth-of-type(3) { grid-column: 1 / -1; }
+
+    /* NFR-007 / TC-050: 360x800 mobile and iOS Safari ergonomics */
+    input, select, textarea { font-size: 16px; max-width: 100%; }
+    .form-actions { flex-wrap: wrap; gap: 10px; }
+    .form-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
+    .inline-form { width: 100%; }
+    .inline-form .btn-sm { min-height: 44px; }
+}
+
+/* NFR-007 / TC-050: Inline action forms and overflow safety across all supported browsers */
+.inline-form {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    margin: 0;
+}
+.inline-form input[type="date"] {
+    min-width: 0;
+    max-width: 100%;
+    height: 40px;
+}
+
+@media (max-width: 400px) {
+    .main { padding-left: 12px; padding-right: 12px; }
+    .data.stack td[data-label] { grid-template-columns: 6.25rem minmax(0, 1fr); column-gap: 8px; }
 }

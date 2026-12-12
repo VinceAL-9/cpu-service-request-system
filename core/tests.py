@@ -1698,3 +1698,169 @@ class UsabilityFormsNFR006TC049Tests(TestCase):
             "Planned end cannot be before planned start.",
             status_code=400,
         )
+
+
+@override_settings(
+    FMS_DISPLAY_SIGNING_KEY="tc050-cross-browser-signing-key",
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+)
+class CrossBrowserResponsiveNFR007TC050Tests(TestCase):
+    """TC-050 / NFR-007: Verify responsive CSS rules, viewport meta tags, and clean rendering across all Must-have workflows (1920x1080, 360x800, monitor)."""
+
+    def setUp(self) -> None:
+        from django.core import signing
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Compat2026!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc050",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc050",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc050",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-05001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair classroom sink pipe connection.",
+            room_number="EB205",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Repair classroom sink pipe",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.service_request,
+        )
+        self.display_token = signing.dumps(
+            {"unit_id": self.unit.unit_id},
+            key="tc050-cross-browser-signing-key",
+            salt="crew.task-display",
+            compress=True,
+        )
+        self.login_url = reverse("core:login")
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc050_responsive_and_cross_browser_css_rules_present(self) -> None:
+        design_css = Path("static/css/design-system.css").read_text(encoding="utf-8")
+        display_css = Path("static/css/task-display.css").read_text(encoding="utf-8")
+
+        for token in (
+            "-webkit-backdrop-filter",
+            "@media (max-width: 960px)",
+            "@media (max-width: 560px)",
+            "@media (max-width: 400px)",
+            ".inline-form",
+            ".table-scroll",
+        ):
+            self.assertIn(token, design_css)
+
+        for token in (
+            "@media (max-width: 700px)",
+            "@media (max-width: 400px)",
+            "-webkit-overflow-scrolling: touch",
+        ):
+            self.assertIn(token, display_css)
+
+    def test_tc050_must_have_workflows_render_with_viewport_meta_across_roles(self) -> None:
+        # Public/shared entry + Crew Task Display (FR-001, FR-039)
+        for url in (
+            self.login_url,
+            reverse("crew:task_display", kwargs={"token": self.display_token}),
+        ):
+            resp = self.client.get(url, secure=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn('name="viewport"', resp.content.decode("utf-8"))
+
+        # VPA Must-have screens (IF-001)
+        self._login(self.vpa, self.vpa_passcode)
+        for url in (
+            reverse("vpa:dashboard"),
+            reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id}),
+            reverse("vpa:approvals"),
+        ):
+            resp = self.client.get(url, secure=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn('name="viewport"', resp.content.decode("utf-8"))
+
+        # Unit Secretary/Supervisor Must-have screens (IF-002)
+        self._login(self.unit_staff, self.staff_passcode)
+        for url in (
+            reverse("unit:dashboard"),
+            reverse("unit:task_convert", kwargs={"request_id": self.service_request.request_id}),
+            reverse("unit:task_assign_crew", kwargs={"task_id": self.task.task_id}),
+            reverse("unit:phone_request_encode"),
+            reverse("crew:dashboard"),
+        ):
+            resp = self.client.get(url, secure=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn('name="viewport"', resp.content.decode("utf-8"))
+
+        # Requester Must-have screens (IF-003)
+        self._login(self.requester, self.req_passcode)
+        for url in (
+            reverse("requester:dashboard"),
+            reverse("requester:request_create"),
+            reverse("requester:request_detail", kwargs={"request_id": self.service_request.request_id}),
+        ):
+            resp = self.client.get(url, secure=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn('name="viewport"', resp.content.decode("utf-8"))

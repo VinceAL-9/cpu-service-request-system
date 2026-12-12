@@ -148,6 +148,7 @@
 .fms-display-page .table-wrap {
     max-height: calc(100vh - 260px);
     overflow: auto;
+    -webkit-overflow-scrolling: touch;
 }
 
 .fms-display-page table {
@@ -194,5 +195,16 @@
 
     .fms-display-page .table-wrap {
         max-height: none;
+    }
+}
+
+@media (max-width: 400px) {
+    .fms-display-page {
+        padding: 14px 12px;
+    }
+
+    .fms-display-page th,
+    .fms-display-page td {
+        padding: 12px 10px;
     }
 }
