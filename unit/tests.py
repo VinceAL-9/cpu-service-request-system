@@ -3010,3 +3010,205 @@ class UnitTaskFinishCrewReleaseTC033Tests(TestCase):
                 self.task.save(update_fields=["status"])
                 resp = self.client.post(self.finish_url, secure=True)
                 self.assertEqual(resp.status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitTaskStartTC034Tests(TestCase):
+    """TC-034: Start Pending task -> In Progress with actualStart and overtime approval guard (FR-034, BR-015, DR-046, DR-048, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc034",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_staff = UserAccount.objects.create(
+            login_id="sup_other_tc034",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.other_unit = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.other_staff,
+        )
+        self.other_staff.unit = self.other_unit
+        self.other_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc034",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self._req_counter = 1
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def _create_task(
+        self,
+        *,
+        status: str = Task.Status.PENDING,
+        overtime_status: str = Task.OvertimeStatus.NOT_NEEDED,
+    ) -> Task:
+        req = ServiceRequest.objects.create(
+            request_number=f"SR-2026-034{self._req_counter:02d}",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair laboratory drainage line.",
+            room_number="EB106",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self._req_counter += 1
+        return Task.objects.create(
+            description="Repair laboratory drainage line",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("4000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=status,
+            overtime_status=overtime_status,
+            request=req,
+        )
+
+    def test_tc034_start_pending_task_with_not_needed_or_approved_overtime(self) -> None:
+        self._login(self.unit_staff)
+
+        for overtime_status in (
+            Task.OvertimeStatus.NOT_NEEDED,
+            Task.OvertimeStatus.APPROVED,
+        ):
+            with self.subTest(overtime_status=overtime_status):
+                task = self._create_task(overtime_status=overtime_status)
+                start_url = reverse(
+                    "unit:task_start",
+                    kwargs={"task_id": task.task_id},
+                )
+                resp = self.client.post(start_url, secure=True)
+                self.assertEqual(resp.status_code, 302)
+                self.assertEqual(resp["Location"], self.dashboard_url)
+
+                task.refresh_from_db()
+                self.assertEqual(task.status, Task.Status.IN_PROGRESS)
+                self.assertIsNotNone(task.actual_start)
+                assert task.actual_start is not None
+                formatted = timezone.localtime(task.actual_start).strftime("%Y-%m-%d %H:%M")
+                self.assertRegex(formatted, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+                audit = AuditLogEntry.objects.get(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    request=task.request,
+                    user=self.unit_staff,
+                )
+                self.assertEqual(audit.old_value, Task.Status.PENDING)
+                self.assertEqual(audit.new_value, Task.Status.IN_PROGRESS)
+                self.assertIn(formatted, audit.reason)
+
+    def test_tc034_overtime_awaiting_vpa_or_declined_refuses_start(self) -> None:
+        self._login(self.unit_staff)
+
+        for blocked_overtime in (
+            Task.OvertimeStatus.AWAITING_VPA,
+            Task.OvertimeStatus.DECLINED,
+        ):
+            with self.subTest(overtime_status=blocked_overtime):
+                task = self._create_task(overtime_status=blocked_overtime)
+                start_url = reverse(
+                    "unit:task_start",
+                    kwargs={"task_id": task.task_id},
+                )
+                resp = self.client.post(start_url, secure=True)
+                self.assertEqual(resp.status_code, 409)
+                self.assertEqual(resp.content.decode("utf-8"), "Overtime not approved.")
+
+                task.refresh_from_db()
+                self.assertEqual(task.status, Task.Status.PENDING)
+                self.assertIsNone(task.actual_start)
+                self.assertFalse(
+                    AuditLogEntry.objects.filter(request=task.request).exists()
+                )
+
+    def test_tc034_non_pending_status_cross_unit_and_db_failure_rollback(self) -> None:
+        from unit.services import TASK_START_NOT_SAVED_MESSAGE
+
+        task = self._create_task()
+        start_url = reverse("unit:task_start", kwargs={"task_id": task.task_id})
+
+        # Cross-unit staff denied 403 + DENIED_ACCESS audit
+        self._login(self.other_staff)
+        cross_resp = self.client.post(start_url, secure=True)
+        self.assertEqual(cross_resp.status_code, 403)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.other_staff,
+            ).exists()
+        )
+
+        # Atomic rollback when audit write fails
+        self._login(self.unit_staff)
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(start_url, secure=True)
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(TASK_START_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertIsNone(task.actual_start)
+
+        # Non-Pending statuses rejected with 409
+        for non_pending in (
+            Task.Status.AWAITING_APPROVAL,
+            Task.Status.IN_PROGRESS,
+            Task.Status.FINISHED,
+            Task.Status.CONFIRMED,
+            Task.Status.DISCARDED,
+        ):
+            with self.subTest(status=non_pending):
+                task.status = non_pending
+                task.save(update_fields=["status"])
+                resp = self.client.post(start_url, secure=True)
+                self.assertEqual(resp.status_code, 409)

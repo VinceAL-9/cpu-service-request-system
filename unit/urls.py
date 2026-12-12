@@ -25,6 +25,11 @@ urlpatterns = [
         name="task_assign_crew",
     ),
     path(
+        "tasks/<int:task_id>/start/",
+        views.task_start_view,
+        name="task_start",
+    ),
+    path(
         "tasks/<int:task_id>/finish/",
         views.task_finish_view,
         name="task_finish",

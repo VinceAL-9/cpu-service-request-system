@@ -184,6 +184,10 @@
                     <td data-label="Overtime"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
                     <td class="end" data-label="Action">
                         {% if task.status == "Pending" %}
+                        <form class="inline-form" method="post" action="{% url 'unit:task_start' task.task_id %}">
+                            {% csrf_token %}
+                            <button class="btn btn-gold btn-sm" type="submit">Start work</button>
+                        </form>
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
                         {% elif task.status == "In Progress" %}

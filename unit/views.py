@@ -3,6 +3,7 @@
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
@@ -23,6 +24,7 @@ from unit.services import (
     TaskPriorityError,
     TaskRecordingError,
     TaskRescheduleError,
+    TaskStartError,
     UnitServiceRequestAccessError,
     UnitServiceRequestNotFoundError,
     UnitTaskAccessError,
@@ -39,6 +41,7 @@ from unit.services import (
     list_unit_service_requests,
     list_unit_tasks,
     mark_task_finished,
+    mark_task_started,
     record_task_for_request,
     reschedule_task_dates,
 )
@@ -529,4 +532,57 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
         )
 
     messages.success(request, f"Task #{task.task_id} marked as Finished.")
+    return redirect("unit:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-002 / FR-034 / BR-015: Mark a Pending task as In Progress and record actualStart."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit task start access denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    try:
+        started_task = mark_task_started(actor=user, task=task)
+    except PermissionError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit task start denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except TaskStartError as exc:
+        status_map = {
+            "task_not_found": 404,
+            "invalid_task_status": 409,
+            "overtime_not_approved": 409,
+            "save_failed": 500,
+        }
+        return plain_text_response(
+            exc.message,
+            status=status_map.get(exc.error_code, 500),
+            never_cache=True,
+        )
+
+    formatted_start = (
+        timezone.localtime(started_task.actual_start).strftime("%Y-%m-%d %H:%M")
+        if started_task.actual_start is not None
+        else ""
+    )
+    messages.success(
+        request,
+        f"Task #{started_task.task_id} marked as In Progress (started {formatted_start}).",
+    )
     return redirect("unit:dashboard")

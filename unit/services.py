@@ -1355,3 +1355,91 @@ def mark_task_finished(
         released_crew_ids=released_crew_ids,
         retained_unavailable_crew_ids=retained_unavailable_crew_ids,
     )
+
+
+STARTABLE_OVERTIME_STATUSES: tuple[str, ...] = (
+    Task.OvertimeStatus.NOT_NEEDED,
+    Task.OvertimeStatus.APPROVED,
+)
+OVERTIME_NOT_APPROVED_MESSAGE = "Overtime not approved."
+TASK_CANNOT_BE_STARTED_MESSAGE = "Only Pending tasks can be marked as started."
+TASK_START_NOT_SAVED_MESSAGE = "Task start could not be saved. Try again."
+
+
+class TaskStartError(Exception):
+    """Domain or persistence error raised when marking a Pending task as started fails (FR-034, BR-015)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+def mark_task_started(
+    *,
+    actor: UserAccount,
+    task: Task,
+) -> Task:
+    """Atomically transition a Pending task to In Progress, record actualStart, enforce overtime approval guard, and log to AuditLogEntry (FR-034, BR-015, DR-046, DR-048, FR-042)."""
+    unit = _require_active_unit_staff_for_request(actor, task.request)
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .filter(task_id=task.task_id)
+                .first()
+            )
+            if locked_task is None:
+                raise TaskStartError("task_not_found", "Task not found.")
+            if locked_task.request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only start tasks belonging to their own unit."
+                )
+            if locked_task.status != Task.Status.PENDING:
+                raise TaskStartError(
+                    "invalid_task_status",
+                    TASK_CANNOT_BE_STARTED_MESSAGE,
+                )
+            if locked_task.overtime_status not in STARTABLE_OVERTIME_STATUSES:
+                raise TaskStartError(
+                    "overtime_not_approved",
+                    OVERTIME_NOT_APPROVED_MESSAGE,
+                )
+
+            now = timezone.now()
+            formatted_start = timezone.localtime(now).strftime("%Y-%m-%d %H:%M")
+            locked_task.status = Task.Status.IN_PROGRESS
+            locked_task.actual_start = now
+            locked_task.save(update_fields=["status", "actual_start"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value=Task.Status.PENDING,
+                new_value=Task.Status.IN_PROGRESS,
+                reason=f"Task #{locked_task.task_id} started at {formatted_start}"[:300],
+                user=actor,
+                request=locked_task.request,
+            )
+    except (TaskStartError, PermissionError):
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to mark task as started",
+            extra={
+                "actor_id": actor.user_id,
+                "task_id": task.task_id,
+            },
+        )
+        raise TaskStartError("save_failed", TASK_START_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Task marked as In Progress",
+        extra={
+            "actor_id": actor.user_id,
+            "task_id": locked_task.task_id,
+            "actual_start": locked_task.actual_start.isoformat() if locked_task.actual_start else None,
+        },
+    )
+    return locked_task
