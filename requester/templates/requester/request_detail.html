@@ -4,7 +4,7 @@
 
 {% block crumb %}<a class="crumb" href="{% url 'requester:dashboard' %}">My requests /</a>{% endblock %}
 {% block heading %}{{ service_request.request_number }}{% endblock %}
-{% block subheading %}<p>Sent {{ service_request.submitted_at|date:"M j, Y · g:i A" }}</p>{% endblock %}
+{% block subheading %}<p>Sent {{ service_request.submitted_at|date:"M j, Y, g:i A" }}</p>{% endblock %}
 
 {% block content %}
 <div class="split">
@@ -15,7 +15,6 @@
                 <h2 id="request-heading">{{ service_request.job_type }}, {{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</h2>
                 <p>{{ service_request.request_number }}, via {{ service_request.source }}</p>
             </div>
-            <span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span>
         </div>
 
         <dl class="facts">
@@ -24,7 +23,6 @@
             <div><dt>Room number</dt><dd>{{ service_request.room_number }}</dd></div>
             <div><dt>Office</dt><dd>{{ service_request.office.name }}</dd></div>
             <div><dt>Assigned unit</dt><dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}<span class="status st-held">Held (VPA Alerted)</span>{% endif %}</dd></div>
-            <div><dt>Submitted</dt><dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd></div>
             {% with photos=service_request.photos.all %}
             <div><dt>Attached photos</dt><dd>{{ photos|length }}</dd></div>
             {% endwith %}

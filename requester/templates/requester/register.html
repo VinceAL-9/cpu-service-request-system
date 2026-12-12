@@ -2,16 +2,11 @@
 
 {% block title %}Requester Registration — IF-002{% endblock %}
 
-{% block hero %}
-<h1>Get an account for your office.</h1>
-<p>For deans, department heads and faculty of Central Philippine University. The Office of the VPA approves each account before you can log in. Student registrations are not accepted.</p>
-{% endblock %}
-
 {% block card_class %} is-wide{% endblock %}
 
 {% block content %}
 <h2 id="auth-heading">Register for an account</h2>
-<p class="lede">Your account stays pending until the Office of the VPA approves it.</p>
+<p class="lede">For deans, department heads and faculty. Your account stays pending until the Office of the VPA approves it. Student registrations are not accepted.</p>
 {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
 <form method="post" action="{% url 'requester:register' %}" novalidate>
     {% csrf_token %}

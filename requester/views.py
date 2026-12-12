@@ -12,7 +12,8 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import UserAccount
+from core.models import ServiceRequest, UserAccount
+from core.routing import resolve_responsible_unit
 from core.responses import plain_text_response
 from requester.forms import (
     RequesterLoginForm,
@@ -65,6 +66,16 @@ def _render_register_page(
     )
     add_never_cache_headers(response)
     return response
+
+
+def _job_type_routes() -> dict[str, int]:
+    """Job type -> the unit_id it routes to (FR-017), so the form can pre-pick the unit."""
+    routes: dict[str, int] = {}
+    for job_type in ServiceRequest.JobType.values:
+        unit = resolve_responsible_unit(job_type)
+        if unit is not None:
+            routes[job_type] = unit.unit_id
+    return routes
 
 
 def _parse_positive_int(raw_value: str | None, default: int | None) -> int | None:
@@ -146,6 +157,7 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             {
                 "interface_id": "IF-003",
                 "user_account": user,
+                "job_type_routes": _job_type_routes(),
                 "form": ServiceRequestForm(initial=initial_data),
                 "error_message": "",
             },
@@ -163,6 +175,7 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             {
                 "interface_id": "IF-003",
                 "user_account": user,
+                "job_type_routes": _job_type_routes(),
                 "form": form,
                 "error_message": "Please correct the highlighted fields.",
             },
@@ -194,6 +207,7 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             {
                 "interface_id": "IF-003",
                 "user_account": user,
+                "job_type_routes": _job_type_routes(),
                 "form": form,
                 "error_message": exc.message,
             },

@@ -5,7 +5,7 @@
 {% block heading %}Office of the VPA{% endblock %}
 {% block subheading %}<p>{% now "l, F j" %}. {% if pending_requesters %}{{ pending_requesters|length }} registration{{ pending_requesters|length|pluralize }} waiting for you.{% else %}No registrations are waiting.{% endif %}</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-gold" href="{% url 'vpa:unit_register' %}">
+<a class="btn {% if pending_requesters %}btn-ghost{% else %}btn-gold{% endif %}" href="{% url 'vpa:unit_register' %}">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     Register a service unit
 </a>
@@ -115,7 +115,10 @@
                         <div class="decision">
                             <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
                                 {% csrf_token %}
-                                <input type="text" name="rejection_reason" maxlength="300" required aria-label="Reason for rejecting {{ requester.full_name }}" placeholder="Reason for rejecting">
+                                <label class="reason">
+                                    <span class="reason-label" aria-hidden="true">Reason <span class="reason-req">required to reject</span></span>
+                                    <input type="text" name="rejection_reason" maxlength="300" required aria-label="Reason for rejecting {{ requester.full_name }} (required to reject)">
+                                </label>
                                 <button class="btn btn-danger btn-sm" type="submit">Reject</button>
                             </form>
                             <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">
@@ -138,7 +141,6 @@
     <section class="wide panel glass" id="registered-units" aria-labelledby="registered-units-heading">
         <div class="panel-head">
             <h2 id="registered-units-heading">Service units</h2>
-            <a class="text-link" href="{% url 'vpa:unit_register' %}">Register a unit</a>
         </div>
         {% if units %}
         <div class="table-scroll">
@@ -148,7 +150,7 @@
                         <th scope="col">Unit</th>
                         <th scope="col">Supervisor</th>
                         <th scope="col">Secretary</th>
-                        <th scope="col" class="num">Budget limit (PHP)</th>
+                        <th scope="col" class="num">Budget limit</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -157,7 +159,7 @@
                         <td class="wrap"><div class="cell-main">{{ unit.name }}</div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
                         <td class="muted" data-label="Supervisor">{{ unit.supervisor.full_name }}</td>
                         <td class="muted" data-label="Secretary">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
-                        <td class="num" data-label="Budget limit (PHP)">{{ unit.budget_limit|floatformat:"2g" }}</td>
+                        <td class="num" data-label="Budget limit">₱{{ unit.budget_limit|floatformat:"2g" }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>

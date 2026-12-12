@@ -1,24 +1,27 @@
 {% extends "core/base.html" %}
 
-{% block title %}Log in — FMS Service Desk{% endblock %}
+{% block title %}Log in — SRD Service Request Desk{% endblock %}
 
 {% block content %}
 <h2 id="auth-heading">Log in</h2>
 <p class="lede">Use the ID number and passcode from your account.</p>
 <form method="post" action="{% url 'core:login' %}">
     {% csrf_token %}
-    <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
+    <div class="field" {% if error_message %} data-invalid="true" {% endif %}>
         <label for="{{ form.login_id.id_for_label }}">ID number</label>
-        <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20" autocomplete="username" placeholder="e.g. 2019-00418" value="{{ form.login_id.value|default_if_none:'' }}"{% if error_message %} aria-invalid="true" aria-describedby="login-error"{% endif %} required>
+        <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20"
+            autocomplete="username" placeholder="e.g. 2019-00418" value="{{ form.login_id.value|default_if_none:'' }}"
+            {% if error_message %} aria-invalid="true" aria-describedby="login-error" {% endif %} required>
     </div>
-    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" describedby=error_message|yesno:"login-error," invalid=error_message %}
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name
+    label="Passcode" describedby=error_message|yesno:"login-error," invalid=error_message %}
     {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
     <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
 </form>
-<p class="auth-links">
-    <span>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></span>
+<div class="auth-links">
+    <p>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></p>
     <a href="{% url 'unit:login' %}">Unit staff log in</a>
-    <a href="{% url 'requester:login' %}">Requester log in</a>
-    <a href="{% url 'vpa:login' %}">VPA log in</a>
-</p>
+    <p class="auth-alt">Or use the <a href="{% url 'requester:login' %}">requester</a> or <a
+            href="{% url 'vpa:login' %}">VPA</a> log-in page.</p>
+</div>
 {% endblock %}
