@@ -45,4 +45,9 @@ urlpatterns = [
         views.over_budget_approve_view,
         name="over_budget_approve",
     ),
+    path(
+        "over-budget/<int:request_id>/decline/",
+        views.over_budget_decline_view,
+        name="over_budget_decline",
+    ),
 ]

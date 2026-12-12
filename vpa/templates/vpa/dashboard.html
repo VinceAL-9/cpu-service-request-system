@@ -65,6 +65,11 @@
                     <td class="num" data-label="Estimated cost (PHP)">{{ req.task.estimated_total_cost|floatformat:"2g" }}{% if req.unit %}<div class="cell-sub">Limit: {{ req.unit.budget_limit|floatformat:"2g" }}</div>{% endif %}</td>
                     <td data-label="Decision">
                         <div class="decision">
+                            <form method="post" action="{% url 'vpa:over_budget_decline' req.request_id %}">
+                                {% csrf_token %}
+                                <input type="text" name="decline_reason" maxlength="500" required aria-label="Reason for declining {{ req.request_number }}" placeholder="Reason for declining">
+                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
+                            </form>
                             <form method="post" action="{% url 'vpa:over_budget_approve' req.request_id %}">
                                 {% csrf_token %}
                                 <button class="btn btn-navy btn-sm" type="submit">Approve</button>
