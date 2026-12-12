@@ -1,0 +1,54 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Encode phone-in emergency — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Dashboard /</a>{% endblock %}
+{% block heading %}Encode phone-in emergency{% endblock %}
+{% block subheading %}<p>Record an emergency request received by phone. Phone source and emergency status are set automatically.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+{% endblock %}
+
+{% block content %}
+<div class="split">
+    <form class="wide form glass" method="post" novalidate aria-labelledby="phone-request-heading">
+        {% csrf_token %}
+        <div class="panel-head">
+            <div>
+                <h2 id="phone-request-heading">Caller and concern</h2>
+                <p>Caller department is required, including when the caller's name is unavailable.</p>
+            </div>
+        </div>
+
+        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+        {% if form.non_field_errors %}
+        {% for error in form.non_field_errors %}
+        <p class="field-error" role="alert">{{ error }}</p>
+        {% endfor %}
+        {% endif %}
+
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+            <p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        {% endfor %}
+
+        <div class="form-actions">
+            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Save emergency request</button>
+        </div>
+    </form>
+
+    <aside class="narrow">
+        <section class="side-card glass" aria-labelledby="request-flow-heading">
+            <h2 id="request-flow-heading">What happens next</h2>
+            <p>The request is saved as a phone-in emergency, assigned a tracking number, and added to your unit's incoming requests as Submitted.</p>
+            <p class="hint">A registered requester account is optional. The secretary who records the request is added to its audit history.</p>
+        </section>
+    </aside>
+</div>
+{% endblock %}
