@@ -2102,3 +2102,221 @@ class RequesterPrivacyIsolationTC018Tests(TestCase):
                 request_id=self.req_a.request_id,
             )
 
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterTaskFinishedNotificationTC019Tests(TestCase):
+    """TC-019: Requester in-system notification on Finished task with 3x 1-minute retries and audit fallback (FR-019, IF-010, AS-15, BR-008, DR-056)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.requester_passcode = "ReqPassTC019#26"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Pharmacy")
+        self.building = Building.objects.create(name="Pharmacy Hall")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc019",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-TC019-01",
+            full_name="Prof. Elena Ramos",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Pharmacy",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-01901",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair leaking sink trap in laboratory room 204.",
+            room_number="204",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replaced corroded sink trap and tested drain.",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1200.00"),
+            planned_start=date(2026, 12, 10),
+            planned_end=date(2026, 12, 10),
+            actual_finish=date(2026, 12, 10),
+            status=Task.Status.FINISHED,
+            request=self.service_request,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("requester:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_requester(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.requester.login_id, "passcode": self.requester_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc019_finished_task_sends_notification_and_displays_on_requester_dashboard(self) -> None:
+        from core.notifications import notify_requester_task_finished
+
+        sleeps: list[float] = []
+        result = notify_requester_task_finished(
+            task=self.task,
+            actor=self.supervisor,
+            sleep_fn=sleeps.append,
+        )
+
+        self.assertTrue(result.delivered)
+        self.assertIsNotNone(result.notification)
+        self.assertEqual(result.attempts, 1)
+        self.assertEqual(result.retries, 0)
+        self.assertIsNone(result.audit_log_entry)
+        self.assertEqual(sleeps, [])
+
+        notif = Notification.objects.get(
+            user=self.requester,
+            request=self.service_request,
+        )
+        self.assertLessEqual(len(notif.message), 200)
+        self.assertIn(self.service_request.request_number, notif.message)
+        self.assertIn("Finished", notif.message)
+        self.assertIn("Replaced corroded sink trap", notif.message)
+        self.assertIn("confirm completion", notif.message.lower())
+
+        # Requester dashboard shows both notification (IF-010) and Finished status (FR-014)
+        self._login_requester()
+        dash_resp = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, notif.message)
+        self.assertContains(dash_resp, Task.Status.FINISHED)
+
+    def test_tc019_transient_failure_retries_at_1_minute_intervals_and_succeeds(self) -> None:
+        from core.notifications import (
+            NOTIFICATION_RETRY_INTERVAL_SECONDS,
+            notify_requester_task_finished,
+        )
+
+        real_create = Notification.objects.create
+        calls = {"count": 0}
+        sleeps: list[float] = []
+
+        def flaky_create(*args: object, **kwargs: object) -> Notification:
+            calls["count"] += 1
+            if calls["count"] <= 2:
+                raise DatabaseError("transient notification failure")
+            return real_create(*args, **kwargs)
+
+        with patch("core.notifications.Notification.objects.create", side_effect=flaky_create):
+            result = notify_requester_task_finished(
+                task=self.task,
+                actor=self.supervisor,
+                sleep_fn=sleeps.append,
+            )
+
+        self.assertTrue(result.delivered)
+        self.assertEqual(result.attempts, 3)
+        self.assertEqual(result.retries, 2)
+        self.assertEqual(
+            sleeps,
+            [NOTIFICATION_RETRY_INTERVAL_SECONDS, NOTIFICATION_RETRY_INTERVAL_SECONDS],
+        )
+        self.assertIsNone(result.audit_log_entry)
+        self.assertEqual(
+            Notification.objects.filter(user=self.requester, request=self.service_request).count(),
+            1,
+        )
+
+    def test_tc019_exhausted_retries_logs_audit_and_keeps_finished_status_in_request_list(self) -> None:
+        from core.notifications import (
+            NOTIFICATION_MAX_RETRIES,
+            NOTIFICATION_RETRY_INTERVAL_SECONDS,
+            notify_requester_task_finished,
+        )
+
+        sleeps: list[float] = []
+        with patch(
+            "core.notifications.Notification.objects.create",
+            side_effect=DatabaseError("persistent notification outage"),
+        ):
+            result = notify_requester_task_finished(
+                task=self.task,
+                actor=self.supervisor,
+                sleep_fn=sleeps.append,
+            )
+
+        self.assertFalse(result.delivered)
+        self.assertIsNone(result.notification)
+        self.assertEqual(result.attempts, NOTIFICATION_MAX_RETRIES + 1)
+        self.assertEqual(result.retries, NOTIFICATION_MAX_RETRIES)
+        self.assertEqual(
+            sleeps,
+            [NOTIFICATION_RETRY_INTERVAL_SECONDS] * NOTIFICATION_MAX_RETRIES,
+        )
+        self.assertEqual(Notification.objects.count(), 0)
+
+        # Failure is recorded in AuditLogEntry (FR-019)
+        self.assertIsNotNone(result.audit_log_entry)
+        audit = AuditLogEntry.objects.get(
+            request=self.service_request,
+            user=self.supervisor,
+        )
+        self.assertEqual(audit.old_value, Task.Status.FINISHED)
+        self.assertEqual(audit.new_value, Task.Status.FINISHED)
+        self.assertIn("Notification delivery failed", audit.reason)
+        self.assertIn(self.service_request.request_number, audit.reason)
+
+        # Requester still sees Finished status in their request list (FR-014)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self._login_requester()
+        dash_resp = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, self.service_request.request_number)
+        self.assertContains(dash_resp, Task.Status.FINISHED)
+
+    def test_tc019_long_description_truncates_to_200_chars_and_non_finished_task_rejected(self) -> None:
+        from core.notifications import (
+            NOTIFICATION_MESSAGE_MAX_LENGTH,
+            format_task_finished_notification_message,
+            notify_requester_task_finished,
+        )
+
+        long_message = format_task_finished_notification_message(
+            request_number=self.service_request.request_number,
+            task_id=self.task.task_id,
+            task_description="X" * 500,
+        )
+        self.assertLessEqual(len(long_message), NOTIFICATION_MESSAGE_MAX_LENGTH)
+        self.assertIn(self.service_request.request_number, long_message)
+        self.assertIn("Finished", long_message)
+        self.assertIn("confirm completion", long_message.lower())
+
+        self.task.status = Task.Status.IN_PROGRESS
+        self.task.save(update_fields=["status"])
+        with self.assertRaises(ValueError):
+            notify_requester_task_finished(task=self.task, actor=self.supervisor)
+

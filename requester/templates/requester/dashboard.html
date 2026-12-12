@@ -23,6 +23,38 @@
     </div>
 </nav>
 
+{% if notifications %}
+<section class="panel glass" id="requester-notifications" aria-labelledby="requester-notifications-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="requester-notifications-heading">Notifications</h2>
+            <p>Updates on your service requests, including completion confirmation prompts.</p>
+        </div>
+        <span class="muted">{{ notifications|length }} alert{{ notifications|length|pluralize }}</span>
+    </div>
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Message</th>
+                    <th scope="col">Received</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for notification in notifications %}
+                <tr>
+                    <td><a class="id-link" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a></td>
+                    <td class="wrap" data-label="Message">{{ notification.message }}</td>
+                    <td class="muted" data-label="Received">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
 <section class="panel glass" id="my-requests" aria-labelledby="my-requests-heading">
     <div class="panel-head">
         <h2 id="my-requests-heading">My Submitted Service Requests</h2>

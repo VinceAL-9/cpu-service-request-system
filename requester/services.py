@@ -26,6 +26,7 @@ from core.models import (
     NAME_VALIDATOR,
     AuditLogEntry,
     Building,
+    Notification,
     Office,
     ServiceRequest,
     Unit,
@@ -730,3 +731,19 @@ def submit_service_request(
         },
     )
     return service_request
+
+
+def list_requester_notifications(
+    requester: UserAccount,
+    *,
+    limit: int = 20,
+) -> QuerySet[Notification]:
+    """Return recent in-system notifications owned by the given requester (IF-010, FR-019, DR-075)."""
+    if requester.role != UserAccount.Role.REQUESTER:
+        raise PermissionError("Only Requester accounts may view requester notifications.")
+    bounded_limit = max(1, min(limit, 100))
+    return (
+        Notification.objects.select_related("request")
+        .filter(user=requester)
+        .order_by("-created_at", "-notification_id")[:bounded_limit]
+    )

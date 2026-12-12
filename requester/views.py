@@ -26,6 +26,7 @@ from requester.services import (
     ServiceRequestSubmissionError,
     authenticate_requester,
     get_requester_service_request,
+    list_requester_notifications,
     list_requester_service_requests,
     register_requester,
     submit_service_request,
@@ -97,6 +98,7 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     page = _parse_positive_int(request.GET.get("page"), 1) or 1
     page_size = _parse_positive_int(request.GET.get("page_size"), None)
     request_page = list_requester_service_requests(user, page=page, page_size=page_size)
+    notifications = list(list_requester_notifications(user))
 
     response = render(
         request,
@@ -106,6 +108,7 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
             "user_account": user,
             "request_page": request_page,
             "service_requests": request_page.requests,
+            "notifications": notifications,
         },
         status=200,
     )
