@@ -186,8 +186,14 @@ def is_task_display_working_day(day: date) -> bool:
     return day.weekday() < 5
 
 
-def list_task_display_payload(unit_id: int, *, today: date | None = None) -> list[dict]:
-    """Return the day's actively assigned open tasks for a unit, display-safe and ordered (FR-039).
+def list_task_display_payload(
+    unit_id: int,
+    *,
+    today: date | None = None,
+    status: str | None = None,
+    crew_query: str | None = None,
+) -> list[dict]:
+    """Return the day's actively assigned open tasks for a unit, display-safe and ordered (FR-039, FR-040, NFR-002).
 
     A task is listed only when it has at least one assignment that has not been released,
     today falls within its planned start and end dates (inclusive), and it is Pending or
@@ -197,24 +203,47 @@ def list_task_display_payload(unit_id: int, *, today: date | None = None) -> lis
     if not is_task_display_working_day(day):
         return []
 
+    normalized_status = status.strip() if isinstance(status, str) else ""
+    if normalized_status and normalized_status not in TASK_DISPLAY_STATUSES:
+        return []
+    status_filter = (normalized_status,) if normalized_status else TASK_DISPLAY_STATUSES
+
+    normalized_crew = crew_query.strip() if isinstance(crew_query, str) else ""
+
     active_assignments = (
         TaskAssignment.objects.filter(released_at__isnull=True)
         .select_related("crew")
+        .only("assignment_id", "task_id", "crew__full_name")
         .order_by("crew__full_name", "assignment_id")
     )
+    assignment_exists = TaskAssignment.objects.filter(
+        task=OuterRef("pk"),
+        released_at__isnull=True,
+    )
+    if normalized_crew:
+        assignment_exists = assignment_exists.filter(
+            crew__full_name__icontains=normalized_crew
+        )
+
     tasks = (
         Task.objects.select_related("request")
+        .only(
+            "task_id",
+            "description",
+            "priority_level",
+            "planned_start",
+            "planned_end",
+            "urgency",
+            "status",
+            "request__request_number",
+        )
         .filter(
             request__unit_id=unit_id,
-            status__in=TASK_DISPLAY_STATUSES,
+            status__in=status_filter,
             planned_start__lte=day,
             planned_end__gte=day,
         )
-        .filter(
-            Exists(
-                TaskAssignment.objects.filter(task=OuterRef("pk"), released_at__isnull=True)
-            )
-        )
+        .filter(Exists(assignment_exists))
         .prefetch_related(
             Prefetch("assignments", queryset=active_assignments, to_attr="active_assignments")
         )

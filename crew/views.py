@@ -108,15 +108,22 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
 
 @require_GET
 def task_display_data_view(request: HttpRequest, token: str) -> HttpResponse:
-    """Return the latest display-safe task state for automatic monitor resync."""
+    """Return the latest display-safe task state for automatic monitor resync and fast filter/search (FR-039, FR-040, NFR-002)."""
     unit = _unit_for_display_token(token)
     if unit is None:
         return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
 
     today = timezone.localdate()
+    status_filter = request.GET.get("status") or None
+    crew_query = request.GET.get("crew") or None
     response = JsonResponse(
         {
-            "tasks": list_task_display_payload(unit.unit_id, today=today),
+            "tasks": list_task_display_payload(
+                unit.unit_id,
+                today=today,
+                status=status_filter,
+                crew_query=crew_query,
+            ),
             "working_day": is_task_display_working_day(today),
             "updated_at": timezone.now().isoformat(),
         },

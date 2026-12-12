@@ -63,10 +63,8 @@
         return `${count} task${count === 1 ? "" : "s"}`;
     }
 
-    // FR-040: status and crew name filters combine with AND, on the client, over the current state.
-    function matchesFilters(task) {
-        const status = statusFilter.value;
-        const query = crewSearch.value.trim().toLocaleLowerCase();
+    // FR-040 / NFR-002: status and crew name filters combine with AND on the client using a single DocumentFragment paint.
+    function matchesFilters(task, status, query) {
         if (status && task.status !== status) return false;
         if (!query) return true;
         return task.crew_names.some((name) => name.toLocaleLowerCase().includes(query));
@@ -74,8 +72,10 @@
 
     function renderState(state) {
         currentState = state;
-        const visibleTasks = state.tasks.filter(matchesFilters);
-        taskRows.replaceChildren();
+        const status = statusFilter.value;
+        const query = crewSearch.value.trim().toLocaleLowerCase();
+        const visibleTasks = state.tasks.filter((task) => matchesFilters(task, status, query));
+        const fragment = document.createDocumentFragment();
         for (const task of visibleTasks) {
             const row = document.createElement("tr");
             const priorityCell = document.createElement("td");
@@ -91,8 +91,9 @@
             addCell(row, task.planned_end);
             addCell(row, task.urgency);
             addCell(row, task.status);
-            taskRows.append(row);
+            fragment.append(row);
         }
+        taskRows.replaceChildren(fragment);
 
         const hasTasks = state.tasks.length > 0;
         const hasMatches = visibleTasks.length > 0;

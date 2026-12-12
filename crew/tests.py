@@ -978,3 +978,196 @@ class CrewUnitScopedCRUDTC038Tests(TestCase):
                 user=self.unit_b_staff,
             ).exists()
         )
+
+
+@override_settings(
+    FMS_DISPLAY_SIGNING_KEY="tc045-display-benchmark-signing-key",
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+)
+class TaskDisplayPerformanceTC045Tests(TestCase):
+    """TC-045 / NFR-002: Crew Task Display status filter and crew name search p95 <= 2.0s (target 1.0s) across 100 queries with 200 active/pending tasks."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.office = Office.objects.create(name="College of Engineering")
+        cls.building = Building.objects.create(name="Engineering Building")
+        cls.supervisor = UserAccount.objects.create(
+            login_id="sup_tc045",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode("UnitStaff#2026!"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        cls.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=cls.supervisor,
+        )
+        cls.supervisor.unit = cls.unit
+        cls.supervisor.save(update_fields=["unit"])
+
+        cls.requester = UserAccount.objects.create(
+            login_id="req_tc045",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode("Requester#2026!"),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=cls.office,
+        )
+
+        # Create 20 crew members
+        crew_names = [
+            "Lito Navarro",
+            "Dante Cruz",
+            "Carlos Reyes",
+            "Rico Dela Cruz",
+            "Arturo Mendoza",
+            "Nestor Gomez",
+            "Pedro Santos",
+            "Juan Bautista",
+            "Mario Villanueva",
+            "Roberto Lim",
+            "Marco Aquino",
+            "Edgar Flores",
+            "Noel Garcia",
+            "Victor Torres",
+            "Dennis Ramos",
+            "Allan Castillo",
+            "Reynaldo Morales",
+            "Fernando Castro",
+            "Ernesto Rivera",
+            "Rolando Diaz",
+        ]
+        crew_members = CrewMember.objects.bulk_create(
+            [
+                CrewMember(
+                    full_name=name,
+                    trade=CrewMember.Trade.PLUMBING if idx % 2 == 0 else CrewMember.Trade.CARPENTRY,
+                    maintenance_level=(idx % 4) + 1,
+                    status=CrewMember.Status.OCCUPIED,
+                    unit=cls.unit,
+                )
+                for idx, name in enumerate(crew_names)
+            ]
+        )
+
+        # Create 200 active/pending tasks scheduled on DISPLAY_WORKDAY
+        requests = ServiceRequest.objects.bulk_create(
+            [
+                ServiceRequest(
+                    request_number=f"SR-2026-{45000 + i:05d}",
+                    job_type=ServiceRequest.JobType.PLUMBING,
+                    work_category=ServiceRequest.WorkCategory.REPAIR,
+                    details=f"Working day maintenance job #{i} on campus.",
+                    room_number=f"R{(i % 50) + 1}",
+                    status=ServiceRequest.Status.PROCESSED,
+                    requester=cls.requester,
+                    office=cls.office,
+                    building=cls.building,
+                    unit=cls.unit,
+                )
+                for i in range(200)
+            ]
+        )
+        tasks = Task.objects.bulk_create(
+            [
+                Task(
+                    description=f"FMS Display Task #{i}",
+                    urgency=Task.Urgency.URGENT if i % 2 == 0 else Task.Urgency.NOT_URGENT,
+                    cost_class=Task.CostClass.AFFORDABLE,
+                    priority_level=(i % 4) + 1,
+                    estimated_total_cost=Decimal("2000.00"),
+                    planned_start=DISPLAY_WORKDAY,
+                    planned_end=DISPLAY_WORKDAY,
+                    status=Task.Status.IN_PROGRESS if i % 2 == 0 else Task.Status.PENDING,
+                    request=sr,
+                )
+                for i, sr in enumerate(requests)
+            ]
+        )
+        TaskAssignment.objects.bulk_create(
+            [
+                TaskAssignment(
+                    task=task,
+                    crew=crew_members[i % len(crew_members)],
+                )
+                for i, task in enumerate(tasks)
+            ]
+        )
+
+        cls.token = signing.dumps(
+            {"unit_id": cls.unit.unit_id},
+            key="tc045-display-benchmark-signing-key",
+            salt="crew.task-display",
+            compress=True,
+        )
+        cls.data_url = reverse("crew:task_display_data", kwargs={"token": cls.token})
+
+    @staticmethod
+    def _percentile(samples: list[float], pct: float) -> float:
+        ordered = sorted(samples)
+        idx = max(0, min(len(ordered) - 1, int(round((pct / 100.0) * (len(ordered) - 1)))))
+        return ordered[idx]
+
+    def test_tc045_100_status_and_crew_search_queries_under_2s_for_200_tasks(self) -> None:
+        import time
+        from pathlib import Path
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        # Verify client-side script uses DocumentFragment for zero-reload batched DOM updates
+        js_source = Path("static/js/task-display.js").read_text(encoding="utf-8")
+        self.assertIn("createDocumentFragment", js_source)
+        self.assertIn('event.preventDefault()', js_source)
+
+        query_matrix = [
+            {"status": "Pending"},
+            {"status": "In Progress"},
+            {"crew": "Navarro"},
+            {"crew": "Cruz"},
+            {"status": "In Progress", "crew": "Navarro"},
+            {"status": "Pending", "crew": "Cruz"},
+            {"crew": "Reyes"},
+            {"status": "Pending", "crew": "Mendoza"},
+            {"crew": "NoSuchCrewMember"},
+            {},
+        ]
+
+        timings: list[float] = []
+        with patch("crew.views.timezone.localdate", return_value=DISPLAY_WORKDAY):
+            # Verify bounded query count (<= 4 queries per JSON filter/search request)
+            with CaptureQueriesContext(connection) as ctx:
+                warm = self.client.get(self.data_url, data={"status": "In Progress", "crew": "Navarro"}, secure=True)
+            self.assertEqual(warm.status_code, 200)
+            self.assertLessEqual(len(ctx), 4)
+            warm_payload = warm.json()
+            self.assertEqual(len(warm_payload["tasks"]), 10)
+            for item in warm_payload["tasks"]:
+                self.assertEqual(item["status"], Task.Status.IN_PROGRESS)
+                self.assertTrue(any("navarro" in name.lower() for name in item["crew_names"]))
+
+            # Execute 100 timed status filter and crew name search queries
+            for idx in range(100):
+                params = query_matrix[idx % len(query_matrix)]
+                t0 = time.perf_counter()
+                resp = self.client.get(self.data_url, data=params, secure=True)
+                elapsed = time.perf_counter() - t0
+                self.assertEqual(resp.status_code, 200)
+                timings.append(elapsed)
+
+        p50 = self._percentile(timings, 50)
+        p95 = self._percentile(timings, 95)
+        max_time = max(timings)
+
+        print(
+            f"\n[TC-045 Benchmark Report | 200 working-day tasks | 100 filter/search queries]\n"
+            f"  Crew Task Display (IF-004/FR-040): p50={p50:.4f}s  p95={p95:.4f}s  max={max_time:.4f}s"
+        )
+
+        self.assertLessEqual(p95, 2.0)
+        self.assertLessEqual(p95, 1.0)
