@@ -113,8 +113,11 @@ class RequesterRegistrationForm(forms.Form):
         },
     )
     privacy_consent = forms.BooleanField(
-        required=False,
+        required=True,
         label="I consent to the processing of my personal data under RA 10173 (Data Privacy Act of 2012).",
+        error_messages={
+            "required": "You must consent to data processing under RA 10173 before registering.",
+        },
     )
 
     def __init__(self, *args: object, **kwargs: object) -> None:

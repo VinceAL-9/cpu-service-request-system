@@ -1864,3 +1864,234 @@ class CrossBrowserResponsiveNFR007TC050Tests(TestCase):
             resp = self.client.get(url, secure=True)
             self.assertEqual(resp.status_code, 200)
             self.assertIn('name="viewport"', resp.content.decode("utf-8"))
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=True,
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+)
+class DataPrivacyRA10173NFR008TC051Tests(TestCase):
+    """TC-051 / NFR-008: Verify HTTPS enforcement (IF-009), immutable ServiceRequest (FR-041), atomic audit logging (FR-042), PII-free VPA Unit View (FR-007), registration privacy consent (FR-011), and 1-year read-notification pruning (AS-12)."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Privacy202!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc051",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc051",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc051_secret",
+            full_name="Prof. Confidential Requester",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew = CrewMember.objects.create(
+            full_name="Hidden Crew Specialist",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-05101",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair main water line in laboratory.",
+            room_number="EB301",
+            caller_name="Private Phone Caller",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Repair laboratory main water line",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.service_request,
+        )
+        TaskAssignment.objects.create(task=self.task, crew=self.crew)
+        self.login_url = reverse("core:login")
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc051_https_redirect_and_pii_free_vpa_unit_view_over_https(self) -> None:
+        self._login(self.vpa, self.vpa_passcode)
+        unit_view_url = reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id})
+
+        # Non-HTTPS request redirects to HTTPS (IF-009)
+        http_resp = self.client.get(unit_view_url, secure=False)
+        self.assertEqual(http_resp.status_code, 301)
+        self.assertTrue(http_resp["Location"].startswith("https://"))
+
+        # Over HTTPS, VPA Unit View renders records with 0 requester or crew PII
+        https_resp = self.client.get(unit_view_url, secure=True)
+        self.assertEqual(https_resp.status_code, 200)
+        body = https_resp.content.decode("utf-8")
+        self.assertIn(self.service_request.request_number, body)
+        self.assertIn(self.task.description, body)
+        for pii in (
+            self.requester.full_name,
+            self.requester.login_id,
+            self.crew.full_name,
+            self.service_request.caller_name,
+        ):
+            self.assertNotIn(pii, body)
+
+    def test_tc051_deletion_blocked_and_state_changes_audited_atomically(self) -> None:
+        from core.models import ServiceRequestDeletionError
+        from unit.services import TaskStartError, mark_task_started
+
+        self._login(self.vpa, self.vpa_passcode)
+        delete_url = reverse(
+            "core:service_request_delete",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        resp = self.client.delete(delete_url, secure=True)
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_DELETION,
+                user=self.vpa,
+                request=self.service_request,
+            ).exists()
+        )
+        with self.assertRaises(ServiceRequestDeletionError):
+            self.service_request.delete()
+        self.assertTrue(
+            ServiceRequest.objects.filter(
+                request_id=self.service_request.request_id
+            ).exists()
+        )
+
+        # Atomic rollback when audit write fails on state change
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            with self.assertRaises(TaskStartError):
+                mark_task_started(actor=self.unit_staff, task=self.task)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+
+    def test_tc051_registration_privacy_consent_and_one_year_read_notification_pruning(self) -> None:
+        from datetime import timedelta
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django.utils import timezone
+
+        # 1. Registration requires privacy consent (FR-011 / RA 10173)
+        register_url = reverse("requester:register")
+        no_consent = self.client.post(
+            register_url,
+            data={
+                "login_id": "FAC-TC051-NO",
+                "full_name": "Prof. No Consent",
+                "passcode": "ConsentPass#202",
+                "affiliation": "College of Engineering",
+                "office": str(self.office.office_id),
+            },
+            secure=True,
+        )
+        self.assertEqual(no_consent.status_code, 400)
+        self.assertFalse(UserAccount.objects.filter(login_id="FAC-TC051-NO").exists())
+
+        with_consent = self.client.post(
+            register_url,
+            data={
+                "login_id": "FAC-TC051-OK",
+                "full_name": "Prof. With Consent",
+                "passcode": "ConsentPass#202",
+                "affiliation": "College of Engineering",
+                "office": str(self.office.office_id),
+                "privacy_consent": "on",
+            },
+            secure=True,
+        )
+        self.assertEqual(with_consent.status_code, 302)
+        registered = UserAccount.objects.get(login_id="FAC-TC051-OK")
+        self.assertIsNotNone(registered.privacy_consent_at)
+
+        # 2. 1-year read-notification retention pruning (AS-12, DR-056, DR-057, DR-061)
+        now = timezone.now()
+        old_read = Notification.objects.create(
+            message="Old read notification (> 1 year)",
+            user=self.requester,
+            request=self.service_request,
+            created_at=now - timedelta(days=400),
+            read_at=now - timedelta(days=366),
+        )
+        recent_read = Notification.objects.create(
+            message="Recent read notification (< 1 year)",
+            user=self.requester,
+            request=self.service_request,
+            created_at=now - timedelta(days=200),
+            read_at=now - timedelta(days=100),
+        )
+        old_unread = Notification.objects.create(
+            message="Old unread notification (must be kept)",
+            user=self.requester,
+            request=self.service_request,
+            created_at=now - timedelta(days=400),
+            read_at=None,
+        )
+
+        stdout = StringIO()
+        call_command("prune_read_notifications", stdout=stdout)
+        self.assertIn("Pruned 1 read notification(s)", stdout.getvalue())
+        self.assertFalse(Notification.objects.filter(pk=old_read.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=recent_read.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=old_unread.pk).exists())

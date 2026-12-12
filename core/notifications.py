@@ -2,10 +2,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import logging
 import time
 
 from django.db import DatabaseError
+from django.utils import timezone
 
 from core.models import AuditLogEntry, Notification, ServiceRequest, Task, UserAccount
 
@@ -14,6 +16,7 @@ logger = logging.getLogger(__name__)
 NOTIFICATION_MESSAGE_MAX_LENGTH = 200  # DR-056
 NOTIFICATION_MAX_RETRIES = 3  # AS-15, FR-019
 NOTIFICATION_RETRY_INTERVAL_SECONDS = 60  # AS-15: 1-minute intervals
+NOTIFICATION_RETENTION_DAYS = 365  # AS-12, NFR-008: 1-year read notification retention
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,3 +180,28 @@ def notify_requester_task_finished(
         retry_interval_seconds=retry_interval_seconds,
         sleep_fn=sleep_fn,
     )
+
+
+def prune_expired_read_notifications(
+    *,
+    now: datetime | None = None,
+    retention_days: int = NOTIFICATION_RETENTION_DAYS,
+) -> int:
+    """Remove read notifications older than 1 year while keeping unread and recent notifications (AS-12, DR-056, DR-057, DR-061, NFR-008)."""
+    if retention_days < 1:
+        raise ValueError("retention_days must be at least 1.")
+    reference_time = now or timezone.now()
+    cutoff = reference_time - timedelta(days=retention_days)
+    deleted_count, _ = Notification.objects.filter(
+        read_at__isnull=False,
+        read_at__lt=cutoff,
+    ).delete()
+    logger.info(
+        "Pruned expired read notifications",
+        extra={
+            "deleted_count": deleted_count,
+            "cutoff": cutoff.isoformat(),
+            "retention_days": retention_days,
+        },
+    )
+    return deleted_count
