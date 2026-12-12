@@ -1368,3 +1368,193 @@ class TransactionalAuditLogTC042Tests(TestCase):
                 new_value="   ",
                 service_request=req,
             )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PerformanceNFR001TC044Tests(TestCase):
+    """TC-044 / NFR-001: VPA Unit View (FR-007) and Supervisor Task List (FR-023, FR-037) render p95 <= 3.0s (target 1.5s) across 5,000 records and 50 active users."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.vpa_passcode = "Vpa#2026!PerfTest20!"
+        cls.staff_passcode = "UnitStaff#2026!"
+
+        cls.office = Office.objects.create(name="College of Engineering")
+        cls.building = Building.objects.create(name="Engineering Building")
+
+        cls.vpa = UserAccount.objects.create(
+            login_id="vpa_tc044",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(cls.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        cls.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc044",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(cls.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        cls.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=cls.unit_staff,
+        )
+        cls.unit_staff.unit = cls.unit
+        cls.unit_staff.save(update_fields=["unit"])
+
+        # Populate 50 active users (1 VPA + 1 Unit Staff + 48 Requesters)
+        req_hash = hash_passcode("Requester#2026!")
+        requesters = UserAccount.objects.bulk_create(
+            [
+                UserAccount(
+                    login_id=f"req_tc044_{idx:02d}",
+                    full_name=f"Requester User {idx}",
+                    passcode_hash=req_hash,
+                    role=UserAccount.Role.REQUESTER,
+                    account_status=UserAccount.AccountStatus.ACTIVE,
+                    is_active=True,
+                    office=cls.office,
+                )
+                for idx in range(1, 49)
+            ]
+        )
+
+        # Populate 5,000 request + task records (2,500 ServiceRequests + 2,500 Tasks)
+        req_statuses = (
+            ServiceRequest.Status.SUBMITTED,
+            ServiceRequest.Status.PROCESSED,
+            ServiceRequest.Status.FOR_VPA_APPROVAL,
+            ServiceRequest.Status.DECLINED,
+        )
+        task_statuses = (
+            Task.Status.PENDING,
+            Task.Status.IN_PROGRESS,
+            Task.Status.AWAITING_APPROVAL,
+            Task.Status.FINISHED,
+            Task.Status.CONFIRMED,
+        )
+        base_start = date(2026, 12, 1)
+
+        service_requests = ServiceRequest.objects.bulk_create(
+            [
+                ServiceRequest(
+                    request_number=f"SR-2026-{44000 + i:05d}",
+                    job_type=ServiceRequest.JobType.PLUMBING,
+                    work_category=ServiceRequest.WorkCategory.REPAIR,
+                    details=f"Maintenance request item #{i} for campus facility triage.",
+                    room_number=f"R{(i % 200) + 1}",
+                    status=req_statuses[i % len(req_statuses)],
+                    requester=requesters[i % len(requesters)],
+                    office=cls.office,
+                    building=cls.building,
+                    unit=cls.unit,
+                )
+                for i in range(2500)
+            ],
+            batch_size=500,
+        )
+
+        Task.objects.bulk_create(
+            [
+                Task(
+                    description=f"Maintenance task #{i} for campus facility triage",
+                    urgency=(
+                        Task.Urgency.URGENT if i % 2 == 0 else Task.Urgency.NOT_URGENT
+                    ),
+                    cost_class=(
+                        Task.CostClass.SIGNIFICANT
+                        if i % 3 == 0
+                        else Task.CostClass.AFFORDABLE
+                    ),
+                    priority_level=(i % 4) + 1,
+                    estimated_total_cost=Decimal("2500.00"),
+                    planned_start=base_start,
+                    planned_end=base_start,
+                    status=task_statuses[i % len(task_statuses)],
+                    request=sr,
+                )
+                for i, sr in enumerate(service_requests)
+            ],
+            batch_size=500,
+        )
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    @staticmethod
+    def _percentile(samples: list[float], pct: float) -> float:
+        ordered = sorted(samples)
+        idx = max(0, min(len(ordered) - 1, int(round((pct / 100.0) * (len(ordered) - 1)))))
+        return ordered[idx]
+
+    def test_tc044_vpa_unit_view_and_supervisor_task_list_p95_under_3s(self) -> None:
+        import time
+
+        self.assertEqual(ServiceRequest.objects.count() + Task.objects.count(), 5000)
+        self.assertEqual(UserAccount.objects.filter(is_active=True).count(), 50)
+
+        # 50 timed page loads of VPA Unit View (FR-007)
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self._login(self.vpa, self.vpa_passcode)
+        vpa_unit_url = reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id})
+        vpa_times: list[float] = []
+        with CaptureQueriesContext(connection) as vpa_queries:
+            warm = self.client.get(vpa_unit_url, secure=True)
+        self.assertEqual(warm.status_code, 200)
+        self.assertLessEqual(len(vpa_queries), 8)
+        self.assertContains(warm, "2500")
+
+        for _ in range(50):
+            t0 = time.perf_counter()
+            resp = self.client.get(vpa_unit_url, secure=True)
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(resp.status_code, 200)
+            vpa_times.append(elapsed)
+
+        # 50 timed page loads of Supervisor Task List (FR-023, FR-037)
+        self._login(self.unit_staff, self.staff_passcode)
+        unit_dash_url = reverse("unit:dashboard")
+        unit_times: list[float] = []
+        with CaptureQueriesContext(connection) as unit_queries:
+            warm_unit = self.client.get(unit_dash_url, secure=True)
+        self.assertEqual(warm_unit.status_code, 200)
+        self.assertLessEqual(len(unit_queries), 6)
+
+        for _ in range(50):
+            t0 = time.perf_counter()
+            resp = self.client.get(unit_dash_url, secure=True)
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(resp.status_code, 200)
+            unit_times.append(elapsed)
+
+        vpa_p50 = self._percentile(vpa_times, 50)
+        vpa_p95 = self._percentile(vpa_times, 95)
+        vpa_max = max(vpa_times)
+
+        unit_p50 = self._percentile(unit_times, 50)
+        unit_p95 = self._percentile(unit_times, 95)
+        unit_max = max(unit_times)
+
+        print(
+            f"\n[TC-044 Load Report | 5,000 records | 50 active users | 50 timed loads each]\n"
+            f"  VPA Unit View (FR-007):        p50={vpa_p50:.4f}s  p95={vpa_p95:.4f}s  max={vpa_max:.4f}s\n"
+            f"  Supervisor Task List (FR-023): p50={unit_p50:.4f}s  p95={unit_p95:.4f}s  max={unit_max:.4f}s"
+        )
+
+        self.assertLessEqual(vpa_p95, 3.0)
+        self.assertLessEqual(unit_p95, 3.0)
+        self.assertLessEqual(vpa_p95, 1.5)
+        self.assertLessEqual(unit_p95, 1.5)

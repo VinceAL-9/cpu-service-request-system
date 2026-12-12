@@ -120,12 +120,20 @@ def unit_login_view(request: HttpRequest) -> HttpResponse:
 @require_GET
 @role_required(UserAccount.Role.UNIT_STAFF)
 def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """IF-002 / FR-023 / FR-037: incoming requests and current tasks grouped by status."""
+    """IF-002 / FR-023 / FR-037 / NFR-001: incoming requests and current tasks grouped by status with bounded pagination."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        limit = max(1, min(int(request.GET.get("limit", 50)), 100))
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        offset = max(0, int(request.GET.get("offset", 0)))
+    except (TypeError, ValueError):
+        offset = 0
+
     unit = get_assigned_unit(user)
-    tasks = list(list_unit_tasks(user))  # evaluated once (NFR-001)
-    request_groups = list_unit_incoming_requests(user)
-    service_requests = list_unit_service_requests(user)
+    tasks = list(list_unit_tasks(user, limit=limit, offset=offset))
+    request_groups = list_unit_incoming_requests(user, limit=limit, offset=offset)
     response = render(
         request,
         "unit/dashboard.html",
@@ -137,7 +145,8 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
             "task_groups": group_unit_tasks(tasks),
             "request_groups": request_groups,
             "request_count": sum(len(group["requests"]) for group in request_groups),
-            "service_requests": service_requests,
+            "page_limit": limit,
+            "page_offset": offset,
             "notifications": Notification.objects.filter(user=user).order_by("-created_at", "-notification_id")[:20],
         },
         status=200,

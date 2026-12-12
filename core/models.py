@@ -333,6 +333,10 @@ class ServiceRequest(models.Model):
         db_table = "service_request"
         indexes = [
             models.Index(fields=["unit", "status"], name="idx_sr_unit_status"),  # NFR-001
+            models.Index(
+                fields=["unit", "submitted_at", "request_number"],
+                name="idx_sr_unit_submitted_num",
+            ),  # NFR-001, FR-023, FR-007
             models.Index(fields=["requester", "submitted_at"], name="idx_sr_requester_submitted"),  # NFR-001
         ]
 
@@ -485,6 +489,10 @@ class Task(models.Model):
                 fields=["status", "-priority_level", "planned_start"],
                 name="idx_task_queue_priority",
             ),  # FR-037, NFR-001
+            models.Index(
+                fields=["-priority_level", "planned_start", "task_id"],
+                name="idx_task_priority_start",
+            ),  # FR-007, FR-037, NFR-001
         ]
 
     def __str__(self) -> str:

@@ -234,19 +234,42 @@ def get_assigned_unit(user: UserAccount) -> Unit | None:
     return user.unit
 
 
-def list_unit_tasks(user: UserAccount) -> QuerySet[Task]:
-    """Return a unit's tasks ordered by priority, then planned start (FR-037)."""
+def list_unit_tasks(
+    user: UserAccount,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> QuerySet[Task]:
+    """Return a unit's tasks ordered by priority, then planned start (FR-037, NFR-001)."""
     unit = get_assigned_unit(user)
     if unit is None:
         return Task.objects.none()
 
-    return (
-        Task.objects.select_related(
-            "request", "request__requester", "request__office", "request__building"
+    qs = (
+        Task.objects.select_related("request")
+        .only(
+            "task_id",
+            "description",
+            "urgency",
+            "cost_class",
+            "priority_level",
+            "estimated_total_cost",
+            "planned_start",
+            "planned_end",
+            "actual_start",
+            "actual_finish",
+            "status",
+            "overtime_status",
+            "request__request_id",
+            "request__request_number",
+            "request__unit_id",
         )
-        .filter(request__unit=unit)
+        .filter(request__unit_id=unit.unit_id)
         .order_by("-priority_level", "planned_start", "task_id")
     )
+    if limit is not None:
+        return qs[offset : offset + limit]
+    return qs
 
 
 def list_unit_service_requests(user: UserAccount) -> QuerySet[ServiceRequest]:
@@ -923,8 +946,13 @@ def reschedule_task_dates(
     return locked_task
 
 
-def list_unit_incoming_requests(user: UserAccount) -> list[RequestGroup]:
-    """FR-023: the user's own unit's requests, grouped by status (empty groups left out).
+def list_unit_incoming_requests(
+    user: UserAccount,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[RequestGroup]:
+    """FR-023 / NFR-001: the user's own unit's requests, grouped by status (empty groups left out).
 
     Scoped strictly to ``user.unit_id`` (DR-062, DR-068). A unit-less account gets an
     empty list rather than a ``unit IS NULL`` query, which would expose unrouted requests.
@@ -935,9 +963,23 @@ def list_unit_incoming_requests(user: UserAccount) -> list[RequestGroup]:
 
     requests = (
         ServiceRequest.objects.select_related("building")
+        .only(
+            "request_id",
+            "request_number",
+            "job_type",
+            "work_category",
+            "other_category_text",
+            "room_number",
+            "status",
+            "submitted_at",
+            "unit_id",
+            "building__name",
+        )
         .filter(unit_id=user.unit_id)
         .order_by("submitted_at", "request_number")
     )
+    if limit is not None:
+        requests = requests[offset : offset + limit]
     grouped = _group_by_status(requests, REQUEST_STATUS_ORDER)
     return [RequestGroup(status=status, requests=items) for status, items in grouped]
 

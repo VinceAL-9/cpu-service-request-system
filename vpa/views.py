@@ -139,9 +139,18 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
 @require_GET
 @role_required(UserAccount.Role.VPA)
 def vpa_unit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
-    """IF-001 / FR-007 / UC-07 / BR-002: VPA Unit View listing requests and tasks by status and priority without PII."""
+    """IF-001 / FR-007 / UC-07 / BR-002 / NFR-001: VPA Unit View listing requests and tasks by status and priority without PII."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    unit_view_data = get_vpa_unit_view_data(unit_id)
+    try:
+        limit = max(1, min(int(request.GET.get("limit", 50)), 100))
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        offset = max(0, int(request.GET.get("offset", 0)))
+    except (TypeError, ValueError):
+        offset = 0
+
+    unit_view_data = get_vpa_unit_view_data(unit_id, limit=limit, offset=offset)
     if unit_view_data is None:
         return plain_text_response("Service unit not found.", status=404, never_cache=True)
 
@@ -152,6 +161,8 @@ def vpa_unit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
             "interface_id": "IF-001",
             "user_account": user,
             "units": list_registered_units(),
+            "page_limit": limit,
+            "page_offset": offset,
             **unit_view_data,
         },
         status=200,

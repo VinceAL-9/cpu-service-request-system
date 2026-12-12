@@ -10,7 +10,7 @@ from typing import TypedDict
 from django.conf import settings
 from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import F, QuerySet
+from django.db.models import Count, F, QuerySet
 from django.utils import timezone
 
 from core.approvals import (
@@ -361,14 +361,32 @@ class UnitViewData(TypedDict):
     task_groups: list[UnitTaskStatusGroup]
 
 
-def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
-    """Fetch a unit's requests and tasks grouped by status and priority without requester or crew PII (FR-007, UC-07, NFR-008)."""
+def get_vpa_unit_view_data(
+    unit_id: int,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> UnitViewData | None:
+    """Fetch a unit's requests and tasks grouped by status and priority without requester or crew PII (FR-007, UC-07, NFR-001, NFR-008)."""
     unit = Unit.objects.select_related("supervisor", "secretary").filter(unit_id=unit_id).first()
     if unit is None:
         return None
 
+    request_counts_map: dict[str, int] = {
+        row["status"]: row["count"]
+        for row in ServiceRequest.objects.filter(unit_id=unit.unit_id)
+        .values("status")
+        .annotate(count=Count("request_id"))
+    }
+    task_counts_map: dict[str, int] = {
+        row["status"]: row["count"]
+        for row in Task.objects.filter(request__unit_id=unit.unit_id)
+        .values("status")
+        .annotate(count=Count("task_id"))
+    }
+
     # Strictly project non-PII columns: never select requester, caller_name, or crew assignments.
-    raw_requests = list(
+    request_qs = (
         ServiceRequest.objects.filter(unit_id=unit.unit_id)
         .values(
             "request_id",
@@ -394,6 +412,9 @@ def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
             "-request_id",
         )
     )
+    if limit is not None:
+        request_qs = request_qs[offset : offset + limit]
+    raw_requests = list(request_qs)
 
     requests_by_status: dict[str, list[UnitViewRequestRow]] = {
         status: [] for status in VPA_REQUEST_STATUS_ORDER
@@ -419,7 +440,7 @@ def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
         }
         requests_by_status.setdefault(row["status"], []).append(projected_request)
 
-    raw_tasks = list(
+    task_qs = (
         Task.objects.filter(request__unit_id=unit.unit_id)
         .values(
             "task_id",
@@ -441,6 +462,9 @@ def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
         )
         .order_by("-priority_level", "planned_start", "task_id")
     )
+    if limit is not None:
+        task_qs = task_qs[offset : offset + limit]
+    raw_tasks = list(task_qs)
 
     tasks_by_status: dict[str, list[UnitViewTaskRow]] = {
         status: [] for status in VPA_TASK_STATUS_ORDER
@@ -467,11 +491,11 @@ def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
         tasks_by_status.setdefault(row["status"], []).append(projected_task)
 
     request_status_counts: list[StatusCountItem] = [
-        {"status": status, "count": len(requests_by_status[status])}
+        {"status": status, "count": request_counts_map.get(status, 0)}
         for status in VPA_REQUEST_STATUS_ORDER
     ]
     task_status_counts: list[StatusCountItem] = [
-        {"status": status, "count": len(tasks_by_status[status])}
+        {"status": status, "count": task_counts_map.get(status, 0)}
         for status in VPA_TASK_STATUS_ORDER
     ]
 
@@ -488,8 +512,8 @@ def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
 
     return {
         "unit": unit,
-        "total_requests": len(raw_requests),
-        "total_tasks": len(raw_tasks),
+        "total_requests": sum(request_counts_map.values()),
+        "total_tasks": sum(task_counts_map.values()),
         "request_status_counts": request_status_counts,
         "task_status_counts": task_status_counts,
         "request_groups": request_groups,
