@@ -9,6 +9,7 @@ import logging
 
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import QuerySet
+from django.utils import timezone
 
 from core.approvals import (
     escalate_overtime,
@@ -17,11 +18,14 @@ from core.approvals import (
 )
 from core.models import (
     AuditLogEntry,
+    Building,
+    Office,
     ServiceRequest,
     Task,
     Unit,
     UserAccount,
 )
+from core.routing import generate_next_request_number
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,22 @@ class UnitServiceRequestNotFoundError(LookupError):
 
 class UnitServiceRequestAccessError(PermissionError):
     """Raised when Unit staff attempt to access another Unit's Service Request."""
+
+
+class PhoneInEmergencyRequestError(Exception):
+    """Raised when a phone-in emergency request cannot be validated or saved."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors = dict(field_errors or {})
 
 
 class TaskOvertimeEscalationError(Exception):
@@ -225,6 +245,173 @@ def get_assigned_unit(user: UserAccount) -> Unit | None:
     if user.unit_id is None:
         return None
     return user.unit
+
+
+def encode_phone_in_emergency_request(
+    *,
+    actor: UserAccount,
+    caller_name: str,
+    caller_department: Office,
+    requester: UserAccount | None,
+    job_type: str,
+    work_category: str,
+    other_category_text: str,
+    details: str,
+    building: Building,
+    room_number: str,
+) -> ServiceRequest:
+    """Save a phone-in emergency request for the assigned Unit Secretary."""
+    if actor.role != UserAccount.Role.UNIT_STAFF:
+        raise PhoneInEmergencyRequestError(
+            "forbidden",
+            "Only Unit Staff may encode phone requests.",
+        )
+    unit = get_assigned_unit(actor)
+    if (
+        not actor.is_active
+        or actor.account_status != UserAccount.AccountStatus.ACTIVE
+        or unit is None
+        or unit.secretary_id != actor.user_id
+    ):
+        raise PhoneInEmergencyRequestError(
+            "forbidden",
+            "Only the active secretary assigned to a Unit may encode phone requests.",
+        )
+
+    field_errors: dict[str, str] = {}
+    normalized_caller_name = caller_name.strip() if isinstance(caller_name, str) else ""
+    if len(normalized_caller_name) > 100:
+        field_errors["caller_name"] = "Caller name must be at most 100 characters."
+
+    if (
+        not isinstance(caller_department, Office)
+        or caller_department.pk is None
+        or not Office.objects.filter(office_id=caller_department.office_id).exists()
+    ):
+        field_errors["caller_department"] = "Select a valid caller department."
+
+    if requester is not None and (
+        not isinstance(requester, UserAccount)
+        or requester.pk is None
+        or requester.role != UserAccount.Role.REQUESTER
+        or requester.account_status != UserAccount.AccountStatus.ACTIVE
+        or not requester.is_active
+        or not UserAccount.objects.filter(user_id=requester.user_id).exists()
+    ):
+        field_errors["requester"] = "Select an active registered requester or leave it blank."
+
+    normalized_job_type = job_type.strip() if isinstance(job_type, str) else ""
+    if normalized_job_type not in ServiceRequest.JobType.values:
+        field_errors["job_type"] = "Select a valid job type."
+
+    normalized_work_category = work_category.strip() if isinstance(work_category, str) else ""
+    if normalized_work_category not in ServiceRequest.WorkCategory.values:
+        field_errors["work_category"] = "Select a valid work category."
+
+    normalized_other = other_category_text.strip() if isinstance(other_category_text, str) else ""
+    if normalized_work_category == ServiceRequest.WorkCategory.OTHERS:
+        if not normalized_other:
+            field_errors["other_category_text"] = (
+                "Please specify the work category when 'Others' is selected."
+            )
+        elif len(normalized_other) > 100:
+            field_errors["other_category_text"] = (
+                "Other category details must be at most 100 characters."
+            )
+    else:
+        normalized_other = ""
+
+    normalized_details = details.strip() if isinstance(details, str) else ""
+    if len(normalized_details) < 10:
+        field_errors["details"] = "Concern details must be at least 10 characters."
+    elif len(normalized_details) > 1000:
+        field_errors["details"] = "Concern details must be at most 1,000 characters."
+
+    normalized_room_number = room_number.strip() if isinstance(room_number, str) else ""
+    if not normalized_room_number:
+        field_errors["room_number"] = "Room number is required."
+    elif len(normalized_room_number) > 20:
+        field_errors["room_number"] = "Room number must be at most 20 characters."
+
+    if (
+        not isinstance(building, Building)
+        or building.pk is None
+        or not Building.objects.filter(building_id=building.building_id).exists()
+    ):
+        field_errors["building"] = "Select a valid building."
+
+    if field_errors:
+        raise PhoneInEmergencyRequestError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    max_attempts = 5
+    for attempt in range(max_attempts):
+        try:
+            with transaction.atomic():
+                submitted_at = timezone.now()
+                service_request = ServiceRequest.objects.create(
+                    request_number=generate_next_request_number(submitted_at.year),
+                    job_type=normalized_job_type,
+                    work_category=normalized_work_category,
+                    other_category_text=normalized_other,
+                    details=normalized_details,
+                    room_number=normalized_room_number,
+                    source=ServiceRequest.Source.PHONE,
+                    is_emergency=True,
+                    caller_name=normalized_caller_name,
+                    caller_department=caller_department.name,
+                    status=ServiceRequest.Status.SUBMITTED,
+                    submitted_at=submitted_at,
+                    requester=requester,
+                    office=caller_department,
+                    building=building,
+                    unit=unit,
+                )
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value="",
+                    new_value=ServiceRequest.Status.SUBMITTED,
+                    reason=(
+                        f"Phone-in emergency request encoded by {actor.login_id}"
+                    )[:300],
+                    user=actor,
+                    request=service_request,
+                )
+            break
+        except IntegrityError as exc:
+            if attempt == max_attempts - 1:
+                logger.exception(
+                    "Failed to generate unique phone-in service request number",
+                    extra={"actor_id": actor.user_id, "unit_id": unit.unit_id},
+                )
+                raise PhoneInEmergencyRequestError(
+                    "save_failed",
+                    "Phone-in emergency request could not be saved. Try again.",
+                ) from exc
+        except DatabaseError as exc:
+            logger.exception(
+                "Failed to save phone-in emergency service request",
+                extra={"actor_id": actor.user_id, "unit_id": unit.unit_id},
+            )
+            raise PhoneInEmergencyRequestError(
+                "save_failed",
+                "Phone-in emergency request could not be saved. Try again.",
+            ) from exc
+
+    logger.info(
+        "Phone-in emergency service request encoded",
+        extra={
+            "request_id": service_request.request_id,
+            "request_number": service_request.request_number,
+            "actor_id": actor.user_id,
+            "unit_id": unit.unit_id,
+            "requester_id": requester.user_id if requester else None,
+        },
+    )
+    return service_request
 
 
 def list_unit_tasks(user: UserAccount) -> QuerySet[Task]:
