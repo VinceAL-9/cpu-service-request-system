@@ -116,3 +116,13 @@ class TaskCrewAssignmentForm(forms.Form):
         label="Release reason",
         widget=forms.Textarea(attrs={"rows": 3, "maxlength": 300}),
     )
+
+
+class TaskFinishForm(forms.Form):
+    """Validate optional actualFinish date (YYYY-MM-DD, DR-047) when marking a task Finished (FR-035)."""
+
+    actual_finish = forms.DateField(
+        required=False,
+        input_formats=["%Y-%m-%d"],
+        label="Actual finish date",
+    )

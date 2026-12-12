@@ -48,6 +48,7 @@ from unit.services import (
 from unit.forms import (
     TaskConversionForm,
     TaskCrewAssignmentForm,
+    TaskFinishForm,
     TaskRescheduleForm,
     UnitStaffLoginForm,
 )
@@ -509,8 +510,20 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
         )
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
 
+    form = TaskFinishForm(request.POST)
+    if not form.is_valid():
+        return plain_text_response(
+            "Please enter a valid finish date (YYYY-MM-DD).",
+            status=400,
+            never_cache=True,
+        )
+
     try:
-        mark_task_finished(actor=user, task=task)
+        mark_task_finished(
+            actor=user,
+            task=task,
+            actual_finish=form.cleaned_data.get("actual_finish"),
+        )
     except PermissionError:
         record_denied_access(
             user=user,
@@ -521,6 +534,8 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
     except TaskFinishError as exc:
         status_map = {
+            "finish_before_start": 400,
+            "finish_in_future": 400,
             "task_not_found": 404,
             "invalid_task_status": 409,
             "save_failed": 500,

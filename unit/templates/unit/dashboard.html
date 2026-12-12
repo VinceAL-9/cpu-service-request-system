@@ -194,6 +194,7 @@
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
                         <form class="inline-form" method="post" action="{% url 'unit:task_finish' task.task_id %}">
                             {% csrf_token %}
+                            <input type="date" name="actual_finish" aria-label="Actual finish date" max="{% now 'Y-m-d' %}">
                             <button class="btn btn-gold btn-sm" type="submit">Mark Finished</button>
                         </form>
                         {% elif task.status == "Awaiting Approval" %}

@@ -3212,3 +3212,198 @@ class UnitTaskStartTC034Tests(TestCase):
                 task.save(update_fields=["status"])
                 resp = self.client.post(start_url, secure=True)
                 self.assertEqual(resp.status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitTaskFinishDateTC035Tests(TestCase):
+    """TC-035: Mark In Progress task Finished with actualFinish date validation, crew release, requester notification, and audit log (FR-035, DR-047, FR-033, FR-019, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc035",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc035",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.today = timezone.localdate()
+        self.start_date = self.today - timedelta(days=2)
+        self.actual_start_dt = timezone.now() - timedelta(days=2)
+
+        self.crew = CrewMember.objects.create(
+            full_name="Lito Navarro",
+            trade="Plumbing",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self._req_counter = 1
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def _create_in_progress_task_with_crew(self) -> tuple[Task, TaskAssignment]:
+        req = ServiceRequest.objects.create(
+            request_number=f"SR-2026-035{self._req_counter:02d}",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair classroom water line.",
+            room_number="EB107",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self._req_counter += 1
+        task = Task.objects.create(
+            description="Repair classroom water line",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("3500.00"),
+            planned_start=self.start_date,
+            planned_end=self.today,
+            actual_start=self.actual_start_dt,
+            status=Task.Status.IN_PROGRESS,
+            request=req,
+        )
+        self.crew.status = CrewMember.Status.OCCUPIED
+        self.crew.save(update_fields=["status"])
+        assignment = TaskAssignment.objects.create(task=task, crew=self.crew)
+        return task, assignment
+
+    def test_tc035_finish_in_progress_task_with_valid_actual_finish_date(self) -> None:
+        self._login()
+
+        for valid_finish in (self.start_date, self.today):
+            with self.subTest(actual_finish=valid_finish.isoformat()):
+                task, assignment = self._create_in_progress_task_with_crew()
+                finish_url = reverse(
+                    "unit:task_finish",
+                    kwargs={"task_id": task.task_id},
+                )
+                resp = self.client.post(
+                    finish_url,
+                    data={"actual_finish": valid_finish.isoformat()},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 302)
+                self.assertEqual(resp["Location"], self.dashboard_url)
+
+                task.refresh_from_db()
+                self.assertEqual(task.status, Task.Status.FINISHED)
+                self.assertEqual(task.actual_finish, valid_finish)
+
+                assignment.refresh_from_db()
+                self.assertIsNotNone(assignment.released_at)
+                self.crew.refresh_from_db()
+                self.assertEqual(self.crew.status, CrewMember.Status.AVAILABLE)
+
+                self.assertTrue(
+                    Notification.objects.filter(
+                        user=self.requester,
+                        request=task.request,
+                        message__icontains="Finished",
+                    ).exists()
+                )
+                audit = AuditLogEntry.objects.get(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    request=task.request,
+                    user=self.unit_staff,
+                )
+                self.assertEqual(audit.old_value, Task.Status.IN_PROGRESS)
+                self.assertEqual(audit.new_value, Task.Status.FINISHED)
+
+    def test_tc035_actual_finish_before_actual_start_rejected_with_exact_message(self) -> None:
+        self._login()
+        task, assignment = self._create_in_progress_task_with_crew()
+        finish_url = reverse("unit:task_finish", kwargs={"task_id": task.task_id})
+
+        earlier_date = self.start_date - timedelta(days=1)
+        resp = self.client.post(
+            finish_url,
+            data={"actual_finish": earlier_date.isoformat()},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(
+            resp.content.decode("utf-8"),
+            "Finish date cannot be before the start date.",
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.IN_PROGRESS)
+        self.assertIsNone(task.actual_finish)
+        assignment.refresh_from_db()
+        self.assertIsNone(assignment.released_at)
+        self.crew.refresh_from_db()
+        self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)
+        self.assertFalse(AuditLogEntry.objects.filter(request=task.request).exists())
+        self.assertFalse(Notification.objects.filter(request=task.request).exists())
+
+    def test_tc035_future_or_malformed_actual_finish_rejected(self) -> None:
+        from unit.services import FINISH_DATE_IN_FUTURE_MESSAGE
+
+        self._login()
+        task, assignment = self._create_in_progress_task_with_crew()
+        finish_url = reverse("unit:task_finish", kwargs={"task_id": task.task_id})
+
+        future_date = self.today + timedelta(days=1)
+        resp_future = self.client.post(
+            finish_url,
+            data={"actual_finish": future_date.isoformat()},
+            secure=True,
+        )
+        self.assertEqual(resp_future.status_code, 400)
+        self.assertEqual(resp_future.content.decode("utf-8"), FINISH_DATE_IN_FUTURE_MESSAGE)
+
+        resp_bad = self.client.post(
+            finish_url,
+            data={"actual_finish": "12/14/2026"},
+            secure=True,
+        )
+        self.assertEqual(resp_bad.status_code, 400)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.IN_PROGRESS)
+        self.assertIsNone(task.actual_finish)
+        assignment.refresh_from_db()
+        self.assertIsNone(assignment.released_at)
+        self.crew.refresh_from_db()
+        self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)

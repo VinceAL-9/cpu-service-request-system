@@ -1212,6 +1212,8 @@ FINISHABLE_TASK_STATUSES: tuple[str, ...] = (
     Task.Status.PENDING,
 )
 TASK_CANNOT_BE_FINISHED_MESSAGE = "Only Pending or In Progress tasks can be marked Finished."
+FINISH_BEFORE_START_MESSAGE = "Finish date cannot be before the start date."
+FINISH_DATE_IN_FUTURE_MESSAGE = "Finish date cannot be later than today."
 TASK_FINISH_NOT_SAVED_MESSAGE = "Task completion could not be saved. Try again."
 
 
@@ -1237,8 +1239,9 @@ def mark_task_finished(
     *,
     actor: UserAccount,
     task: Task,
+    actual_finish: date | None = None,
 ) -> TaskFinishResult:
-    """Atomically mark a task Finished, set releasedAt on active assignments, and return OCCUPIED crew to AVAILABLE while preserving manual UNAVAILABLE overrides (FR-035, FR-033, DR-088, FR-019, FR-042)."""
+    """Atomically mark a task Finished with actualFinish validation, set releasedAt on active assignments, and return OCCUPIED crew to AVAILABLE while preserving manual UNAVAILABLE overrides (FR-035, FR-033, DR-047, DR-088, FR-019, FR-042)."""
     unit = _require_active_unit_staff_for_request(actor, task.request)
 
     released_assignment_ids: list[int] = []
@@ -1266,11 +1269,20 @@ def mark_task_finished(
                 )
 
             now = timezone.now()
-            finish_date = timezone.localdate(now)
+            today = timezone.localdate(now)
+            finish_date = actual_finish if actual_finish is not None else today
+            if finish_date > today:
+                raise TaskFinishError(
+                    "finish_in_future",
+                    FINISH_DATE_IN_FUTURE_MESSAGE,
+                )
             if locked_task.actual_start is not None:
                 start_date = timezone.localdate(locked_task.actual_start)
                 if finish_date < start_date:
-                    finish_date = start_date
+                    raise TaskFinishError(
+                        "finish_before_start",
+                        FINISH_BEFORE_START_MESSAGE,
+                    )
 
             previous_status = locked_task.status
             locked_task.status = Task.Status.FINISHED
