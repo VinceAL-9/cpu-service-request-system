@@ -16,6 +16,7 @@ from core.auth import (
 from core.models import Task, UserAccount
 from core.responses import plain_text_response
 from unit.services import (
+    PhoneInEmergencyRequestError,
     TaskBudgetForwardingError,
     TaskOvertimeEscalationError,
     TaskPriorityError,
@@ -29,13 +30,19 @@ from unit.services import (
     get_unit_service_request,
     get_unit_task,
     group_unit_tasks,
+    encode_phone_in_emergency_request,
     list_unit_incoming_requests,
     list_unit_service_requests,
     list_unit_tasks,
     record_task_for_request,
     reschedule_task_dates,
 )
-from unit.forms import TaskConversionForm, TaskRescheduleForm, UnitStaffLoginForm
+from unit.forms import (
+    PhoneInEmergencyRequestForm,
+    TaskConversionForm,
+    TaskRescheduleForm,
+    UnitStaffLoginForm,
+)
 
 
 @require_http_methods(["GET", "POST"])
@@ -121,6 +128,103 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
     )
     add_never_cache_headers(response)
     return response
+
+
+def _render_phone_request_page(
+    request: HttpRequest,
+    *,
+    form: PhoneInEmergencyRequestForm,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    response = render(
+        request,
+        "unit/phone_request_create.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": request.user_account,  # type: ignore[attr-defined]
+            "form": form,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def phone_emergency_request_create_view(request: HttpRequest) -> HttpResponse:
+    """Encode an emergency service request received by phone."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    unit = get_assigned_unit(user)
+    if unit is None or unit.secretary_id != user.user_id:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason="Phone-in emergency request encoding is restricted to the assigned Unit Secretary.",
+        )
+        return plain_text_response(
+            "Only the assigned Unit Secretary may encode phone-in emergency requests.",
+            status=403,
+            never_cache=True,
+        )
+
+    if request.method == "GET":
+        return _render_phone_request_page(
+            request,
+            form=PhoneInEmergencyRequestForm(),
+        )
+
+    form = PhoneInEmergencyRequestForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        return _render_phone_request_page(
+            request,
+            form=form,
+            error_message="Please correct the highlighted fields.",
+            status=400,
+        )
+
+    try:
+        service_request = encode_phone_in_emergency_request(
+            actor=user,
+            caller_name=form.cleaned_data["caller_name"],
+            caller_department=form.cleaned_data["caller_department"],
+            requester=form.cleaned_data["requester"],
+            job_type=form.cleaned_data["job_type"],
+            work_category=form.cleaned_data["work_category"],
+            other_category_text=form.cleaned_data["other_category_text"],
+            details=form.cleaned_data["details"],
+            building=form.cleaned_data["building"],
+            room_number=form.cleaned_data["room_number"],
+        )
+    except PhoneInEmergencyRequestError as exc:
+        for field_name, message in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, message)
+        form.apply_error_accessibility_attrs()
+        if exc.error_code == "forbidden":
+            record_denied_access(
+                user=user,
+                path=request.path,
+                method=request.method or "POST",
+                reason=exc.message,
+            )
+            return plain_text_response(exc.message, status=403, never_cache=True)
+        status_code = 500 if exc.error_code == "save_failed" else 400
+        return _render_phone_request_page(
+            request,
+            form=form,
+            error_message=exc.message,
+            status=status_code,
+        )
+
+    messages.success(
+        request,
+        f"Emergency phone request {service_request.request_number} was encoded successfully.",
+    )
+    return redirect("unit:dashboard")
 
 
 def _render_task_conversion_page(
