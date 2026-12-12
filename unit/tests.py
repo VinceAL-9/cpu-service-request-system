@@ -3865,3 +3865,196 @@ class UnitPhoneEmergencyRequestTC043Tests(TestCase):
             )
         self.assertEqual(fail_resp.status_code, 500)
         self.assertEqual(ServiceRequest.objects.count(), 0)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitTaskPriorityOverrideTC166Tests(TestCase):
+    """TC-166: Manual priority level override (1..4) runs inside a single transaction with AuditLogEntry and rolls back on audit write failure (FR-044, BR-007, CR-040, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc166",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_staff = UserAccount.objects.create(
+            login_id="sup_other_tc166",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.other_unit = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.other_staff,
+        )
+        self.other_staff.unit = self.other_unit
+        self.other_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc166",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.req = ServiceRequest.objects.create(
+            request_number="SR-2026-16601",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair laboratory main pipe valve.",
+            room_number="EB112",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Repair laboratory main pipe valve",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=2,
+            estimated_total_cost=Decimal("5000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.req,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.override_url = reverse(
+            "unit:task_priority_override",
+            kwargs={"task_id": self.task.task_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc166_override_priority_saves_new_level_and_logs_audit(self) -> None:
+        self._login(self.unit_staff)
+
+        resp = self.client.post(
+            self.override_url,
+            data={
+                "priority_level": "4",
+                "reason": "Escalated due to water leak near electrical conduit.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.dashboard_url)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.priority_level, 4)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+            request=self.req,
+            user=self.unit_staff,
+        )
+        self.assertEqual(audit.old_value, "Priority 2")
+        self.assertEqual(audit.new_value, "Priority 4")
+        self.assertEqual(
+            audit.reason,
+            "Escalated due to water leak near electrical conduit.",
+        )
+        self.assertIsNotNone(audit.logged_at)
+
+    def test_tc166_audit_write_failure_rolls_back_override_and_retains_derived_priority(self) -> None:
+        from unit.services import TASK_PRIORITY_OVERRIDE_NOT_SAVED_MESSAGE
+
+        self._login(self.unit_staff)
+
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit write failure"),
+        ):
+            resp = self.client.post(
+                self.override_url,
+                data={"priority_level": "4", "reason": "Urgent operational judgment"},
+                secure=True,
+            )
+
+        self.assertEqual(resp.status_code, 500)
+        self.assertIn(TASK_PRIORITY_OVERRIDE_NOT_SAVED_MESSAGE, resp.content.decode("utf-8"))
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.priority_level, 2)
+        self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+    def test_tc166_invalid_level_closed_task_and_cross_unit_rejected(self) -> None:
+        # Cross-unit staff denied 403 + DENIED_ACCESS
+        self._login(self.other_staff)
+        cross_resp = self.client.post(
+            self.override_url,
+            data={"priority_level": "3"},
+            secure=True,
+        )
+        self.assertEqual(cross_resp.status_code, 403)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.other_staff,
+            ).exists()
+        )
+
+        # Out-of-range priority levels (0, 5) rejected with 400
+        self._login(self.unit_staff)
+        for bad_level in ("0", "5"):
+            with self.subTest(priority_level=bad_level):
+                resp = self.client.post(
+                    self.override_url,
+                    data={"priority_level": bad_level},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.task.refresh_from_db()
+                self.assertEqual(self.task.priority_level, 2)
+
+        # Closed tasks rejected with 409
+        for closed_status in (
+            Task.Status.FINISHED,
+            Task.Status.CONFIRMED,
+            Task.Status.DISCARDED,
+        ):
+            with self.subTest(status=closed_status):
+                self.task.status = closed_status
+                self.task.save(update_fields=["status"])
+                resp = self.client.post(
+                    self.override_url,
+                    data={"priority_level": "3"},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 409)

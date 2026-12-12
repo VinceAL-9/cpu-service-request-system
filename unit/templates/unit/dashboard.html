@@ -191,8 +191,10 @@
                         </form>
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
+                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
                         {% elif task.status == "In Progress" %}
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
+                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
                         <form class="inline-form" method="post" action="{% url 'unit:task_finish' task.task_id %}">
                             {% csrf_token %}
                             <input type="date" name="actual_finish" aria-label="Actual finish date" max="{% now 'Y-m-d' %}">
@@ -200,6 +202,7 @@
                         </form>
                         {% elif task.status == "Awaiting Approval" %}
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
+                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
                         {% else %}
                         <span class="muted">—</span>
                         {% endif %}

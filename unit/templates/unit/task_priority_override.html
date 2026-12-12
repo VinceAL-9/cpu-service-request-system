@@ -1,0 +1,40 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Override Priority — Task #{{ task.task_id }} — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Override priority for Task #{{ task.task_id }}{% endblock %}
+{% block subheading %}<p>{{ task.request.request_number }} · Current: Priority {{ task.priority_level }}</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+<section class="panel glass" aria-labelledby="priority-override-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="priority-override-heading">Manual priority override</h2>
+            <p>Select a priority level from 1 (lowest) to 4 (highest). Every override is logged atomically in the audit trail.</p>
+        </div>
+    </div>
+
+    {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
+    <form class="form" method="post" novalidate>
+        {% csrf_token %}
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        {% endfor %}
+        <div class="form-actions">
+            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button class="btn btn-navy" type="submit">Save priority override</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

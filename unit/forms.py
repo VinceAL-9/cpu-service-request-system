@@ -214,3 +214,21 @@ class PhoneEmergencyRequestForm(forms.Form):
         ):
             self.add_error("other_category_text", "Please specify the work category.")
         return cleaned_data
+
+
+class TaskPriorityOverrideForm(forms.Form):
+    """Validate Unit staff inputs for manually overriding a task's priority level 1–4 (FR-044, BR-007, CR-040)."""
+
+    priority_level = forms.IntegerField(
+        min_value=1,
+        max_value=4,
+        required=True,
+        label="Priority level (1–4)",
+    )
+    reason = forms.CharField(
+        max_length=300,
+        required=False,
+        strip=True,
+        label="Reason for override (optional)",
+        widget=forms.Textarea(attrs={"rows": 2, "maxlength": 300}),
+    )

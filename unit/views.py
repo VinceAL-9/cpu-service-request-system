@@ -23,6 +23,7 @@ from unit.services import (
     TaskFinishError,
     TaskOvertimeEscalationError,
     TaskPriorityError,
+    TaskPriorityOverrideError,
     TaskRecordingError,
     TaskRescheduleError,
     TaskStartError,
@@ -44,6 +45,7 @@ from unit.services import (
     list_unit_tasks,
     mark_task_finished,
     mark_task_started,
+    override_task_priority,
     record_task_for_request,
     reschedule_task_dates,
 )
@@ -52,6 +54,7 @@ from unit.forms import (
     TaskConversionForm,
     TaskCrewAssignmentForm,
     TaskFinishForm,
+    TaskPriorityOverrideForm,
     TaskRescheduleForm,
     UnitStaffLoginForm,
 )
@@ -685,5 +688,104 @@ def phone_emergency_request_view(request: HttpRequest) -> HttpResponse:
     messages.success(
         request,
         f"Encoded emergency phone request {created.request_number} as Submitted.",
+    )
+    return redirect("unit:dashboard")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_priority_override_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-002 / FR-044 / BR-007 / CR-040: Manually override a task's priority level (1–4) with atomic audit logging."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit priority override access denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        form = TaskPriorityOverrideForm(initial={"priority_level": task.priority_level})
+        response = render(
+            request,
+            "unit/task_priority_override.html",
+            {
+                "interface_id": "IF-002",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = TaskPriorityOverrideForm(request.POST)
+    if not form.is_valid():
+        response = render(
+            request,
+            "unit/task_priority_override.html",
+            {
+                "interface_id": "IF-002",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": "Please enter a valid priority level between 1 and 4.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated = override_task_priority(
+            actor=user,
+            task=task,
+            new_priority_level=form.cleaned_data["priority_level"],
+            reason=form.cleaned_data.get("reason", ""),
+        )
+    except PermissionError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit priority override denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except TaskPriorityOverrideError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        status_map = {
+            "invalid_priority_level": 400,
+            "validation_error": 400,
+            "task_not_found": 404,
+            "invalid_task_status": 409,
+            "save_failed": 500,
+        }
+        response = render(
+            request,
+            "unit/task_priority_override.html",
+            {
+                "interface_id": "IF-002",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_map.get(exc.error_code, 500),
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(
+        request,
+        f"Updated Task #{updated.task_id} priority to Priority {updated.priority_level}.",
     )
     return redirect("unit:dashboard")

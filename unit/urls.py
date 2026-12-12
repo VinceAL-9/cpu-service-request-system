@@ -25,6 +25,11 @@ urlpatterns = [
         name="task_reschedule",
     ),
     path(
+        "tasks/<int:task_id>/priority/",
+        views.task_priority_override_view,
+        name="task_priority_override",
+    ),
+    path(
         "tasks/<int:task_id>/assign/",
         views.task_assign_crew_view,
         name="task_assign_crew",

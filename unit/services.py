@@ -1637,3 +1637,119 @@ def encode_phone_emergency_request(
         exc_info=last_error,
     )
     raise PhoneRequestEncodingError("save_failed", PHONE_REQUEST_NOT_SAVED_MESSAGE)
+
+
+OVERRIDABLE_TASK_STATUSES: tuple[str, ...] = (
+    Task.Status.PENDING,
+    Task.Status.AWAITING_APPROVAL,
+    Task.Status.IN_PROGRESS,
+)
+INVALID_PRIORITY_LEVEL_MESSAGE = "Priority level must be between 1 and 4."
+TASK_PRIORITY_OVERRIDE_NOT_ALLOWED_MESSAGE = (
+    "Only Pending, Awaiting Approval, or In Progress tasks can have their priority overridden."
+)
+TASK_PRIORITY_OVERRIDE_NOT_SAVED_MESSAGE = "Priority override could not be saved. Try again."
+
+
+class TaskPriorityOverrideError(Exception):
+    """Domain or persistence error raised when manually overriding a task's priority level fails (FR-044, BR-007, CR-040)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors = field_errors or {}
+
+
+def override_task_priority(
+    *,
+    actor: UserAccount,
+    task: Task,
+    new_priority_level: int,
+    reason: str = "",
+) -> Task:
+    """Atomically override a task's priority level (1..4) and write a PRIORITY_OVERRIDE AuditLogEntry (FR-044, BR-007, CR-040, FR-042)."""
+    unit = _require_active_unit_staff_for_request(actor, task.request)
+
+    if type(new_priority_level) is not int or new_priority_level < 1 or new_priority_level > 4:
+        raise TaskPriorityOverrideError(
+            "invalid_priority_level",
+            INVALID_PRIORITY_LEVEL_MESSAGE,
+            field_errors={"priority_level": INVALID_PRIORITY_LEVEL_MESSAGE},
+        )
+
+    normalized_reason = reason.strip() if isinstance(reason, str) else ""
+    if len(normalized_reason) > 300:
+        raise TaskPriorityOverrideError(
+            "validation_error",
+            "Reason must be at most 300 characters.",
+            field_errors={"reason": "Reason must be at most 300 characters."},
+        )
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .filter(task_id=task.task_id)
+                .first()
+            )
+            if locked_task is None:
+                raise TaskPriorityOverrideError("task_not_found", "Task not found.")
+            if locked_task.request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only override priority for tasks belonging to their own unit."
+                )
+            if locked_task.status not in OVERRIDABLE_TASK_STATUSES:
+                raise TaskPriorityOverrideError(
+                    "invalid_task_status",
+                    TASK_PRIORITY_OVERRIDE_NOT_ALLOWED_MESSAGE,
+                )
+
+            old_level = locked_task.priority_level
+            locked_task.priority_level = new_priority_level
+            locked_task.save(update_fields=["priority_level"])
+
+            audit_reason = (
+                normalized_reason
+                or f"Manual priority override from Priority {old_level} to Priority {new_priority_level}"
+            )[:300]
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+                old_value=f"Priority {old_level}",
+                new_value=f"Priority {new_priority_level}",
+                reason=audit_reason,
+                user=actor,
+                request=locked_task.request,
+            )
+    except (TaskPriorityOverrideError, PermissionError):
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to override task priority level",
+            extra={
+                "actor_id": actor.user_id,
+                "task_id": task.task_id,
+                "new_priority_level": new_priority_level,
+            },
+        )
+        raise TaskPriorityOverrideError(
+            "save_failed",
+            TASK_PRIORITY_OVERRIDE_NOT_SAVED_MESSAGE,
+        ) from exc
+
+    logger.info(
+        "Task priority level overridden",
+        extra={
+            "actor_id": actor.user_id,
+            "task_id": locked_task.task_id,
+            "new_priority_level": locked_task.priority_level,
+        },
+    )
+    return locked_task
