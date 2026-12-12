@@ -67,9 +67,15 @@
                     <dt>Location</dt>
                     <dd>{{ service_request.building.name }}, Room {{ service_request.room_number }}</dd>
                 </div>
+                {% if service_request.source == "Phone" %}
+                <div class="span-all">
+                    <dt>Phone caller</dt>
+                    <dd>{% if service_request.caller_name %}{{ service_request.caller_name }}{% else %}Name not provided{% endif %} · {{ service_request.caller_department }}</dd>
+                </div>
+                {% endif %}
                 <div class="span-all">
                     <dt>Requester</dt>
-                    <dd>{{ service_request.requester.full_name }}</dd>
+                    <dd>{% if service_request.requester %}{{ service_request.requester.full_name }}{% else %}No linked requester account{% endif %}</dd>
                 </div>
             </dl>
         </section>
