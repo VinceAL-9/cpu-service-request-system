@@ -2095,3 +2095,158 @@ class DataPrivacyRA10173NFR008TC051Tests(TestCase):
         self.assertFalse(Notification.objects.filter(pk=old_read.pk).exists())
         self.assertTrue(Notification.objects.filter(pk=recent_read.pk).exists())
         self.assertTrue(Notification.objects.filter(pk=old_unread.pk).exists())
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class LoginCooldownSecurityNFR010TC169Tests(TestCase):
+    """TC-169 / NFR-010: Exact 5-second server-side per-account cooldown (not bypassable via refresh) and failed-login AuditLogEntry across VPA (FR-002), Unit Staff (FR-022), and Requester (FR-013)."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Cooldown20!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc169",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc169",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff_other = UserAccount.objects.create(
+            login_id="sup_tc169_other",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+            secretary=self.unit_staff_other,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+        self.unit_staff_other.unit = self.unit
+        self.unit_staff_other.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc169",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_tc169_exact_5_second_cooldown_and_audit_logging_across_all_three_logins(self) -> None:
+        from datetime import datetime, timedelta, timezone as dt_timezone
+
+        from django.test import Client
+
+        t0 = datetime(2026, 12, 12, 9, 0, 0, tzinfo=dt_timezone.utc)
+        t_blocked = t0 + timedelta(seconds=4.9)
+        t_expired = t0 + timedelta(seconds=5.0)
+
+        cases = (
+            (
+                "VPA",
+                reverse("vpa:login"),
+                "vpa.services.timezone.now",
+                self.vpa,
+                {"login_id": self.vpa.login_id, "passcode": "WrongPasscode123456!"},
+                {"login_id": self.vpa.login_id, "passcode": self.vpa_passcode},
+            ),
+            (
+                "UnitStaff",
+                reverse("unit:login"),
+                "core.auth.timezone.now",
+                self.unit_staff,
+                {"login_id": self.unit_staff.login_id, "passcode": "WrongUnitPass!!"},
+                {"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            ),
+            (
+                "Requester",
+                reverse("requester:login"),
+                "requester.services.timezone.now",
+                self.requester,
+                {"login_id": self.requester.login_id, "passcode": "WrongReqPass!!!"},
+                {"login_id": self.requester.login_id, "passcode": self.req_passcode},
+            ),
+        )
+
+        for label, login_url, now_patch_target, user, bad_payload, good_payload in cases:
+            with self.subTest(role=label):
+                client = Client()
+
+                # t = 0.0s: failed login returns 401, triggers 5s cooldown, and logs AuditLogEntry
+                with patch(now_patch_target, return_value=t0):
+                    fail_resp = client.post(login_url, data=bad_payload, secure=True)
+                self.assertEqual(fail_resp.status_code, 401)
+                self.assertEqual(fail_resp.get("Retry-After"), "5")
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                        user=user,
+                        new_value=login_url,
+                    ).exists()
+                )
+
+                # t = +4.9s: even after page refresh AND on a fresh client session, valid passcode is STILL blocked (429)
+                fresh_client = Client()
+                with patch(now_patch_target, return_value=t_blocked):
+                    fresh_client.get(login_url, secure=True)
+                    blocked_resp = fresh_client.post(login_url, data=good_payload, secure=True)
+                self.assertEqual(blocked_resp.status_code, 429)
+                self.assertEqual(blocked_resp.get("Retry-After"), "1")
+
+                # t = +5.0s: cooldown expires; valid login succeeds (302)
+                with patch(now_patch_target, return_value=t_expired):
+                    ok_resp = fresh_client.post(login_url, data=good_payload, secure=True)
+                self.assertEqual(ok_resp.status_code, 302)
+
+    def test_tc169_cooldown_is_scoped_per_account(self) -> None:
+        from datetime import datetime, timedelta, timezone as dt_timezone
+
+        t0 = datetime(2026, 12, 12, 10, 0, 0, tzinfo=dt_timezone.utc)
+        t_during = t0 + timedelta(seconds=2)
+        unit_login_url = reverse("unit:login")
+
+        with patch("core.auth.timezone.now", return_value=t0):
+            fail_resp = self.client.post(
+                unit_login_url,
+                data={"login_id": self.unit_staff.login_id, "passcode": "WrongUnitPass!!"},
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 401)
+
+        # Different account on the same login screen is unaffected by unit_staff's cooldown
+        with patch("core.auth.timezone.now", return_value=t_during):
+            other_ok = self.client.post(
+                unit_login_url,
+                data={"login_id": self.unit_staff_other.login_id, "passcode": self.staff_passcode},
+                secure=True,
+            )
+        self.assertEqual(other_ok.status_code, 302)
