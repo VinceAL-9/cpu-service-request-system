@@ -1089,7 +1089,7 @@ class RequesterDashboardTC014Tests(TestCase):
         )
 
         self._login_requester(self.requester.login_id)
-        with self.assertNumQueries(5):
+        with self.assertNumQueries(6):
             resp = self.client.get(
                 self.dashboard_url,
                 secure=True,

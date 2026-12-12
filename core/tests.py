@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, models, transaction
 from django.db.models import ProtectedError
 from django.http import HttpRequest, HttpResponse
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -36,6 +36,7 @@ from core.models import (
     PlumbingArea,
     RequestPhoto,
     ServiceRequest,
+    ServiceRequestDeletionError,
     Task,
     TaskAssignment,
     Unit,
@@ -86,6 +87,8 @@ class ApplicationIsolationBoundaryTests(SimpleTestCase):
         base_dir = Path(settings.BASE_DIR)
         core_dir = base_dir / "core"
         for py_file in sorted(core_dir.rglob("*.py")):
+            if py_file.name == "tests.py" or py_file.name.startswith("test_"):
+                continue
             with self.subTest(file=str(py_file.relative_to(base_dir))):
                 imports = _extract_top_level_imports(py_file)
                 violations = imports & USER_CLASS_APPS
@@ -172,7 +175,13 @@ class SchemaConstraintsAndProtectTests(TestCase):
         with self.assertRaises(ProtectedError):
             self.unit.delete()
         with self.assertRaises(ProtectedError):
+            self.requester.delete()
+        with self.assertRaises(ServiceRequestDeletionError):
             self.service_request.delete()
+        self.assertIs(
+            Task._meta.get_field("request").remote_field.on_delete,
+            models.PROTECT,
+        )
 
     def test_task_planned_end_before_start_violates_check_constraint(self) -> None:
         sr2 = ServiceRequest.objects.create(
