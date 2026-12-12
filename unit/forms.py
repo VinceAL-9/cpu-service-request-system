@@ -2,11 +2,14 @@
 
 from django import forms
 
-from core.models import Task
+from core.models import Building, Office, ServiceRequest, Task, UserAccount
 
 TASK_DESCRIPTION_MAX_LENGTH = 1000
 TASK_MATERIALS_MAX_LENGTH = 500
 TASK_COST_MAX = 10_000_000
+CALLER_NAME_MAX_LENGTH = 100
+ROOM_NUMBER_MAX_LENGTH = 20
+OTHER_CATEGORY_TEXT_MAX_LENGTH = 100
 
 
 class UnitStaffLoginForm(forms.Form):
@@ -24,6 +27,105 @@ class UnitStaffLoginForm(forms.Form):
         label="15-character passcode",
         widget=forms.PasswordInput(render_value=False),
     )
+
+
+class PhoneInEmergencyRequestForm(forms.Form):
+    """Validate a phone-in emergency request encoded by the assigned Unit Secretary."""
+
+    caller_name = forms.CharField(
+        max_length=CALLER_NAME_MAX_LENGTH,
+        required=False,
+        strip=True,
+        label="Caller name",
+    )
+    caller_department = forms.ModelChoiceField(
+        queryset=Office.objects.order_by("name", "office_id"),
+        required=True,
+        empty_label="Select caller department",
+        label="Caller department",
+        error_messages={
+            "required": "Please select the caller's department.",
+            "invalid_choice": "Select a valid caller department.",
+        },
+    )
+    requester = forms.ModelChoiceField(
+        queryset=UserAccount.objects.none(),
+        required=False,
+        empty_label="No linked requester account",
+        label="Registered requester (optional)",
+    )
+    job_type = forms.ChoiceField(
+        choices=[("", "Select job type"), *ServiceRequest.JobType.choices],
+        required=True,
+        label="Job type",
+    )
+    work_category = forms.ChoiceField(
+        choices=[("", "Select work category"), *ServiceRequest.WorkCategory.choices],
+        required=True,
+        label="Work category",
+    )
+    other_category_text = forms.CharField(
+        max_length=OTHER_CATEGORY_TEXT_MAX_LENGTH,
+        required=False,
+        strip=True,
+        label="Other category details",
+    )
+    details = forms.CharField(
+        min_length=10,
+        max_length=1000,
+        required=True,
+        strip=True,
+        label="Concern details",
+        widget=forms.Textarea(attrs={"rows": 4}),
+    )
+    building = forms.ModelChoiceField(
+        queryset=Building.objects.order_by("name", "building_id"),
+        required=True,
+        empty_label="Select building",
+        label="Building",
+    )
+    room_number = forms.CharField(
+        max_length=ROOM_NUMBER_MAX_LENGTH,
+        required=True,
+        strip=True,
+        label="Room number",
+    )
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.fields["caller_department"].queryset = Office.objects.order_by(
+            "name", "office_id"
+        )  # type: ignore[attr-defined]
+        self.fields["requester"].queryset = UserAccount.objects.filter(
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        ).order_by("full_name", "user_id")  # type: ignore[attr-defined]
+        self.fields["building"].queryset = Building.objects.order_by(
+            "name", "building_id"
+        )  # type: ignore[attr-defined]
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean()
+        if (
+            cleaned_data.get("work_category") == ServiceRequest.WorkCategory.OTHERS
+            and not cleaned_data.get("other_category_text")
+        ):
+            self.add_error(
+                "other_category_text",
+                "Please specify the work category when 'Others' is selected.",
+            )
+        return cleaned_data
+
+    def apply_error_accessibility_attrs(self) -> None:
+        """Associate each field error with its input for assistive technology."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                field = self[field_name]
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = (
+                    f"{field.id_for_label}_error"
+                )
 
 
 class TaskConversionForm(forms.Form):
