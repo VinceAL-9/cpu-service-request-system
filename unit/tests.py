@@ -3656,3 +3656,212 @@ class UnitTaskRescheduleTC036Tests(TestCase):
                 message__icontains="overtime",
             ).exists()
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitPhoneEmergencyRequestTC043Tests(TestCase):
+    """TC-043: Encode phone-in emergency request with callerName/callerDepartment, source=Phone, isEmergency=True, SR-YYYY-NNNNN ID, and SUBMITTED status (UC-02, BR-012, DR-026..DR-028, DR-065, DR-084)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+        self.vpa_passcode = "Vpa#2026!PhoneEmer20"
+
+        self.office = Office.objects.create(name="Registrar Office")
+        self.building = Building.objects.create(name="Administration Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sec_tc043",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc043",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc043",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.encode_url = reverse("unit:phone_request_encode")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc043_encode_phone_emergency_request_with_caller_name_and_optional_requester(self) -> None:
+        self._login(self.unit_staff, self.staff_passcode)
+
+        # Dashboard shows "Encode Phone Request" action
+        dash_resp = self.client.get(self.dashboard_url, secure=True)
+        self.assertContains(dash_resp, "Encode Phone Request")
+
+        # 1. With caller name, caller department, and linked registered requester (UC-02 3a1)
+        resp_linked = self.client.post(
+            self.encode_url,
+            data={
+                "caller_name": "Ms. Carla Mendoza",
+                "caller_department": "Registrar Office",
+                "requester_id": str(self.requester.user_id),
+                "office_id": str(self.office.office_id),
+                "building_id": str(self.building.building_id),
+                "room_number": "101",
+                "job_type": ServiceRequest.JobType.PLUMBING,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "details": "Burst overhead water pipe flooding the records vault.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_linked.status_code, 302)
+        self.assertEqual(resp_linked["Location"], self.dashboard_url)
+
+        created_linked = ServiceRequest.objects.get(caller_name="Ms. Carla Mendoza")
+        self.assertEqual(created_linked.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(created_linked.is_emergency)
+        self.assertEqual(created_linked.status, ServiceRequest.Status.SUBMITTED)
+        self.assertRegex(created_linked.request_number, r"^SR-\d{4}-\d{5}$")
+        self.assertEqual(created_linked.caller_department, "Registrar Office")
+        self.assertEqual(created_linked.requester_id, self.requester.user_id)
+        self.assertEqual(created_linked.unit_id, self.unit.unit_id)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                request=created_linked,
+                user=self.unit_staff,
+                new_value=ServiceRequest.Status.SUBMITTED,
+            ).exists()
+        )
+
+        # 2. Without linked requester account (optional)
+        resp_unlinked = self.client.post(
+            self.encode_url,
+            data={
+                "caller_name": "Guard On Duty",
+                "caller_department": "Campus Security",
+                "requester_id": "",
+                "office_id": str(self.office.office_id),
+                "building_id": str(self.building.building_id),
+                "room_number": "Lobby",
+                "job_type": ServiceRequest.JobType.CARPENTRY,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "details": "Broken main entrance glass door latch requires urgent fix.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_unlinked.status_code, 302)
+        created_unlinked = ServiceRequest.objects.get(caller_name="Guard On Duty")
+        self.assertEqual(created_unlinked.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(created_unlinked.is_emergency)
+        self.assertEqual(created_unlinked.status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(created_unlinked.requester_id, self.unit_staff.user_id)
+
+    def test_tc043_empty_caller_name_prompts_for_department_and_saves_under_department(self) -> None:
+        self._login(self.unit_staff, self.staff_passcode)
+
+        # Empty caller name AND empty caller department -> 400 prompt for callerDepartment
+        resp_missing = self.client.post(
+            self.encode_url,
+            data={
+                "caller_name": "",
+                "caller_department": "   ",
+                "office_id": str(self.office.office_id),
+                "building_id": str(self.building.building_id),
+                "room_number": "204",
+                "job_type": ServiceRequest.JobType.PLUMBING,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "details": "Major ceiling leak above main electrical room.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_missing.status_code, 400)
+        self.assertContains(
+            resp_missing,
+            "Please enter the caller&#x27;s department.",
+            status_code=400,
+        )
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+
+        # Empty caller name WITH caller department -> saves cleanly under that department
+        resp_ok = self.client.post(
+            self.encode_url,
+            data={
+                "caller_name": "",
+                "caller_department": "Accounting Office",
+                "office_id": str(self.office.office_id),
+                "building_id": str(self.building.building_id),
+                "room_number": "204",
+                "job_type": ServiceRequest.JobType.PLUMBING,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "details": "Major ceiling leak above main electrical room.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        saved = ServiceRequest.objects.get(caller_department="Accounting Office")
+        self.assertEqual(saved.caller_name, "")
+        self.assertEqual(saved.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(saved.is_emergency)
+        self.assertEqual(saved.status, ServiceRequest.Status.SUBMITTED)
+        self.assertRegex(saved.request_number, r"^SR-\d{4}-\d{5}$")
+
+    def test_tc043_role_isolation_and_atomic_rollback(self) -> None:
+        # VPA and Requester denied 403
+        for user, pw in ((self.vpa, self.vpa_passcode), (self.requester, self.req_passcode)):
+            with self.subTest(role=user.role):
+                self._login(user, pw)
+                self.assertEqual(self.client.get(self.encode_url, secure=True).status_code, 403)
+
+        # Atomic rollback when audit write fails
+        self._login(self.unit_staff, self.staff_passcode)
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(
+                self.encode_url,
+                data={
+                    "caller_name": "Dr. Santos",
+                    "caller_department": "Registrar Office",
+                    "office_id": str(self.office.office_id),
+                    "building_id": str(self.building.building_id),
+                    "room_number": "102",
+                    "job_type": ServiceRequest.JobType.PLUMBING,
+                    "work_category": ServiceRequest.WorkCategory.REPAIR,
+                    "details": "Emergency water main rupture in basement.",
+                },
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertEqual(ServiceRequest.objects.count(), 0)

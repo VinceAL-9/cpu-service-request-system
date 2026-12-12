@@ -18,6 +18,7 @@ from core.models import Notification, Task, UserAccount
 from core.responses import plain_text_response
 from unit.services import (
     CrewAssignmentError,
+    PhoneRequestEncodingError,
     TaskBudgetForwardingError,
     TaskFinishError,
     TaskOvertimeEscalationError,
@@ -30,6 +31,7 @@ from unit.services import (
     UnitTaskAccessError,
     UnitTaskNotFoundError,
     assign_available_crew_to_task,
+    encode_phone_emergency_request,
     get_assigned_unit,
     get_unit_service_request,
     get_unit_task,
@@ -46,6 +48,7 @@ from unit.services import (
     reschedule_task_dates,
 )
 from unit.forms import (
+    PhoneEmergencyRequestForm,
     TaskConversionForm,
     TaskCrewAssignmentForm,
     TaskFinishForm,
@@ -599,5 +602,88 @@ def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
     messages.success(
         request,
         f"Task #{started_task.task_id} marked as In Progress (started {formatted_start}).",
+    )
+    return redirect("unit:dashboard")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def phone_emergency_request_view(request: HttpRequest) -> HttpResponse:
+    """UC-02 / BR-012 / TC-043: Encode a phone-in emergency request."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    if user.unit_id is None:
+        return plain_text_response("No unit is assigned to this account.", status=403, never_cache=True)
+
+    if request.method == "GET":
+        form = PhoneEmergencyRequestForm()
+        response = render(
+            request,
+            "unit/phone_request_form.html",
+            {"interface_id": "IF-002", "user_account": user, "form": form, "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = PhoneEmergencyRequestForm(request.POST)
+    if not form.is_valid():
+        response = render(
+            request,
+            "unit/phone_request_form.html",
+            {
+                "interface_id": "IF-002",
+                "user_account": user,
+                "form": form,
+                "error_message": "Please correct the highlighted fields.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    linked_requester = form.cleaned_data.get("requester_id")
+    try:
+        created = encode_phone_emergency_request(
+            actor=user,
+            caller_name=form.cleaned_data.get("caller_name", ""),
+            caller_department=form.cleaned_data["caller_department"],
+            job_type=form.cleaned_data["job_type"],
+            work_category=form.cleaned_data["work_category"],
+            other_category_text=form.cleaned_data.get("other_category_text", ""),
+            details=form.cleaned_data["details"],
+            room_number=form.cleaned_data["room_number"],
+            office_id=form.cleaned_data["office_id"].office_id,
+            building_id=form.cleaned_data["building_id"].building_id,
+            requester_id=linked_requester.user_id if linked_requester is not None else None,
+        )
+    except PermissionError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason="Unauthorized phone emergency request encoding attempt",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except PhoneRequestEncodingError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        status_code = 400 if exc.error_code == "validation_error" else 500
+        response = render(
+            request,
+            "unit/phone_request_form.html",
+            {
+                "interface_id": "IF-002",
+                "user_account": user,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(
+        request,
+        f"Encoded emergency phone request {created.request_number} as Submitted.",
     )
     return redirect("unit:dashboard")

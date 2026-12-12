@@ -1,0 +1,40 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Encode Phone Request — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Encode Phone Request{% endblock %}
+{% block subheading %}<p>Log a phone-in emergency request directly into your unit queue as Submitted.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+<section class="panel glass" aria-labelledby="phone-request-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="phone-request-heading">Emergency phone-in details</h2>
+            <p>Saved with source = Phone, emergency flag enabled, and an SR-YYYY-NNNNN tracking ID. Caller department is required even if caller name is unknown.</p>
+        </div>
+    </div>
+
+    {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
+    <form class="form" method="post" novalidate>
+        {% csrf_token %}
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        {% endfor %}
+        <div class="form-actions">
+            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button class="btn btn-gold" type="submit">Submit Emergency Request</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

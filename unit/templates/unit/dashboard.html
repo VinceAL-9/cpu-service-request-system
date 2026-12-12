@@ -7,6 +7,7 @@
 {% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
 {% block actions %}
 {% if unit %}
+<a class="btn btn-outline" href="{% url 'unit:phone_request_encode' %}">Encode Phone Request</a>
 <form method="post" action="{% url 'crew:create_task_display_link' %}">
     {% csrf_token %}
     <button class="btn btn-navy" type="submit">Open FMS task display</button>

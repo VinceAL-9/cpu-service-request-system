@@ -18,7 +18,9 @@ from core.approvals import (
 )
 from core.models import (
     AuditLogEntry,
+    Building,
     CrewMember,
+    Office,
     ServiceRequest,
     Task,
     TaskAssignment,
@@ -26,6 +28,7 @@ from core.models import (
     UserAccount,
 )
 from core.notifications import notify_requester_task_finished
+from core.routing import generate_next_request_number
 
 logger = logging.getLogger(__name__)
 
@@ -1455,3 +1458,182 @@ def mark_task_started(
         },
     )
     return locked_task
+
+
+CALLER_DEPARTMENT_REQUIRED_MESSAGE = "Please enter the caller's department."
+PHONE_REQUEST_NOT_SAVED_MESSAGE = "Phone emergency request could not be saved. Try again."
+
+
+class PhoneRequestEncodingError(Exception):
+    """Domain or persistence error raised when encoding a phone-in emergency request fails (UC-02, BR-012, TC-043)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors = field_errors or {}
+
+
+def encode_phone_emergency_request(
+    *,
+    actor: UserAccount,
+    caller_name: str,
+    caller_department: str,
+    job_type: str,
+    work_category: str,
+    details: str,
+    room_number: str,
+    office_id: int,
+    building_id: int,
+    other_category_text: str = "",
+    requester_id: int | None = None,
+) -> ServiceRequest:
+    """Encode a phone-in emergency request with source=Phone, isEmergency=True, SR-YYYY-NNNNN ID, and SUBMITTED status (UC-02, BR-012, DR-026..DR-028, DR-065, DR-084, FR-017, FR-042)."""
+    _ensure_unit_staff(actor)
+    if (
+        not actor.is_active
+        or actor.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise PermissionError("Only active Unit Secretary or Supervisor accounts may encode phone requests.")
+    unit = get_assigned_unit(actor)
+    if unit is None:
+        raise PermissionError("Unit staff account must be assigned to a service unit.")
+
+    field_errors: dict[str, str] = {}
+
+    normalized_caller_name = caller_name.strip() if isinstance(caller_name, str) else ""
+    if len(normalized_caller_name) > 100:
+        field_errors["caller_name"] = "Caller name must be at most 100 characters."
+
+    normalized_department = (
+        caller_department.strip() if isinstance(caller_department, str) else ""
+    )
+    if not normalized_department:
+        field_errors["caller_department"] = CALLER_DEPARTMENT_REQUIRED_MESSAGE
+    elif len(normalized_department) > 100:
+        field_errors["caller_department"] = "Caller department must be at most 100 characters."
+
+    if job_type not in ServiceRequest.JobType.values:
+        field_errors["job_type"] = "Please select a valid job type."
+
+    if work_category not in ServiceRequest.WorkCategory.values:
+        field_errors["work_category"] = "Please select a valid work category."
+
+    normalized_other = (
+        other_category_text.strip() if isinstance(other_category_text, str) else ""
+    )
+    if work_category == ServiceRequest.WorkCategory.OTHERS:
+        if not normalized_other:
+            field_errors["other_category_text"] = "Please specify the work category."
+        elif len(normalized_other) > 100:
+            field_errors["other_category_text"] = "Other category must be at most 100 characters."
+    else:
+        normalized_other = ""
+
+    normalized_details = details.strip() if isinstance(details, str) else ""
+    if len(normalized_details) < 10:
+        field_errors["details"] = "Concern details must be at least 10 characters."
+    elif len(normalized_details) > 1000:
+        field_errors["details"] = "Concern details must be at most 1000 characters."
+
+    normalized_room = room_number.strip() if isinstance(room_number, str) else ""
+    if not normalized_room:
+        field_errors["room_number"] = "Room number is required."
+    elif len(normalized_room) > 20:
+        field_errors["room_number"] = "Room number must be at most 20 characters."
+
+    office = Office.objects.filter(office_id=office_id).first()
+    if office is None:
+        field_errors["office_id"] = "Please select a valid office."
+
+    building = Building.objects.filter(building_id=building_id).first()
+    if building is None:
+        field_errors["building_id"] = "Please select a valid building."
+
+    linked_requester: UserAccount = actor
+    if requester_id is not None:
+        candidate = UserAccount.objects.filter(
+            user_id=requester_id,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        ).first()
+        if candidate is None:
+            field_errors["requester_id"] = "Selected requester account is not valid."
+        else:
+            linked_requester = candidate
+
+    if field_errors:
+        raise PhoneRequestEncodingError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    assert office is not None and building is not None
+
+    year = timezone.localdate().year
+    last_error: Exception | None = None
+    for _ in range(5):
+        try:
+            with transaction.atomic():
+                request_number = generate_next_request_number(year)
+                service_request = ServiceRequest.objects.create(
+                    request_number=request_number,
+                    job_type=job_type,
+                    work_category=work_category,
+                    other_category_text=normalized_other,
+                    details=normalized_details,
+                    room_number=normalized_room,
+                    source=ServiceRequest.Source.PHONE,
+                    is_emergency=True,
+                    caller_name=normalized_caller_name,
+                    caller_department=normalized_department,
+                    status=ServiceRequest.Status.SUBMITTED,
+                    requester=linked_requester,
+                    office=office,
+                    building=building,
+                    unit=unit,
+                )
+                caller_label = (
+                    f"{normalized_caller_name} ({normalized_department})"
+                    if normalized_caller_name
+                    else normalized_department
+                )
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value="Phone Emergency Intake",
+                    new_value=ServiceRequest.Status.SUBMITTED,
+                    reason=(
+                        f"Encoded phone emergency request {request_number} "
+                        f"for {caller_label}"
+                    )[:300],
+                    user=actor,
+                    request=service_request,
+                )
+                return service_request
+        except IntegrityError as exc:
+            last_error = exc
+            continue
+        except DatabaseError as exc:
+            logger.exception(
+                "Failed to encode phone emergency request",
+                extra={"actor_id": actor.user_id, "unit_id": unit.unit_id},
+            )
+            raise PhoneRequestEncodingError(
+                "save_failed",
+                PHONE_REQUEST_NOT_SAVED_MESSAGE,
+            ) from exc
+
+    logger.exception(
+        "Failed to generate unique request number for phone emergency request",
+        extra={"actor_id": actor.user_id, "unit_id": unit.unit_id},
+        exc_info=last_error,
+    )
+    raise PhoneRequestEncodingError("save_failed", PHONE_REQUEST_NOT_SAVED_MESSAGE)

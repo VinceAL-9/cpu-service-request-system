@@ -10,6 +10,11 @@ urlpatterns = [
     path("login/", views.unit_login_view, name="login"),
     path("", views.unit_dashboard_view, name="dashboard"),
     path(
+        "requests/phone/new/",
+        views.phone_emergency_request_view,
+        name="phone_request_encode",
+    ),
+    path(
         "requests/<int:request_id>/convert/",
         views.task_conversion_view,
         name="task_convert",
