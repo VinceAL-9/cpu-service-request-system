@@ -12,6 +12,26 @@ urlpatterns = [
     path("approvals/", views.vpa_approvals_view, name="approvals"),
     path("units/register/", views.unit_register_view, name="unit_register"),
     path(
+        "overtime/<int:task_id>/approve/",
+        views.overtime_approve_view,
+        name="overtime_approve",
+    ),
+    path(
+        "overtime/<int:task_id>/approve/",
+        views.overtime_approve_view,
+        name="overtime_task_approve",
+    ),
+    path(
+        "overtime/<int:task_id>/decline/",
+        views.overtime_decline_view,
+        name="overtime_decline",
+    ),
+    path(
+        "overtime/<int:task_id>/decline/",
+        views.overtime_decline_view,
+        name="overtime_task_decline",
+    ),
+    path(
         "requesters/<int:user_id>/approve/",
         views.requester_approve_view,
         name="requester_approve",

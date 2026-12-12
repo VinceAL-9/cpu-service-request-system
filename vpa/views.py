@@ -18,12 +18,15 @@ from vpa.forms import RequesterRejectionForm, UnitRegistrationForm, VPALoginForm
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
+    OvertimeDecisionError,
     RequesterApprovalError,
     RequesterRejectionError,
     UnitRegistrationError,
     approve_requester_registration,
     authenticate_vpa_passcode,
+    handle_overtime_decision,
     list_held_requests,
+    list_overtime_tasks_for_vpa,
     list_over_budget_approvals,
     list_overtime_approvals,
     list_pending_requesters,
@@ -103,6 +106,7 @@ def _render_vpa_dashboard(
             "units": list_registered_units(),
             "pending_requesters": list_pending_requesters(),
             "held_requests": list_held_requests(),
+            "overtime_tasks": list_overtime_tasks_for_vpa(),
             "over_budget_requests": over_budget_requests,
             "overtime_tasks": overtime_tasks,
             "pending_approvals_count": len(over_budget_requests) + len(overtime_tasks),
@@ -142,6 +146,54 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
     )
     add_never_cache_headers(response)
     return response
+
+
+def _overtime_decision_view(
+    request: HttpRequest,
+    task_id: int,
+    decision: str,
+) -> HttpResponse:
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = handle_overtime_decision(
+            vpa_user=vpa_user,
+            task_id=task_id,
+            decision=decision,
+        )
+    except OvertimeDecisionError as exc:
+        status_map = {
+            "not_found": 404,
+            "invalid_state": 409,
+            "invalid_decision": 400,
+            "invalid_actor": 403,
+            "save_failed": 500,
+        }
+        return _render_vpa_dashboard(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
+        request,
+        f"Overtime for Task #{task.task_id} is now {task.overtime_status}.",
+    )
+    return redirect("vpa:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def overtime_approve_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Approve a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
+    return _overtime_decision_view(request, task_id, "Approve")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def overtime_decline_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Decline a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
+    return _overtime_decision_view(request, task_id, "Decline")
 
 
 @require_POST
