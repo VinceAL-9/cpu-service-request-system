@@ -100,3 +100,13 @@ class TaskRescheduleForm(forms.Form):
                 "Planned end cannot be before planned start.",
             )
         return cleaned_data
+
+
+class TaskCrewAssignmentForm(forms.Form):
+    """Validate Unit staff crew selection for task assignment (FR-030)."""
+
+    crew_id = forms.IntegerField(
+        min_value=1,
+        required=True,
+        label="Crew member",
+    )

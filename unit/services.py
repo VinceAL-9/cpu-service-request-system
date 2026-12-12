@@ -8,7 +8,8 @@ from decimal import Decimal, InvalidOperation
 import logging
 
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, QuerySet
+from django.utils import timezone
 
 from core.approvals import (
     escalate_overtime,
@@ -17,8 +18,10 @@ from core.approvals import (
 )
 from core.models import (
     AuditLogEntry,
+    CrewMember,
     ServiceRequest,
     Task,
+    TaskAssignment,
     Unit,
     UserAccount,
 )
@@ -948,3 +951,170 @@ def _group_by_status[T: (ServiceRequest, Task)](
     for row in rows:
         buckets.setdefault(row.status, []).append(row)
     return [(status, items) for status, items in buckets.items() if items]
+
+
+ASSIGNABLE_TASK_STATUSES: tuple[str, ...] = (
+    Task.Status.PENDING,
+    Task.Status.IN_PROGRESS,
+)
+ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES: tuple[str, ...] = (
+    Task.Status.PENDING,
+    Task.Status.AWAITING_APPROVAL,
+    Task.Status.IN_PROGRESS,
+)
+
+TASK_ALREADY_FINISHED_MESSAGE = "Cannot assign crew to a Finished task."
+TASK_NOT_ASSIGNABLE_MESSAGE = "Task is not open for crew assignment."
+CREW_UNAVAILABLE_MESSAGE = "Crew member is unavailable."
+CREW_ALREADY_ASSIGNED_MESSAGE = "Already assigned to this task."
+CREW_NOT_AVAILABLE_MESSAGE = "Only an AVAILABLE crew member can be assigned."
+ASSIGNMENT_NOT_SAVED_MESSAGE = "Crew assignment could not be saved. Try again."
+
+
+class CrewAssignmentError(Exception):
+    """Domain or persistence error raised when assigning a crew member to a task fails (FR-030)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+def list_available_unit_crew(user: UserAccount) -> QuerySet[CrewMember]:
+    """Return crew members in the actor's unit who are currently AVAILABLE for assignment (FR-029, FR-030)."""
+    unit = get_assigned_unit(user)
+    if unit is None:
+        return CrewMember.objects.none()
+
+    active_assignment = Exists(
+        TaskAssignment.objects.filter(
+            crew_id=OuterRef("pk"),
+            released_at__isnull=True,
+            task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
+        )
+    )
+    return (
+        CrewMember.objects.filter(unit=unit)
+        .exclude(status=CrewMember.Status.UNAVAILABLE)
+        .annotate(has_active_assignment=active_assignment)
+        .filter(has_active_assignment=False)
+        .order_by("full_name", "crew_id")
+    )
+
+
+def list_active_task_assignments(task: Task) -> QuerySet[TaskAssignment]:
+    """Return active (unreleased) crew assignments for a task."""
+    return (
+        TaskAssignment.objects.select_related("crew")
+        .filter(task=task, released_at__isnull=True)
+        .order_by("assigned_at", "assignment_id")
+    )
+
+
+def assign_available_crew_to_task(
+    *,
+    actor: UserAccount,
+    task: Task,
+    crew_id: int,
+) -> TaskAssignment:
+    """Atomically assign an AVAILABLE crew member to an open task, set OCCUPIED, and audit (FR-030, DR-049, DR-077, FR-042)."""
+    unit = _require_active_unit_staff_for_request(actor, task.request)
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .filter(task_id=task.task_id)
+                .first()
+            )
+            if locked_task is None:
+                raise CrewAssignmentError("task_not_found", "Task not found.")
+            if locked_task.request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only assign crew to tasks belonging to their own unit."
+                )
+
+            if locked_task.status == Task.Status.FINISHED:
+                raise CrewAssignmentError("task_finished", TASK_ALREADY_FINISHED_MESSAGE)
+            if locked_task.status not in ASSIGNABLE_TASK_STATUSES:
+                raise CrewAssignmentError("invalid_task_status", TASK_NOT_ASSIGNABLE_MESSAGE)
+
+            locked_crew = (
+                CrewMember.objects.select_for_update()
+                .filter(crew_id=crew_id)
+                .first()
+            )
+            if locked_crew is None:
+                raise CrewAssignmentError("crew_not_found", "Crew member not found.")
+            if locked_crew.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only assign crew members belonging to their own unit."
+                )
+
+            if TaskAssignment.objects.filter(
+                task=locked_task,
+                crew=locked_crew,
+                released_at__isnull=True,
+            ).exists():
+                raise CrewAssignmentError("already_assigned", CREW_ALREADY_ASSIGNED_MESSAGE)
+
+            if locked_crew.status == CrewMember.Status.UNAVAILABLE:
+                raise CrewAssignmentError("crew_unavailable", CREW_UNAVAILABLE_MESSAGE)
+
+            has_active_other = TaskAssignment.objects.filter(
+                crew=locked_crew,
+                released_at__isnull=True,
+                task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
+            ).exists()
+            if has_active_other:
+                raise CrewAssignmentError("crew_not_available", CREW_NOT_AVAILABLE_MESSAGE)
+
+            previous_crew_status = locked_crew.status
+            assignment = TaskAssignment.objects.create(
+                task=locked_task,
+                crew=locked_crew,
+                assigned_at=timezone.now(),
+            )
+            locked_crew.status = CrewMember.Status.OCCUPIED
+            locked_crew.save(update_fields=["status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+                old_value=f"Crew #{locked_crew.crew_id} ({locked_crew.full_name}): {previous_crew_status}"[
+                    :500
+                ],
+                new_value=(
+                    f"Assigned Crew #{locked_crew.crew_id} ({locked_crew.full_name}) "
+                    f"to Task #{locked_task.task_id}: {CrewMember.Status.OCCUPIED}"
+                )[:500],
+                reason=(
+                    f"Assigned {locked_crew.full_name} to Task #{locked_task.task_id} "
+                    f"({locked_task.request.request_number})"
+                )[:300],
+                user=actor,
+                request=locked_task.request,
+            )
+    except (CrewAssignmentError, PermissionError):
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to assign crew member to task",
+            extra={
+                "actor_id": actor.user_id,
+                "task_id": task.task_id,
+                "crew_id": crew_id,
+            },
+        )
+        raise CrewAssignmentError("save_failed", ASSIGNMENT_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Crew member assigned to task",
+        extra={
+            "actor_id": actor.user_id,
+            "task_id": locked_task.task_id,
+            "crew_id": locked_crew.crew_id,
+            "assignment_id": assignment.assignment_id,
+        },
+    )
+    return assignment

@@ -1,0 +1,99 @@
+{% extends "unit/base.html" %}
+
+{% block title %}Assign Crew — Task #{{ task.task_id }} — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Assign crew to Task #{{ task.task_id }}{% endblock %}
+{% block subheading %}<p>{{ task.request.request_number }} · {{ task.description }}</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
+<section class="panel glass" aria-labelledby="task-summary-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="task-summary-heading">Task summary</h2>
+            <p>Assign available maintenance crew from your unit to this task.</p>
+        </div>
+        <span class="status st-{{ task.status|slugify }}">{{ task.status }}</span>
+    </div>
+    <dl class="facts">
+        <div><dt>Request</dt><dd>{{ task.request.request_number }}</dd></div>
+        <div><dt>Priority</dt><dd>Priority {{ task.priority_level }}</dd></div>
+        <div><dt>Planned start</dt><dd>{{ task.planned_start|date:"Y-m-d" }}</dd></div>
+        <div><dt>Planned end</dt><dd>{{ task.planned_end|date:"Y-m-d" }}</dd></div>
+    </dl>
+</section>
+
+<section class="panel glass" id="assigned-crew" aria-labelledby="assigned-crew-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="assigned-crew-heading">Assigned crew</h2>
+            <p>Crew members currently assigned to Task #{{ task.task_id }}.</p>
+        </div>
+        <span class="muted">{{ active_assignments|length }} assigned</span>
+    </div>
+    {% if active_assignments %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Crew member</th>
+                    <th scope="col">Trade</th>
+                    <th scope="col" class="num">Level</th>
+                    <th scope="col">Assigned at</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for assignment in active_assignments %}
+                <tr>
+                    <td><div class="cell-main">{{ assignment.crew.full_name }}</div></td>
+                    <td data-label="Trade">{{ assignment.crew.trade }}</td>
+                    <td class="num" data-label="Level">{{ assignment.crew.maintenance_level }}</td>
+                    <td class="muted" data-label="Assigned at">{{ assignment.assigned_at|date:"Y-m-d H:i" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No crew assigned yet</strong><p>Select an available crew member below to assign them to this task.</p></div>
+    {% endif %}
+</section>
+
+<section class="panel glass" id="available-crew" aria-labelledby="available-crew-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="available-crew-heading">Available crew members</h2>
+            <p>Assigning an available crew member sets their status to Occupied.</p>
+        </div>
+        <span class="muted">{{ available_crew|length }} available</span>
+    </div>
+    {% if task.status == "Pending" or task.status == "In Progress" %}
+    {% if available_crew %}
+    <form class="form" method="post" action="{% url 'unit:task_assign_crew' task.task_id %}">
+        {% csrf_token %}
+        <div class="field">
+            <label for="id_crew_id">Crew member</label>
+            <select id="id_crew_id" name="crew_id" required>
+                <option value="">Select an available crew member</option>
+                {% for member in available_crew %}
+                <option value="{{ member.crew_id }}">{{ member.full_name }} — {{ member.trade }} (Level {{ member.maintenance_level }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="form-actions">
+            <button class="btn btn-gold" type="submit">Assign crew member</button>
+        </div>
+    </form>
+    {% else %}
+    <div class="empty"><strong>No available crew members</strong><p>All crew members in your unit are currently Occupied or Unavailable.</p></div>
+    {% endif %}
+    {% else %}
+    <div class="empty"><strong>Assignments closed</strong><p>This task is currently {{ task.status }} and cannot accept new crew assignments.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

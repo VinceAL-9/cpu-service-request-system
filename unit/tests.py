@@ -28,10 +28,12 @@ from core.auth import (
 from core.models import (
     AuditLogEntry,
     Building,
+    CrewMember,
     Notification,
     Office,
     ServiceRequest,
     Task,
+    TaskAssignment,
     Unit,
     UserAccount,
 )
@@ -2018,3 +2020,228 @@ class WeekendOvertimeEscalationTC006Tests(TestCase):
         forbidden = self.client.get(reschedule_url, secure=True)
         self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitCrewAssignmentTC030Tests(TestCase):
+    """TC-030: Unit Secretary/Supervisor assigns AVAILABLE crew to open task, sets OCCUPIED, audits, and blocks Finished tasks (FR-030, UC-05, DR-049, DR-077, FR-042)."""
+
+    def setUp(self) -> None:
+        self.staff_passcode = "UnitStaff#2026!"
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_tc030",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_staff = UserAccount.objects.create(
+            login_id="unit_tc030_other",
+            full_name="Engr. Other Unit",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.unit_staff,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Campus Grounds Unit",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Grounds form.",
+            supervisor=self.other_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+        self.other_staff.unit = self.other_unit
+        self.other_staff.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Science")
+        self.building = Building.objects.create(name="Roblee Science Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc030",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+        self.crew_available = CrewMember.objects.create(
+            full_name="Pedro Garcia",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+        self.crew_unavailable = CrewMember.objects.create(
+            full_name="Mario OnLeave",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=2,
+            status=CrewMember.Status.UNAVAILABLE,
+            unit=self.unit,
+        )
+        self.other_unit_crew = CrewMember.objects.create(
+            full_name="External Grounds Crew",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=1,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.other_unit,
+        )
+
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-03001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair leaking laboratory faucet in RS-204.",
+            room_number="RS-204",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace laboratory faucet cartridge",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("850.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.service_request,
+        )
+
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.task.task_id},
+        )
+
+    def _login_as(self, user: UserAccount) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc030_assign_available_crew_records_assignment_sets_occupied_and_audits(self) -> None:
+        self._login_as(self.unit_staff)
+
+        get_resp = self.client.get(self.assign_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, self.crew_available.full_name)
+        self.assertNotContains(get_resp, self.crew_unavailable.full_name)
+
+        post_resp = self.client.post(
+            self.assign_url,
+            data={"crew_id": str(self.crew_available.crew_id)},
+            secure=True,
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertEqual(post_resp["Location"], self.assign_url)
+
+        assignment = TaskAssignment.objects.get(
+            task=self.task,
+            crew=self.crew_available,
+            released_at__isnull=True,
+        )
+        self.assertIsNotNone(assignment.assigned_at)
+
+        self.crew_available.refresh_from_db()
+        self.assertEqual(self.crew_available.status, CrewMember.Status.OCCUPIED)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+            request=self.service_request,
+            user=self.unit_staff,
+        )
+        self.assertIn(self.crew_available.full_name, audit.new_value)
+        self.assertIn(CrewMember.Status.OCCUPIED, audit.new_value)
+
+        # Duplicate assignment to same task is rejected (409)
+        dup_resp = self.client.post(
+            self.assign_url,
+            data={"crew_id": str(self.crew_available.crew_id)},
+            secure=True,
+        )
+        self.assertEqual(dup_resp.status_code, 409)
+        self.assertContains(dup_resp, "Already assigned to this task.", status_code=409)
+
+    def test_tc030_finished_task_rejects_assignment_and_preserves_crew_available(self) -> None:
+        from unit.services import TASK_ALREADY_FINISHED_MESSAGE
+
+        self._login_as(self.unit_staff)
+        self.task.status = Task.Status.FINISHED
+        self.task.save(update_fields=["status"])
+
+        resp = self.client.post(
+            self.assign_url,
+            data={"crew_id": str(self.crew_available.crew_id)},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn(TASK_ALREADY_FINISHED_MESSAGE, resp.content.decode("utf-8"))
+
+        self.assertEqual(TaskAssignment.objects.count(), 0)
+        self.crew_available.refresh_from_db()
+        self.assertEqual(self.crew_available.status, CrewMember.Status.AVAILABLE)
+        self.assertEqual(
+            AuditLogEntry.objects.filter(action=AuditLogEntry.Action.CREW_ASSIGNMENT).count(),
+            0,
+        )
+
+    def test_tc030_unavailable_crew_db_rollback_and_cross_unit_guards(self) -> None:
+        from unit.services import ASSIGNMENT_NOT_SAVED_MESSAGE, CREW_UNAVAILABLE_MESSAGE
+
+        self._login_as(self.unit_staff)
+
+        # UNAVAILABLE crew rejected (409)
+        unavail_resp = self.client.post(
+            self.assign_url,
+            data={"crew_id": str(self.crew_unavailable.crew_id)},
+            secure=True,
+        )
+        self.assertEqual(unavail_resp.status_code, 409)
+        self.assertIn(CREW_UNAVAILABLE_MESSAGE, unavail_resp.content.decode("utf-8"))
+
+        # Cross-unit crew rejected (403)
+        cross_crew = self.client.post(
+            self.assign_url,
+            data={"crew_id": str(self.other_unit_crew.crew_id)},
+            secure=True,
+        )
+        self.assertEqual(cross_crew.status_code, 403)
+        self.assertEqual(cross_crew.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+        # DB error on AuditLogEntry rolls back atomically
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(
+                self.assign_url,
+                data={"crew_id": str(self.crew_available.crew_id)},
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(ASSIGNMENT_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+        self.assertEqual(TaskAssignment.objects.count(), 0)
+        self.crew_available.refresh_from_db()
+        self.assertEqual(self.crew_available.status, CrewMember.Status.AVAILABLE)
+
+        # Cross-unit staff denied access to task assignment screen (403)
+        self.client.post(self.logout_url, secure=True)
+        self._login_as(self.other_staff)
+        cross_task = self.client.get(self.assign_url, secure=True)
+        self.assertEqual(cross_task.status_code, 403)
+        self.assertEqual(cross_task.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)

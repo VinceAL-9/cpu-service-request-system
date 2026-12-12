@@ -16,6 +16,7 @@ from core.auth import (
 from core.models import Notification, Task, UserAccount
 from core.responses import plain_text_response
 from unit.services import (
+    CrewAssignmentError,
     TaskBudgetForwardingError,
     TaskOvertimeEscalationError,
     TaskPriorityError,
@@ -25,17 +26,25 @@ from unit.services import (
     UnitServiceRequestNotFoundError,
     UnitTaskAccessError,
     UnitTaskNotFoundError,
+    assign_available_crew_to_task,
     get_assigned_unit,
     get_unit_service_request,
     get_unit_task,
     group_unit_tasks,
+    list_active_task_assignments,
+    list_available_unit_crew,
     list_unit_incoming_requests,
     list_unit_service_requests,
     list_unit_tasks,
     record_task_for_request,
     reschedule_task_dates,
 )
-from unit.forms import TaskConversionForm, TaskRescheduleForm, UnitStaffLoginForm
+from unit.forms import (
+    TaskConversionForm,
+    TaskCrewAssignmentForm,
+    TaskRescheduleForm,
+    UnitStaffLoginForm,
+)
 
 
 @require_http_methods(["GET", "POST"])
@@ -366,3 +375,99 @@ def task_reschedule_view(request: HttpRequest, task_id: int) -> HttpResponse:
             f"Task #{updated_task.task_id} dates updated successfully.",
         )
     return redirect("unit:dashboard")
+
+
+def _render_task_assign_page(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    task: Task,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    response = render(
+        request,
+        "unit/task_assign.html",
+        {
+            "interface_id": "IF-002",
+            "user_account": user,
+            "task": task,
+            "available_crew": list(list_available_unit_crew(user)),
+            "active_assignments": list(list_active_task_assignments(task)),
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-002 / UC-05 / FR-030: Assign an AVAILABLE crew member from the unit to an open task."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit task assignment access denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        return _render_task_assign_page(request, user=user, task=task)
+
+    form = TaskCrewAssignmentForm(request.POST)
+    if not form.is_valid():
+        return _render_task_assign_page(
+            request,
+            user=user,
+            task=task,
+            error_message="Please select a valid crew member to assign.",
+            status=400,
+        )
+
+    try:
+        assignment = assign_available_crew_to_task(
+            actor=user,
+            task=task,
+            crew_id=form.cleaned_data["crew_id"],
+        )
+    except PermissionError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit crew assignment denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except CrewAssignmentError as exc:
+        status_map = {
+            "task_not_found": 404,
+            "crew_not_found": 404,
+            "task_finished": 409,
+            "invalid_task_status": 409,
+            "already_assigned": 409,
+            "crew_unavailable": 409,
+            "crew_not_available": 409,
+            "save_failed": 500,
+        }
+        return _render_task_assign_page(
+            request,
+            user=user,
+            task=task,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
+        request,
+        f"Assigned {assignment.crew.full_name} to Task #{task.task_id}.",
+    )
+    return redirect("unit:task_assign_crew", task_id=task.task_id)

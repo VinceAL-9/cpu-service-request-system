@@ -19,4 +19,9 @@ urlpatterns = [
         views.task_reschedule_view,
         name="task_reschedule",
     ),
+    path(
+        "tasks/<int:task_id>/assign/",
+        views.task_assign_crew_view,
+        name="task_assign_crew",
+    ),
 ]
