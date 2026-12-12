@@ -993,6 +993,159 @@ class UnitStaffLoginTests(TestCase):
         self.assertEqual(blocked.status_code, 429)
 
 
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PhoneInEmergencyRequestTests(TestCase):
+    """Verify Unit Secretary phone-in emergency request encoding (FR-043, TC-043)."""
+
+    def setUp(self) -> None:
+        self.passcode = "UnitPass#202615"
+        passcode_hash = hash_passcode(self.passcode)
+        self.supervisor = UserAccount.objects.create(
+            login_id="phone_test_supervisor",
+            full_name="Ramon Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="phone_test_secretary",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Phone Intake Maintenance Unit",
+            request_form_details="Unit phone intake.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self.requester = UserAccount.objects.create(
+            login_id="phone_test_requester",
+            full_name="Ana Reyes",
+            passcode_hash=hash_passcode("RequesterPass#26"),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.login_url = reverse("unit:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.create_url = reverse("unit:phone_request_create")
+        login = self.client.post(
+            self.login_url,
+            data={"login_id": self.secretary.login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(login.status_code, 302)
+
+    def _valid_payload(self, **overrides: str) -> dict[str, str]:
+        data = {
+            "caller_name": "Alex Caller",
+            "caller_department": str(self.office.office_id),
+            "requester": str(self.requester.user_id),
+            "job_type": ServiceRequest.JobType.PLUMBING,
+            "work_category": ServiceRequest.WorkCategory.REPAIR,
+            "other_category_text": "",
+            "details": "A water pipe has burst near room 104.",
+            "building": str(self.building.building_id),
+            "room_number": "104",
+        }
+        data.update(overrides)
+        return data
+
+    def test_secretary_encodes_phone_emergency_with_audit_and_unit_queue_entry(self) -> None:
+        response = self.client.post(
+            self.create_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+
+        service_request = ServiceRequest.objects.get()
+        self.assertRegex(service_request.request_number, r"^SR-\d{4}-\d{5}$")
+        self.assertEqual(service_request.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(service_request.is_emergency)
+        self.assertEqual(service_request.status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(service_request.requester, self.requester)
+        self.assertEqual(service_request.caller_name, "Alex Caller")
+        self.assertEqual(service_request.caller_department, self.office.name)
+        self.assertEqual(service_request.office, self.office)
+        self.assertEqual(service_request.unit, self.unit)
+        audit_entry = AuditLogEntry.objects.get(request=service_request)
+        self.assertEqual(audit_entry.user, self.secretary)
+        self.assertEqual(audit_entry.new_value, ServiceRequest.Status.SUBMITTED)
+
+        dashboard = self.client.get(self.dashboard_url, secure=True)
+        self.assertContains(dashboard, service_request.request_number)
+        self.assertContains(dashboard, "Phone · Emergency")
+        self.assertContains(dashboard, "Caller: Alex Caller")
+        conversion = self.client.get(
+            reverse("unit:task_convert", kwargs={"request_id": service_request.request_id}),
+            secure=True,
+        )
+        self.assertContains(conversion, "Alex Caller")
+        self.assertContains(conversion, self.requester.full_name)
+
+    def test_caller_name_and_requester_account_can_be_blank(self) -> None:
+        response = self.client.post(
+            self.create_url,
+            data=self._valid_payload(caller_name="", requester=""),
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+        service_request = ServiceRequest.objects.get()
+        self.assertEqual(service_request.caller_name, "")
+        self.assertIsNone(service_request.requester)
+        self.assertEqual(service_request.caller_department, self.office.name)
+
+        conversion = self.client.get(
+            reverse("unit:task_convert", kwargs={"request_id": service_request.request_id}),
+            secure=True,
+        )
+        self.assertContains(conversion, "Name not provided")
+        self.assertContains(conversion, "No linked requester account")
+
+    def test_caller_department_is_required_and_only_assigned_secretary_can_encode(self) -> None:
+        invalid_payload = self._valid_payload(caller_name="")
+        invalid_payload.pop("caller_department")
+        invalid = self.client.post(
+            self.create_url,
+            data=invalid_payload,
+            secure=True,
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertContains(invalid, "Please select the caller&#x27;s department.", status_code=400)
+        self.assertFalse(ServiceRequest.objects.exists())
+
+        supervisor_client = self.client_class()
+        supervisor_client.post(
+            self.login_url,
+            data={"login_id": self.supervisor.login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        denied = supervisor_client.get(self.create_url, secure=True)
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn("assigned Unit Secretary", denied.content.decode("utf-8"))
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.supervisor,
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+            ).exists()
+        )
+
+
 class TaskBudgetForwardingTests(TestCase):
     """Verify FR-026 and FR-027 budget routing, VPA forwarding, and failure handling."""
 
