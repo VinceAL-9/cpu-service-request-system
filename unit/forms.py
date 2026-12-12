@@ -87,7 +87,10 @@ class TaskRescheduleForm(forms.Form):
         required=True,
         strip=True,
         label="Reason for date change",
-        widget=forms.Textarea(attrs={"rows": 3}),
+        error_messages={
+            "required": "Please enter a reason for changing the planned dates.",
+        },
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 300}),
     )
 
     def clean(self) -> dict[str, object]:

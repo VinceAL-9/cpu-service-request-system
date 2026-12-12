@@ -3407,3 +3407,252 @@ class UnitTaskFinishDateTC035Tests(TestCase):
         self.assertIsNone(assignment.released_at)
         self.crew.refresh_from_db()
         self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitTaskRescheduleTC036Tests(TestCase):
+    """TC-036: Update task planned start/end dates with mandatory reason, audit log, and weekend overtime rules (FR-036, FR-006, DR-054, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc036",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc036",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc036",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.orig_start = date(2026, 12, 14)  # Monday
+        self.orig_end = date(2026, 12, 15)    # Tuesday
+        self.req = ServiceRequest.objects.create(
+            request_number="SR-2026-03601",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Replace laboratory sink piping.",
+            room_number="EB108",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace laboratory sink piping",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=self.orig_start,
+            planned_end=self.orig_end,
+            status=Task.Status.PENDING,
+            request=self.req,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.reschedule_url = reverse(
+            "unit:task_reschedule",
+            kwargs={"task_id": self.task.task_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc036_reschedule_planned_dates_with_reason_saves_and_logs_audit(self) -> None:
+        self._login()
+
+        new_start = date(2026, 12, 16)  # Wednesday
+        new_end = date(2026, 12, 18)    # Friday
+        reason = "Supplier delivery of PVC fittings delayed by two days."
+
+        resp = self.client.post(
+            self.reschedule_url,
+            data={
+                "planned_start": new_start.isoformat(),
+                "planned_end": new_end.isoformat(),
+                "reason": reason,
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.dashboard_url)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_start, new_start)
+        self.assertEqual(self.task.planned_end, new_end)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.DATE_CHANGE,
+            request=self.req,
+            user=self.unit_staff,
+        )
+        self.assertIn(self.orig_start.isoformat(), audit.old_value)
+        self.assertIn(self.orig_end.isoformat(), audit.old_value)
+        self.assertIn(new_start.isoformat(), audit.new_value)
+        self.assertIn(new_end.isoformat(), audit.new_value)
+        self.assertEqual(audit.reason, reason)
+        self.assertIsNotNone(audit.logged_at)
+
+        # Exact 300-character reason boundary succeeds
+        exact_300 = "D" * 300
+        resp_300 = self.client.post(
+            self.reschedule_url,
+            data={
+                "planned_start": new_start.isoformat(),
+                "planned_end": new_start.isoformat(),
+                "reason": exact_300,
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_300.status_code, 302)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_end, new_start)
+
+    def test_tc036_empty_whitespace_and_overlong_reason_keep_old_dates_and_prompt(self) -> None:
+        self._login()
+
+        for empty_reason in ("", "   ", "\t\n"):
+            with self.subTest(reason=repr(empty_reason)):
+                resp = self.client.post(
+                    self.reschedule_url,
+                    data={
+                        "planned_start": "2026-12-16",
+                        "planned_end": "2026-12-17",
+                        "reason": empty_reason,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertContains(
+                    resp,
+                    "Please enter a reason for changing the planned dates.",
+                    status_code=400,
+                )
+                self.task.refresh_from_db()
+                self.assertEqual(self.task.planned_start, self.orig_start)
+                self.assertEqual(self.task.planned_end, self.orig_end)
+                self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+        # Over 300 characters rejected
+        resp_long = self.client.post(
+            self.reschedule_url,
+            data={
+                "planned_start": "2026-12-16",
+                "planned_end": "2026-12-17",
+                "reason": "D" * 301,
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_long.status_code, 400)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_start, self.orig_start)
+        self.assertEqual(self.task.planned_end, self.orig_end)
+        self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+    def test_tc036_invalid_date_order_weekend_overtime_and_atomic_rollback(self) -> None:
+        self._login()
+
+        # planned_end < planned_start rejected
+        resp_order = self.client.post(
+            self.reschedule_url,
+            data={
+                "planned_start": "2026-12-18",
+                "planned_end": "2026-12-17",
+                "reason": "Invalid reversed range",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_order.status_code, 400)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_start, self.orig_start)
+        self.assertEqual(self.task.planned_end, self.orig_end)
+        self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+        # Atomic rollback on DB error during audit write
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            resp_fail = self.client.post(
+                self.reschedule_url,
+                data={
+                    "planned_start": "2026-12-16",
+                    "planned_end": "2026-12-17",
+                    "reason": "Schedule shifted for room availability",
+                },
+                secure=True,
+            )
+        self.assertEqual(resp_fail.status_code, 500)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_start, self.orig_start)
+        self.assertEqual(self.task.planned_end, self.orig_end)
+
+        # Rescheduling to a weekend preserves FR-006 overtime escalation
+        weekend_start = date(2026, 12, 19)  # Saturday
+        weekend_end = date(2026, 12, 20)    # Sunday
+        resp_weekend = self.client.post(
+            self.reschedule_url,
+            data={
+                "planned_start": weekend_start.isoformat(),
+                "planned_end": weekend_end.isoformat(),
+                "reason": "Classroom occupied weekdays; moved to weekend.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_weekend.status_code, 302)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.planned_start, weekend_start)
+        self.assertEqual(self.task.planned_end, weekend_end)
+        self.assertEqual(self.task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DATE_CHANGE,
+                request=self.req,
+                user=self.unit_staff,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.vpa,
+                request=self.req,
+                message__icontains="overtime",
+            ).exists()
+        )
