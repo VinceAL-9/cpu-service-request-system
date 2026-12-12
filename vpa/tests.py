@@ -2232,3 +2232,232 @@ class VPAUnitViewTC007Tests(TestCase):
 
         # POST not allowed (405)
         self.assertEqual(self.client.post(self.unit_view_url, secure=True).status_code, 405)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAApprovalsScreenTC008Tests(TestCase):
+    """TC-008: VPA Approvals Screen lists over-budget requests, overtime tasks, and pending requester registrations (FR-008, CR-046)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Approve0008"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Medicine")
+        self.building = Building.objects.create(name="Medical Arts Building")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc008",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc008",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.active_requester = UserAccount.objects.create(
+            login_id="req_tc008_active",
+            full_name="Prof. Active Requester Hidden",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew = CrewMember.objects.create(
+            full_name="Hidden Crew Worker TC008",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=2,
+            unit=self.unit,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.approvals_url = reverse("vpa:approvals")
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc008_approvals_screen_lists_over_budget_overtime_and_pending_registrations(self) -> None:
+        over_budget_req = ServiceRequest.objects.create(
+            request_number="SR-2026-00801",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.REPLACEMENT,
+            details="Major laboratory ventilation replacement.",
+            room_number="401",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.active_requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Lab ventilation overhaul",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("210000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 18),
+            status=Task.Status.AWAITING_APPROVAL,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=over_budget_req,
+        )
+
+        overtime_req = ServiceRequest.objects.create(
+            request_number="SR-2026-00802",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Weekend water riser pipe repair.",
+            room_number="204",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.active_requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        overtime_task = Task.objects.create(
+            description="Weekend water riser replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("8500.00"),
+            planned_start=date(2026, 12, 12),
+            planned_end=date(2026, 12, 13),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=overtime_req,
+        )
+        TaskAssignment.objects.create(task=overtime_task, crew=self.crew)
+
+        pending_requester = UserAccount.objects.create(
+            login_id="FAC-TC008-PEND",
+            full_name="Prof. Clara Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Medicine",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+        # Rejected and inactive requesters must NOT appear in pending registrations
+        UserAccount.objects.create(
+            login_id="FAC-TC008-REJ",
+            full_name="Prof. Rejected Applicant",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Medicine",
+            account_status=UserAccount.AccountStatus.REJECTED,
+            rejection_reason="Unverified ID",
+            is_active=True,
+            office=self.office,
+        )
+        UserAccount.objects.create(
+            login_id="FAC-TC008-INACT",
+            full_name="Prof. Inactive Applicant",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Medicine",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=False,
+            office=self.office,
+        )
+
+        self._login_as_vpa()
+        resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+
+        # All three queues are populated with actionable controls
+        self.assertIn("SR-2026-00801", body)
+        self.assertIn("Lab ventilation overhaul", body)
+        self.assertIn(
+            reverse("vpa:over_budget_approve", kwargs={"request_id": over_budget_req.request_id}),
+            body,
+        )
+        self.assertIn(
+            reverse("vpa:over_budget_decline", kwargs={"request_id": over_budget_req.request_id}),
+            body,
+        )
+
+        self.assertIn("SR-2026-00802", body)
+        self.assertIn("Weekend water riser replacement", body)
+        self.assertIn(
+            reverse("vpa:overtime_approve", kwargs={"task_id": overtime_task.task_id}),
+            body,
+        )
+        self.assertIn(
+            reverse("vpa:overtime_decline", kwargs={"task_id": overtime_task.task_id}),
+            body,
+        )
+
+        self.assertIn("Prof. Clara Santos", body)
+        self.assertIn("FAC-TC008-PEND", body)
+        self.assertIn(
+            reverse("vpa:requester_approve", kwargs={"user_id": pending_requester.user_id}),
+            body,
+        )
+        self.assertIn(
+            reverse("vpa:requester_reject", kwargs={"user_id": pending_requester.user_id}),
+            body,
+        )
+
+        # Non-pending requesters and active requester / crew PII are excluded
+        self.assertNotIn("Prof. Rejected Applicant", body)
+        self.assertNotIn("Prof. Inactive Applicant", body)
+        self.assertNotIn(self.active_requester.full_name, body)
+        self.assertNotIn(self.crew.full_name, body)
+
+    def test_tc008_empty_state_when_no_items_await_approval(self) -> None:
+        self._login_as_vpa()
+        resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "No over-budget requests")
+        self.assertContains(resp, "No weekend overtime tasks")
+        self.assertContains(resp, "No pending requester registrations")
+
+    def test_tc008_role_and_method_guards(self) -> None:
+        anon_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        for actor in (self.active_requester, self.supervisor):
+            with self.subTest(role=actor.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.login_url,
+                    data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+                    secure=True,
+                )
+                forbidden = self.client.get(self.approvals_url, secure=True)
+                self.assertEqual(forbidden.status_code, 403)
+                self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+        self.assertEqual(self.client.post(self.approvals_url, secure=True).status_code, 405)

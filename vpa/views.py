@@ -171,6 +171,7 @@ def _render_vpa_approvals(
 ) -> HttpResponse:
     over_budget_requests = list(list_over_budget_approvals())
     overtime_tasks = list(list_overtime_approvals())
+    pending_requesters = list(list_pending_requesters())
     response = render(
         request,
         "vpa/approvals.html",
@@ -179,6 +180,12 @@ def _render_vpa_approvals(
             "user_account": user,
             "over_budget_requests": over_budget_requests,
             "overtime_tasks": overtime_tasks,
+            "pending_requesters": pending_requesters,
+            "total_pending_approvals": (
+                len(over_budget_requests)
+                + len(overtime_tasks)
+                + len(pending_requesters)
+            ),
             "error_message": error_message,
             "decline_error_request_id": decline_error_request_id,
             "decline_reason_value": decline_reason_value,
@@ -192,7 +199,7 @@ def _render_vpa_approvals(
 @require_GET
 @role_required(UserAccount.Role.VPA)
 def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
-    """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
+    """IF-001 / FR-008 / CR-046: VPA Approvals Screen listing over-budget requests, overtime tasks, and pending requester registrations."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return _render_vpa_approvals(request, user=user)
 
