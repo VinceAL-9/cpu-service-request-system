@@ -23,6 +23,10 @@
             <div><dt>Building</dt><dd>{{ service_request.building.name }}</dd></div>
             <div><dt>Room number</dt><dd>{{ service_request.room_number }}</dd></div>
             <div><dt>Office</dt><dd>{{ service_request.office.name }}</dd></div>
+            {% if service_request.source == "Phone" %}
+            <div><dt>Caller</dt><dd>{% if service_request.caller_name %}{{ service_request.caller_name }}{% else %}Name not provided{% endif %}</dd></div>
+            <div><dt>Caller department</dt><dd>{{ service_request.caller_department }}</dd></div>
+            {% endif %}
             <div><dt>Assigned unit</dt><dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}<span class="status st-held">Held (VPA Alerted)</span>{% endif %}</dd></div>
             <div><dt>Submitted</dt><dd>{{ service_request.submitted_at|date:"Y-m-d H:i" }}</dd></div>
             {% with photos=service_request.photos.all %}
