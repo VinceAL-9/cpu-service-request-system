@@ -20,14 +20,17 @@ from requester.forms import (
     RequesterRegistrationForm,
     ServiceRequestForm,
     TaskConfirmationForm,
+    TaskDenialForm,
 )
 from requester.services import (
     RequesterRegistrationError,
     ServiceRequestAccessError,
     ServiceRequestSubmissionError,
     TaskConfirmationError,
+    TaskDenialError,
     authenticate_requester,
     confirm_finished_task,
+    deny_finished_task,
     get_requester_service_request,
     list_requester_notifications,
     list_requester_service_requests,
@@ -125,6 +128,7 @@ def _render_request_detail(
     user: UserAccount,
     service_request: ServiceRequest,
     confirmation_form: TaskConfirmationForm | None = None,
+    denial_form: TaskDenialForm | None = None,
     error_message: str = "",
     status: int = 200,
 ) -> HttpResponse:
@@ -136,6 +140,7 @@ def _render_request_detail(
             "user_account": user,
             "service_request": service_request,
             "confirmation_form": confirmation_form or TaskConfirmationForm(),
+            "denial_form": denial_form or TaskDenialForm(),
             "rating_choices": Task.SatisfactionRating.choices,
             "error_message": error_message,
         },
@@ -213,6 +218,57 @@ def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
     messages.success(
         request,
         f"Completion confirmed with rating '{task.satisfaction_rating}'.",
+    )
+    return redirect("requester:request_detail", request_id=request_id)
+
+
+@require_POST
+@role_required(UserAccount.Role.REQUESTER)
+def task_deny_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-003 / FR-021 / UC-06 / UC-17: Deny a Finished task with mandatory reason, returning it to Pending."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = TaskDenialForm(request.POST)
+    form.is_valid()
+    denial_reason_input: str = form.cleaned_data.get("denial_reason", "")
+
+    try:
+        deny_finished_task(
+            requester=user,
+            request_id=request_id,
+            denial_reason=denial_reason_input,
+            path=request.path,
+        )
+    except TaskDenialError as exc:
+        if exc.error_code == "forbidden":
+            return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        service_request = get_requester_service_request(
+            user,
+            request_id=request_id,
+            path=request.path,
+        )
+        status_map = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        return _render_request_detail(
+            request,
+            user=user,
+            service_request=service_request,
+            denial_form=form,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.warning(
+        request,
+        "Task completion denied. The task has been returned to Pending and the unit supervisor has been notified.",
     )
     return redirect("requester:request_detail", request_id=request_id)
 

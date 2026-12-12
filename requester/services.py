@@ -898,3 +898,166 @@ def confirm_finished_task(
         },
     )
     return task
+
+
+TASK_DENIAL_REASON_MAX_LENGTH = 500  # DR-087
+DENIAL_REASON_REQUIRED_MESSAGE = "Please enter a denial reason."
+DENIAL_REASON_TOO_LONG_MESSAGE = "Denial reason must be at most 500 characters."
+DENIAL_NOT_SAVED_MESSAGE = "Denial not saved. Try again."
+
+
+class TaskDenialError(Exception):
+    """Domain or persistence error raised when denying a Finished task fails (FR-021, DR-087)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+def _format_task_denied_notification_message(
+    *,
+    request_number: str,
+    task_id: int,
+    denial_reason: str,
+) -> str:
+    """Format a task-denial notification for the unit supervisor within the 200-char DR-056 limit."""
+    prefix = f"{request_number} (Task #{task_id}) completion denied (status Pending): "
+    max_reason_len = 200 - len(prefix)
+    if len(denial_reason) <= max_reason_len:
+        return f"{prefix}{denial_reason}"
+    return f"{prefix}{denial_reason[: max_reason_len - 3]}..."
+
+
+def deny_finished_task(
+    *,
+    requester: UserAccount,
+    request_id: int,
+    denial_reason: str,
+    path: str = "",
+) -> Task:
+    """Atomically deny a Finished task with mandatory reason, reset to Pending, audit, and notify unit supervisor (FR-021, DR-087, FR-042, IF-010)."""
+    if (
+        requester.role != UserAccount.Role.REQUESTER
+        or not requester.is_active
+        or requester.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise PermissionError("Only active Requester accounts may deny finished tasks.")
+
+    normalized_reason = denial_reason.strip() if isinstance(denial_reason, str) else ""
+    if not normalized_reason:
+        raise TaskDenialError(
+            "reason_required",
+            DENIAL_REASON_REQUIRED_MESSAGE,
+            field_errors={"denial_reason": DENIAL_REASON_REQUIRED_MESSAGE},
+        )
+    if len(normalized_reason) > TASK_DENIAL_REASON_MAX_LENGTH:
+        raise TaskDenialError(
+            "reason_too_long",
+            DENIAL_REASON_TOO_LONG_MESSAGE,
+            field_errors={"denial_reason": DENIAL_REASON_TOO_LONG_MESSAGE},
+        )
+
+    forbidden_request_number: str | None = None
+    try:
+        with transaction.atomic():
+            # Lock ServiceRequest and Task separately without nullable outer joins for PostgreSQL compatibility.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise TaskDenialError("not_found", "Service request not found.")
+
+            if service_request.requester_id != requester.user_id:
+                forbidden_request_number = service_request.request_number
+            else:
+                task = (
+                    Task.objects.select_for_update()
+                    .filter(request_id=service_request.request_id)
+                    .first()
+                )
+                if task is None or task.status != Task.Status.FINISHED:
+                    raise TaskDenialError(
+                        "invalid_state",
+                        "Only Finished tasks can be denied.",
+                    )
+
+                previous_status = task.status
+                task.denial_reason = normalized_reason
+                task.status = Task.Status.PENDING
+                task.save(update_fields=["denial_reason", "status"])
+
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value=previous_status,
+                    new_value=Task.Status.PENDING,
+                    reason=normalized_reason[:300],
+                    user=requester,
+                    request=service_request,
+                )
+
+                unit = (
+                    Unit.objects.select_related("supervisor")
+                    .filter(unit_id=service_request.unit_id)
+                    .first()
+                    if service_request.unit_id is not None
+                    else None
+                )
+                supervisor = unit.supervisor if unit is not None else None
+                if (
+                    supervisor is not None
+                    and supervisor.role == UserAccount.Role.UNIT_STAFF
+                    and supervisor.is_active
+                    and supervisor.account_status == UserAccount.AccountStatus.ACTIVE
+                ):
+                    Notification.objects.create(
+                        message=_format_task_denied_notification_message(
+                            request_number=service_request.request_number,
+                            task_id=task.task_id,
+                            denial_reason=normalized_reason,
+                        ),
+                        user=supervisor,
+                        request=service_request,
+                    )
+    except TaskDenialError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to deny finished task",
+            extra={
+                "requester_id": requester.user_id,
+                "request_id": request_id,
+            },
+        )
+        raise TaskDenialError("save_failed", DENIAL_NOT_SAVED_MESSAGE) from exc
+
+    if forbidden_request_number is not None:
+        record_denied_access(
+            user=requester,
+            path=path or f"/requester/requests/{request_id}/deny/",
+            method="POST",
+            reason=(
+                f"Requester {requester.login_id} attempted to deny "
+                f"another requester's request {forbidden_request_number}."
+            ),
+        )
+        raise TaskDenialError("forbidden", ACCESS_DENIED_MESSAGE)
+
+    logger.info(
+        "Finished task denied by requester",
+        extra={
+            "requester_id": requester.user_id,
+            "request_id": service_request.request_id,
+            "task_id": task.task_id,
+        },
+    )
+    return task

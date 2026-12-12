@@ -290,3 +290,14 @@ class TaskConfirmationForm(forms.Form):
         label="Feedback (optional)",
         widget=forms.Textarea(attrs={"rows": 3, "maxlength": 500}),
     )
+
+
+class TaskDenialForm(forms.Form):
+    """Validate requester task completion denial reason (FR-021, DR-087)."""
+
+    denial_reason = forms.CharField(
+        required=False,
+        strip=True,
+        label="Denial reason",
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 500}),
+    )

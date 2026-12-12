@@ -49,6 +49,9 @@
                 <div class="span-all"><dt>Feedback</dt><dd class="prose">{{ service_request.task.feedback }}</dd></div>
                 {% endif %}
                 {% endif %}
+                {% if service_request.task and service_request.task.denial_reason %}
+                <div class="span-all"><dt>Latest denial reason</dt><dd class="prose">{{ service_request.task.denial_reason }}</dd></div>
+                {% endif %}
             </dl>
             <a class="btn btn-ghost btn-sm" href="{% url 'requester:dashboard' %}">Back to my requests</a>
         </section>
@@ -102,6 +105,36 @@
 
         <div class="form-actions">
             <button class="btn btn-gold" type="submit">Confirm completion</button>
+        </div>
+    </form>
+</section>
+
+<section class="panel glass" id="deny-completion" aria-labelledby="deny-completion-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="deny-completion-heading">Deny completion</h2>
+            <p>If the work is incomplete or unsatisfactory, enter a reason to return the task to Pending and notify the unit supervisor.</p>
+        </div>
+    </div>
+    <form class="form" method="post" action="{% url 'requester:task_deny' service_request.request_id %}">
+        {% csrf_token %}
+        <div class="field"{% if denial_form.denial_reason.errors %} data-invalid="true"{% endif %}>
+            <label for="id_denial_reason">Denial reason</label>
+            <textarea
+                id="id_denial_reason"
+                name="denial_reason"
+                rows="3"
+                maxlength="500"
+                required
+                placeholder="Describe what remains incomplete or unsatisfactory (up to 500 characters)..."
+                {% if denial_form.denial_reason.errors %}aria-invalid="true"{% endif %}
+            >{{ denial_form.denial_reason.value|default_if_none:"" }}</textarea>
+            {% for error in denial_form.denial_reason.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+        <div class="form-actions">
+            <button class="btn btn-danger" type="submit">Deny completion</button>
         </div>
     </form>
 </section>
