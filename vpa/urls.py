@@ -10,6 +10,11 @@ urlpatterns = [
     path("", views.vpa_dashboard_view, name="dashboard"),
     path("login/", views.vpa_login_view, name="login"),
     path("approvals/", views.vpa_approvals_view, name="approvals"),
+    path(
+        "requests/<int:request_id>/decline/",
+        views.over_budget_decline_view,
+        name="over_budget_decline",
+    ),
     path("units/register/", views.unit_register_view, name="unit_register"),
     path(
         "overtime/<int:task_id>/approve/",

@@ -139,3 +139,12 @@ class RequesterRejectionForm(forms.Form):
         required=False,
         strip=True,
     )
+
+
+class OverBudgetDeclineForm(forms.Form):
+    """Validate VPA over-budget request decline reason input (FR-003, DR-031)."""
+
+    decline_reason = forms.CharField(
+        required=False,
+        strip=True,
+    )

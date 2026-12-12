@@ -44,6 +44,10 @@ REJECTION_NOT_SAVED_MESSAGE = "Rejection not saved. Try again."
 OVERTIME_DECISION_NOT_SAVED_MESSAGE = "Decision not saved. Try again."
 DECISION_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
 OVERTIME_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
+DECLINE_REASON_MAX_LENGTH = 500
+DECLINE_REASON_REQUIRED_MESSAGE = "Please enter a decline reason."
+DECLINE_REASON_TOO_LONG_MESSAGE = "Decline reason must be at most 500 characters."
+DECLINE_NOT_SAVED_MESSAGE = "Decline not saved. Try again."
 
 
 class UnitRegistrationError(Exception):
@@ -84,6 +88,15 @@ class OvertimeDecisionError(Exception):
 
 class OverTimeDecisionError(OvertimeDecisionError):
     """Backward-compatible spelling for overtime decision handling."""
+
+
+class OverBudgetDeclineError(Exception):
+    """Domain or persistence error raised when declining an over-budget request-task fails (FR-003, DR-031)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,6 +490,145 @@ def list_over_budget_approvals() -> QuerySet[ServiceRequest]:
 def list_overtime_approvals() -> QuerySet[Task]:
     """Return weekend tasks awaiting VPA overtime approval for the Approvals Screen (FR-006, FR-008)."""
     return list_overtime_tasks_for_vpa()
+
+
+def _format_over_budget_decline_notification(
+    *,
+    request_number: str,
+    task_id: int,
+    decline_reason: str,
+) -> str:
+    """Format an over-budget decline notification within the 200-character DR-056 limit."""
+    prefix = f"{request_number} (Task #{task_id}) Declined (Task Discarded) by VPA: "
+    max_reason_len = 200 - len(prefix)
+    if len(decline_reason) <= max_reason_len:
+        return f"{prefix}{decline_reason}"
+    return f"{prefix}{decline_reason[: max_reason_len - 3]}..."
+
+
+def decline_over_budget_request(
+    *,
+    vpa_user: UserAccount,
+    request_id: int,
+    decline_reason: str,
+) -> tuple[ServiceRequest, Task]:
+    """Atomically decline a forwarded over-budget request-task, audit, and notify Unit staff (FR-003, FR-042, IF-010)."""
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OverBudgetDeclineError(
+            "invalid_actor",
+            "Only an active VPA may decline an over-budget request.",
+        )
+
+    normalized_reason = decline_reason.strip() if isinstance(decline_reason, str) else ""
+    if not normalized_reason:
+        raise OverBudgetDeclineError("reason_required", DECLINE_REASON_REQUIRED_MESSAGE)
+    if len(normalized_reason) > DECLINE_REASON_MAX_LENGTH:
+        raise OverBudgetDeclineError("reason_too_long", DECLINE_REASON_TOO_LONG_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            # Lock ServiceRequest and Task separately without nullable outer joins for PostgreSQL compatibility.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise OverBudgetDeclineError(
+                    "not_found",
+                    "Forwarded over-budget request not found.",
+                )
+
+            task = (
+                Task.objects.select_for_update()
+                .filter(request_id=service_request.request_id)
+                .first()
+            )
+            if task is None:
+                raise OverBudgetDeclineError(
+                    "not_found",
+                    "Linked task for this request was not found.",
+                )
+
+            if (
+                service_request.status != ServiceRequest.Status.FOR_VPA_APPROVAL
+                or task.status != Task.Status.AWAITING_APPROVAL
+            ):
+                raise OverBudgetDeclineError(
+                    "invalid_state",
+                    "Request and linked task are not awaiting VPA approval.",
+                )
+
+            previous_request_status = service_request.status
+            previous_task_status = task.status
+
+            service_request.status = ServiceRequest.Status.DECLINED
+            service_request.decline_reason = normalized_reason
+            service_request.save(update_fields=["status", "decline_reason"])
+
+            task.status = Task.Status.DISCARDED
+            task.save(update_fields=["status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=(
+                    f"Request: {previous_request_status}; "
+                    f"Task: {previous_task_status}"
+                ),
+                new_value=(
+                    f"Request: {ServiceRequest.Status.DECLINED}; "
+                    f"Task: {Task.Status.DISCARDED}"
+                ),
+                reason=normalized_reason[:300],
+                user=vpa_user,
+                request=service_request,
+            )
+
+            unit = (
+                Unit.objects.select_related("secretary", "supervisor")
+                .filter(unit_id=service_request.unit_id)
+                .first()
+                if service_request.unit_id is not None
+                else None
+            )
+            recipient = (
+                (unit.secretary if unit.secretary is not None else unit.supervisor)
+                if unit is not None
+                else None
+            )
+            if _is_eligible_unit_staff(recipient) and recipient is not None:
+                Notification.objects.create(
+                    message=_format_over_budget_decline_notification(
+                        request_number=service_request.request_number,
+                        task_id=task.task_id,
+                        decline_reason=normalized_reason,
+                    ),
+                    user=recipient,
+                    request=service_request,
+                )
+    except OverBudgetDeclineError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to decline over-budget request",
+            extra={"vpa_user_id": vpa_user.user_id, "request_id": request_id},
+        )
+        raise OverBudgetDeclineError("save_failed", DECLINE_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Over-budget request declined by VPA",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "request_id": service_request.request_id,
+            "request_number": service_request.request_number,
+            "task_id": task.task_id,
+        },
+    )
+    return service_request, task
 
 
 def approve_requester_registration(

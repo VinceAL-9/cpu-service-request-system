@@ -10,6 +10,8 @@
 {% endblock %}
 
 {% block content %}
+{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
 <nav class="tally" aria-label="Approval summary">
     <a class="tally-item{% if over_budget_requests %} is-attention{% endif %}" href="#over-budget-approvals">
         <span class="tally-k">Over-budget requests</span>
@@ -40,6 +42,7 @@
                     <th scope="col" class="num">Estimated cost (PHP)</th>
                     <th scope="col" class="num">Budget limit (PHP)</th>
                     <th scope="col">Status</th>
+                    <th scope="col" class="end">Decision</th>
                 </tr>
             </thead>
             <tbody>
@@ -54,6 +57,30 @@
                     <td class="num" data-label="Estimated cost (PHP)">{{ req.task.estimated_total_cost|floatformat:"2g" }}</td>
                     <td class="num" data-label="Budget limit (PHP)">{% if req.unit %}{{ req.unit.budget_limit|floatformat:"2g" }}{% else %}—{% endif %}</td>
                     <td data-label="Status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span></td>
+                    <td data-label="Decision">
+                        <div class="decision is-single">
+                            <form method="post" action="{% url 'vpa:over_budget_decline' req.request_id %}">
+                                {% csrf_token %}
+                                <label class="reason">
+                                    <span class="reason-label" aria-hidden="true">Decline reason <span class="reason-req">required</span></span>
+                                    <input
+                                        type="text"
+                                        name="decline_reason"
+                                        maxlength="500"
+                                        required
+                                        placeholder="Enter reason (max 500 chars)"
+                                        value="{% if decline_error_request_id == req.request_id %}{{ decline_reason_value }}{% endif %}"
+                                        aria-label="Decline reason for {{ req.request_number }} (required)"
+                                        {% if decline_error_request_id == req.request_id %}aria-invalid="true" aria-describedby="decline-error-{{ req.request_id }}"{% endif %}
+                                    >
+                                </label>
+                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
+                                {% if decline_error_request_id == req.request_id and error_message %}
+                                <p class="field-error" id="decline-error-{{ req.request_id }}" role="alert">{{ error_message }}</p>
+                                {% endif %}
+                            </form>
+                        </div>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>

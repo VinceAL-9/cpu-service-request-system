@@ -846,7 +846,7 @@ fieldset.field legend { padding: 0 0 10px; }
 
 /* Inline approve / reject controls */
 .decision { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
-.decision form { display: flex; align-items: flex-end; gap: 8px; margin: 0; }
+.decision form { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px; margin: 0; }
 .decision .reason { display: flex; flex-direction: column; gap: 4px; }
 .reason-label { font-size: 15px; font-weight: 600; color: var(--ink); }
 .reason-req { font-weight: 500; color: var(--muted); }
@@ -863,6 +863,8 @@ fieldset.field legend { padding: 0 0 10px; }
     color: var(--ink);
 }
 .decision input[type="text"]:focus { outline: none; border-color: var(--navy); box-shadow: 0 0 0 3px rgba(246, 190, 26, 0.55); }
+.decision input[type="text"][aria-invalid="true"] { border: 1.5px solid #C0261D; }
+.decision .field-error { flex-basis: 100%; margin: 2px 0 0; text-align: right; white-space: normal; }
 
 /* --------------------------------------------------------------------------
    Auth (log in, register)
@@ -1178,11 +1180,13 @@ fieldset.field legend { padding: 0 0 10px; }
     .data.stack td[data-label]:has(.decision) { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
     .data.stack td[data-label]:has(.decision) > * { grid-column: 1; }
     .data.stack .decision { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .data.stack .decision.is-single { grid-template-columns: minmax(0, 1fr); }
     .data.stack .decision form:first-child { display: contents; }
     .data.stack .decision .reason { grid-column: 1 / -1; }
     .data.stack .decision input[type="text"] { width: 100%; height: 44px; font-size: 16px; }
     .data.stack .decision form + form { display: block; }
     .data.stack .decision .btn-sm { width: 100%; height: 44px; justify-content: center; }
+    .data.stack .decision .field-error { grid-column: 1 / -1; text-align: left; }
 
     .seg-group { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
     .seg-group::-webkit-scrollbar { display: none; }

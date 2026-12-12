@@ -26,6 +26,10 @@ from core.models import (
 )
 from vpa.services import (
     APPROVAL_NOT_SAVED_MESSAGE,
+    DECLINE_NOT_SAVED_MESSAGE,
+    DECLINE_REASON_MAX_LENGTH,
+    DECLINE_REASON_REQUIRED_MESSAGE,
+    DECLINE_REASON_TOO_LONG_MESSAGE,
     INVALID_VALUES_MESSAGE,
     REJECTION_NOT_SAVED_MESSAGE,
     REJECTION_REASON_MAX_LENGTH,
@@ -35,6 +39,8 @@ from vpa.services import (
     UNIT_BUDGET_DEFAULT,
     VPA_COOLDOWN_SECONDS,
     VPA_PASSCODE_LENGTH,
+    OverBudgetDeclineError,
+    decline_over_budget_request,
 )
 
 
@@ -1209,3 +1215,417 @@ class VPAApprovalsScreenFR008Tests(TestCase):
         self.assertEqual(resp_after_cancel.status_code, 200)
         self.assertNotIn("Weekend main valve replacement", resp_after_cancel.content.decode("utf-8"))
         self.assertContains(resp_after_cancel, "No weekend overtime tasks")
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAOverBudgetDeclineTC003Tests(TestCase):
+    """TC-003: VPA declines forwarded over-budget request-task with mandatory reason (FR-003, DR-031, FR-042, IF-010)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Decline0003"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc003",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc003",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="sec_tc003",
+            full_name="Liza Villanueva",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc003",
+            full_name="Prof. Private Requester Name",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-00301",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Major structural partition renovation in engineering lab.",
+            room_number="301",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Structural lab partition overhaul",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("250000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 18),
+            status=Task.Status.AWAITING_APPROVAL,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=self.service_request,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.approvals_url = reverse("vpa:approvals")
+        self.decline_url = reverse(
+            "vpa:over_budget_decline",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.unit_dashboard_url = reverse("unit:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc003_vpa_declines_forwarded_request_task_audits_and_notifies_secretary(self) -> None:
+        self._login_as_vpa()
+
+        approvals_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(approvals_resp.status_code, 200)
+        self.assertContains(approvals_resp, self.decline_url)
+        self.assertNotIn(self.requester.full_name, approvals_resp.content.decode("utf-8"))
+
+        reason = "Exceeds Q4 capital outlay allocation; defer to next fiscal year."
+        resp = self.client.post(
+            self.decline_url,
+            data={"decline_reason": reason},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.approvals_url)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.service_request.decline_reason, reason)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+            user=self.vpa,
+        )
+        self.assertEqual(
+            audit.old_value,
+            f"Request: {ServiceRequest.Status.FOR_VPA_APPROVAL}; Task: {Task.Status.AWAITING_APPROVAL}",
+        )
+        self.assertEqual(
+            audit.new_value,
+            f"Request: {ServiceRequest.Status.DECLINED}; Task: {Task.Status.DISCARDED}",
+        )
+        self.assertEqual(audit.reason, reason)
+
+        notification = Notification.objects.get(
+            user=self.secretary,
+            request=self.service_request,
+        )
+        self.assertLessEqual(len(notification.message), 200)
+        self.assertIn(self.service_request.request_number, notification.message)
+        self.assertIn("Declined", notification.message)
+        self.assertIn("Discarded", notification.message)
+        self.assertIn(reason, notification.message)
+
+        after_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(after_resp.status_code, 200)
+        after_body = after_resp.content.decode("utf-8")
+        self.assertIn("No over-budget requests", after_body)
+        self.assertNotIn(self.decline_url, after_body)
+        self.assertNotIn(self.task.description, after_body)
+
+        # Unit Secretary sees the decline notification on IF-002 dashboard
+        self.client.post(self.logout_url, secure=True)
+        sec_login = self.client.post(
+            self.login_url,
+            data={"login_id": self.secretary.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(sec_login.status_code, 302)
+        unit_resp = self.client.get(self.unit_dashboard_url, secure=True)
+        self.assertEqual(unit_resp.status_code, 200)
+        self.assertContains(unit_resp, notification.message)
+
+    def test_tc003_empty_whitespace_and_overlong_reason_keep_records_unchanged(self) -> None:
+        self._login_as_vpa()
+
+        for empty_reason in ("", "   ", "\t\n"):
+            with self.subTest(empty_reason=repr(empty_reason)):
+                resp = self.client.post(
+                    self.decline_url,
+                    data={"decline_reason": empty_reason},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(DECLINE_REASON_REQUIRED_MESSAGE, resp.content.decode("utf-8"))
+
+                self.service_request.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.FOR_VPA_APPROVAL,
+                )
+                self.assertEqual(self.service_request.decline_reason, "")
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+                self.assertEqual(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.VPA_DECISION,
+                        request=self.service_request,
+                    ).count(),
+                    0,
+                )
+                self.assertEqual(Notification.objects.count(), 0)
+
+        # Over 500 characters rejected
+        too_long = "D" * (DECLINE_REASON_MAX_LENGTH + 1)
+        resp_long = self.client.post(
+            self.decline_url,
+            data={"decline_reason": too_long},
+            secure=True,
+        )
+        self.assertEqual(resp_long.status_code, 400)
+        body_long = resp_long.content.decode("utf-8")
+        self.assertIn(DECLINE_REASON_TOO_LONG_MESSAGE, body_long)
+        self.assertIn(too_long, body_long)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+
+        # Exact 500-character boundary succeeds, truncates audit reason safely to 300 chars and notification to <= 200 chars
+        exact_500 = "D" * DECLINE_REASON_MAX_LENGTH
+        resp_ok = self.client.post(
+            self.decline_url,
+            data={"decline_reason": exact_500},
+            secure=True,
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.service_request.decline_reason, exact_500)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+        )
+        self.assertEqual(len(audit.reason), 300)
+        self.assertEqual(audit.reason, exact_500[:300])
+
+        notification = Notification.objects.get(
+            user=self.secretary,
+            request=self.service_request,
+        )
+        self.assertLessEqual(len(notification.message), 200)
+        self.assertIn(self.service_request.request_number, notification.message)
+        self.assertIn("Declined", notification.message)
+
+    def test_tc003_db_failure_rolls_back_atomically_and_preserves_records(self) -> None:
+        self._login_as_vpa()
+        entered_reason = "Budget cannot be approved this quarter."
+
+        failure_targets = [
+            "vpa.services.Task.save",
+            "vpa.services.AuditLogEntry.objects.create",
+            "vpa.services.Notification.objects.create",
+        ]
+        for target in failure_targets:
+            with self.subTest(failure_target=target):
+                with patch(target, side_effect=DatabaseError("simulated DB failure")):
+                    resp = self.client.post(
+                        self.decline_url,
+                        data={"decline_reason": entered_reason},
+                        secure=True,
+                    )
+
+                self.assertEqual(resp.status_code, 500)
+                body = resp.content.decode("utf-8")
+                self.assertIn(DECLINE_NOT_SAVED_MESSAGE, body)
+                self.assertIn(entered_reason, body)
+
+                self.service_request.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.FOR_VPA_APPROVAL,
+                )
+                self.assertEqual(self.service_request.decline_reason, "")
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+                self.assertEqual(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.VPA_DECISION,
+                        request=self.service_request,
+                    ).count(),
+                    0,
+                )
+                self.assertEqual(Notification.objects.count(), 0)
+
+    def test_tc003_invalid_states_not_found_fallback_supervisor_and_role_guards(self) -> None:
+        # Unauthenticated POST redirects to login
+        anon_resp = self.client.post(
+            self.decline_url,
+            data={"decline_reason": "Valid reason"},
+            secure=True,
+        )
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        # Non-VPA roles receive 403 "Access denied." and records stay unchanged
+        for actor in (self.requester, self.secretary):
+            with self.subTest(role=actor.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.login_url,
+                    data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+                    secure=True,
+                )
+                forbidden = self.client.post(
+                    self.decline_url,
+                    data={"decline_reason": "Unauthorized decline"},
+                    secure=True,
+                )
+                self.assertEqual(forbidden.status_code, 403)
+                self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.service_request.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.FOR_VPA_APPROVAL,
+                )
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+
+        # Direct service guard for non-VPA or inactive VPA
+        with self.assertRaises(OverBudgetDeclineError) as ctx:
+            decline_over_budget_request(
+                vpa_user=self.secretary,
+                request_id=self.service_request.request_id,
+                decline_reason="Blocked",
+            )
+        self.assertEqual(ctx.exception.error_code, "invalid_actor")
+
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+
+        # GET not allowed (405)
+        self.assertEqual(self.client.get(self.decline_url, secure=True).status_code, 405)
+
+        # Missing request_id (404)
+        missing_url = reverse("vpa:over_budget_decline", kwargs={"request_id": 999999})
+        self.assertEqual(
+            self.client.post(missing_url, data={"decline_reason": "Valid"}, secure=True).status_code,
+            404,
+        )
+
+        # Request without linked task (404)
+        no_task_req = ServiceRequest.objects.create(
+            request_number="SR-2026-00302",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Request without a converted task yet.",
+            room_number="102",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        no_task_url = reverse(
+            "vpa:over_budget_decline",
+            kwargs={"request_id": no_task_req.request_id},
+        )
+        self.assertEqual(
+            self.client.post(no_task_url, data={"decline_reason": "No task"}, secure=True).status_code,
+            404,
+        )
+
+        # Invalid task status -> 409 Conflict
+        self.task.status = Task.Status.PENDING
+        self.task.save(update_fields=["status"])
+        self.assertEqual(
+            self.client.post(self.decline_url, data={"decline_reason": "Wrong task status"}, secure=True).status_code,
+            409,
+        )
+
+        # Invalid request status -> 409 Conflict
+        self.task.status = Task.Status.AWAITING_APPROVAL
+        self.task.save(update_fields=["status"])
+        self.service_request.status = ServiceRequest.Status.SUBMITTED
+        self.service_request.save(update_fields=["status"])
+        self.assertEqual(
+            self.client.post(self.decline_url, data={"decline_reason": "Wrong request status"}, secure=True).status_code,
+            409,
+        )
+
+        # Unit with no secretary falls back to notifying active supervisor
+        self.service_request.status = ServiceRequest.Status.FOR_VPA_APPROVAL
+        self.service_request.save(update_fields=["status"])
+        self.unit.secretary = None
+        self.unit.save(update_fields=["secretary"])
+
+        ok_resp = self.client.post(
+            self.decline_url,
+            data={"decline_reason": "Declined with supervisor fallback"},
+            secure=True,
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.supervisor,
+                request=self.service_request,
+            ).exists()
+        )
+
+        # Re-declining an already-declined request returns 409 Conflict
+        self.assertEqual(
+            self.client.post(
+                self.decline_url,
+                data={"decline_reason": "Duplicate decline"},
+                secure=True,
+            ).status_code,
+            409,
+        )

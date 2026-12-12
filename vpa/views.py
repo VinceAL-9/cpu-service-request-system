@@ -14,16 +14,23 @@ from core.auth import (
 )
 from core.models import UserAccount
 from core.responses import plain_text_response
-from vpa.forms import RequesterRejectionForm, UnitRegistrationForm, VPALoginForm
+from vpa.forms import (
+    OverBudgetDeclineForm,
+    RequesterRejectionForm,
+    UnitRegistrationForm,
+    VPALoginForm,
+)
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
+    OverBudgetDeclineError,
     OvertimeDecisionError,
     RequesterApprovalError,
     RequesterRejectionError,
     UnitRegistrationError,
     approve_requester_registration,
     authenticate_vpa_passcode,
+    decline_over_budget_request,
     handle_overtime_decision,
     list_held_requests,
     list_overtime_tasks_for_vpa,
@@ -126,11 +133,15 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
     return _render_vpa_dashboard(request, user=user)
 
 
-@require_GET
-@role_required(UserAccount.Role.VPA)
-def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
-    """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
-    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+def _render_vpa_approvals(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    error_message: str = "",
+    decline_error_request_id: int | None = None,
+    decline_reason_value: str = "",
+    status: int = 200,
+) -> HttpResponse:
     over_budget_requests = list(list_over_budget_approvals())
     overtime_tasks = list(list_overtime_approvals())
     response = render(
@@ -141,11 +152,62 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
             "user_account": user,
             "over_budget_requests": over_budget_requests,
             "overtime_tasks": overtime_tasks,
+            "error_message": error_message,
+            "decline_error_request_id": decline_error_request_id,
+            "decline_reason_value": decline_reason_value,
         },
-        status=200,
+        status=status,
     )
     add_never_cache_headers(response)
     return response
+
+
+@require_GET
+@role_required(UserAccount.Role.VPA)
+def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
+    """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return _render_vpa_approvals(request, user=user)
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def over_budget_decline_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-001 / FR-003 / UC-04: Decline a forwarded over-budget request-task with mandatory reason."""
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = OverBudgetDeclineForm(request.POST)
+    form.is_valid()
+    decline_reason: str = form.cleaned_data.get("decline_reason", "")
+
+    try:
+        service_request, task = decline_over_budget_request(
+            vpa_user=vpa_user,
+            request_id=request_id,
+            decline_reason=decline_reason,
+        )
+    except OverBudgetDeclineError as exc:
+        status_map = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "invalid_actor": 403,
+            "not_found": 404,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        return _render_vpa_approvals(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            decline_error_request_id=request_id,
+            decline_reason_value=request.POST.get("decline_reason", ""),
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
+        request,
+        f"{service_request.request_number} (Task #{task.task_id}) declined and task discarded.",
+    )
+    return redirect("vpa:approvals")
 
 
 def _overtime_decision_view(

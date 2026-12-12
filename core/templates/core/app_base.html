@@ -41,16 +41,14 @@
             <nav class="side-nav" id="side-nav" aria-label="Main">
                 {% with ns=request.resolver_match.namespace url=request.resolver_match.url_name %}
                 {% if account.role == 'Requester' %}
-                <a class="nav-link" href="{% url 'requester:dashboard' %}" title="My requests" {% if ns=='requester' and
-                    url !='request_create' %} aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'requester:dashboard' %}" title="My requests"{% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" aria-hidden="true">
                         <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
                     </svg>
                     <span class="nav-label">My requests</span>
                 </a>
-                <a class="nav-link" href="{% url 'requester:request_create' %}" title="New request" {% if
-                    url=='request_create' %} aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'requester:request_create' %}" title="New request"{% if url == 'request_create' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" aria-hidden="true">
                         <path d="M12 5v14M5 12h14" />
@@ -58,8 +56,7 @@
                     <span class="nav-label">New request</span>
                 </a>
                 {% elif account.role == 'Unit Secretary or Supervisor' %}
-                <a class="nav-link" href="{% url 'unit:dashboard' %}" title="Overview" {% if ns=='unit' %}
-                    aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'unit:dashboard' %}" title="Overview"{% if ns == 'unit' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linejoin="round" aria-hidden="true">
                         <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -69,8 +66,7 @@
                     </svg>
                     <span class="nav-label">Overview</span>
                 </a>
-                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members" {% if ns=='crew' %}
-                    aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members"{% if ns == 'crew' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" aria-hidden="true">
                         <circle cx="9" cy="8" r="3.5" />
@@ -80,8 +76,7 @@
                     <span class="nav-label">Crew members</span>
                 </a>
                 {% elif account.role == 'VPA' %}
-                <a class="nav-link" href="{% url 'vpa:dashboard' %}" title="Overview" {% if ns=='vpa' and
-                    url=='dashboard' %} aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'vpa:dashboard' %}" title="Overview"{% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linejoin="round" aria-hidden="true">
                         <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -91,17 +86,15 @@
                     </svg>
                     <span class="nav-label">Overview</span>
                 </a>
-                <a class="nav-link" href="{% url 'vpa:approvals' %}" {% if url=='approvals' %} aria-current="page" {%
-                    endif %}>
+                <a class="nav-link" href="{% url 'vpa:approvals' %}" title="Approvals"{% if url == 'approvals' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M9 11l3 3L22 4" />
                         <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
                     </svg>
-                    Approvals
+                    <span class="nav-label">Approvals</span>
                 </a>
-                <a class="nav-link" href="{% url 'vpa:unit_register' %}" title="Register a unit" {% if
-                    url=='unit_register' %} aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'vpa:unit_register' %}" title="Register a unit"{% if url == 'unit_register' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M3 21h18M5 21V8l7-5 7 5v13" />
@@ -109,8 +102,7 @@
                     </svg>
                     <span class="nav-label">Register a unit</span>
                 </a>
-                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members" {% if ns=='crew' %}
-                    aria-current="page" {% endif %}>
+                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members"{% if ns == 'crew' %} aria-current="page"{% endif %}>
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                         stroke-linecap="round" aria-hidden="true">
                         <circle cx="9" cy="8" r="3.5" />
