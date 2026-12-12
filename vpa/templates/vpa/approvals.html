@@ -4,12 +4,20 @@
 
 {% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
 {% block heading %}Approvals{% endblock %}
-{% block subheading %}<p>Requests exceeding unit budgets and weekend maintenance tasks awaiting VPA overtime approval.</p>{% endblock %}
+{% block subheading %}
+{% if approvals_empty %}
+<p>No items are currently awaiting VPA approval.</p>
+{% else %}
+<p>{{ pending_approvals_count }} pending approval{{ pending_approvals_count|pluralize }} across over-budget requests, weekend overtime tasks, and requester registrations.</p>
+{% endif %}
+{% endblock %}
 {% block actions %}
 <a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Back to overview</a>
 {% endblock %}
 
 {% block content %}
+{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
 <nav class="tally" aria-label="Approval summary">
     <a class="tally-item{% if over_budget_requests %} is-attention{% endif %}" href="#over-budget-approvals">
         <span class="tally-k">Over-budget requests</span>
@@ -18,6 +26,10 @@
     <a class="tally-item{% if overtime_tasks %} is-attention{% endif %}" href="#overtime-approvals">
         <span class="tally-k">Weekend overtime tasks</span>
         <span class="tally-v">{{ overtime_tasks|length }}</span>
+    </a>
+    <a class="tally-item{% if pending_requesters %} is-attention{% endif %}" href="#pending-requester-approvals">
+        <span class="tally-k">Pending registrations</span>
+        <span class="tally-v">{{ pending_requesters|length }}</span>
     </a>
 </nav>
 
@@ -83,6 +95,7 @@
                     <th scope="col">Planned start</th>
                     <th scope="col">Planned end</th>
                     <th scope="col">Overtime status</th>
+                    <th scope="col" class="end">Decision</th>
                 </tr>
             </thead>
             <tbody>
@@ -97,6 +110,20 @@
                     <td class="muted" data-label="Planned start">{{ task.planned_start|date:"Y-m-d (l)" }}</td>
                     <td class="muted" data-label="Planned end">{{ task.planned_end|date:"Y-m-d" }}</td>
                     <td data-label="Overtime status"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
+                    <td data-label="Decision">
+                        <div class="decision">
+                            <form method="post" action="{% url 'vpa:overtime_decline' task.task_id %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="approvals">
+                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
+                            </form>
+                            <form method="post" action="{% url 'vpa:overtime_approve' task.task_id %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="approvals">
+                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -104,6 +131,58 @@
     </div>
     {% else %}
     <div class="empty"><strong>No weekend overtime tasks</strong><p>No tasks are currently awaiting VPA overtime approval.</p></div>
+    {% endif %}
+</section>
+
+<section class="panel glass" id="pending-requester-approvals" aria-labelledby="pending-requesters-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="pending-requesters-heading">Pending requester registrations</h2>
+            <p>Approve eligible requester accounts, or reject with a reason they will see.</p>
+        </div>
+        <span class="muted">{{ pending_requesters|length }} account{{ pending_requesters|length|pluralize }}</span>
+    </div>
+    {% if pending_requesters %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Faculty ID</th>
+                    <th scope="col">Office</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" class="end">Decision</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for requester in pending_requesters %}
+                <tr>
+                    <td><div class="cell-main">{{ requester.full_name }}</div><div class="cell-sub">{{ requester.affiliation }}</div></td>
+                    <td class="muted" data-label="Faculty ID">{{ requester.login_id }}</td>
+                    <td class="muted" data-label="Office">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
+                    <td data-label="Status"><span class="status st-{{ requester.account_status|slugify }}">{{ requester.account_status }}</span></td>
+                    <td data-label="Decision">
+                        <div class="decision">
+                            <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="approvals">
+                                <input type="text" name="rejection_reason" maxlength="300" required aria-label="Reason for rejecting {{ requester.full_name }}" placeholder="Reason for rejecting">
+                                <button class="btn btn-danger btn-sm" type="submit">Reject</button>
+                            </form>
+                            <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="approvals">
+                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No pending requester registrations</strong><p>No requester registrations are currently awaiting VPA approval.</p></div>
     {% endif %}
 </section>
 {% endblock %}

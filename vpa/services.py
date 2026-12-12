@@ -18,7 +18,7 @@ from core.approvals import (
     list_pending_requester_registrations,
 )
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import AuditLogEntry, ServiceRequest, Task, Unit, UserAccount
+from core.models import AuditLogEntry, Notification, ServiceRequest, Task, Unit, UserAccount
 from core.routing import list_held_unrouted_requests
 
 logger = logging.getLogger(__name__)
@@ -357,6 +357,142 @@ def list_over_budget_approvals() -> QuerySet[ServiceRequest]:
 def list_overtime_approvals() -> QuerySet[Task]:
     """Return weekend tasks awaiting VPA overtime approval for the Approvals Screen (FR-006, FR-008)."""
     return list_overtime_tasks_for_vpa()
+
+
+list_overtime_requests_for_vpa = list_overtime_approvals
+list_tasks_awaiting_overtime_vpa = list_overtime_approvals
+
+
+@dataclass(frozen=True, slots=True)
+class VPAApprovalsQueue:
+    """Centralized pending items rendered on the VPA Approvals Screen (FR-008, CR-046)."""
+
+    over_budget_requests: list[ServiceRequest]
+    overtime_tasks: list[Task]
+    pending_requesters: list[UserAccount]
+
+    @property
+    def total_count(self) -> int:
+        return (
+            len(self.over_budget_requests)
+            + len(self.overtime_tasks)
+            + len(self.pending_requesters)
+        )
+
+    @property
+    def is_empty(self) -> bool:
+        return self.total_count == 0
+
+
+def get_vpa_approvals_queue() -> VPAApprovalsQueue:
+    """Fetch all pending over-budget requests, overtime tasks, and requester registrations (FR-008, CR-046)."""
+    return VPAApprovalsQueue(
+        over_budget_requests=list(list_over_budget_approvals()),
+        overtime_tasks=list(list_overtime_approvals()),
+        pending_requesters=list(list_pending_requesters()),
+    )
+
+
+def handle_overtime_decision(
+    *,
+    vpa_user: UserAccount,
+    task_id: int,
+    decision: str,
+) -> Task:
+    """Atomically approve or decline task overtime and notify the Unit Secretary (FR-045, FR-042)."""
+    normalized_decision = decision.strip().lower() if isinstance(decision, str) else ""
+    decision_status = {
+        "approve": Task.OvertimeStatus.APPROVED,
+        "approved": Task.OvertimeStatus.APPROVED,
+        "decline": Task.OvertimeStatus.DECLINED,
+        "declined": Task.OvertimeStatus.DECLINED,
+    }.get(normalized_decision)
+
+    if decision_status is None:
+        raise OvertimeDecisionError("invalid_decision", "Please select Approve or Decline.")
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OvertimeDecisionError("invalid_actor", "Only an active VPA may decide overtime.")
+
+    try:
+        with transaction.atomic():
+            task = (
+                Task.objects.select_for_update()
+                .select_related("request", "request__unit", "request__unit__secretary")
+                .filter(task_id=task_id)
+                .first()
+            )
+            if task is None:
+                raise OvertimeDecisionError("not_found", "Overtime task not found.")
+            if task.overtime_status != Task.OvertimeStatus.AWAITING_VPA:
+                raise OvertimeDecisionError(
+                    "invalid_state",
+                    "Task overtime is not awaiting VPA approval.",
+                )
+
+            previous_status = task.overtime_status
+            task.overtime_status = decision_status
+            task.save(update_fields=["overtime_status"])
+
+            reason = (
+                f"VPA {'approved' if decision_status == Task.OvertimeStatus.APPROVED else 'declined'} "
+                f"overtime for Task #{task.task_id}"
+            )[:300]
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=previous_status,
+                new_value=decision_status,
+                reason=reason,
+                user=vpa_user,
+                request=task.request,
+            )
+
+            secretary = task.request.unit.secretary if task.request.unit_id is not None else None
+            if (
+                secretary is not None
+                and secretary.role == UserAccount.Role.UNIT_STAFF
+                and secretary.is_active
+                and secretary.account_status == UserAccount.AccountStatus.ACTIVE
+            ):
+                Notification.objects.create(
+                    message=(
+                        f"{task.request.request_number}: overtime "
+                        f"{'approved' if decision_status == Task.OvertimeStatus.APPROVED else 'declined'} "
+                        f"by the VPA for Task #{task.task_id}"
+                    )[:200],
+                    user=secretary,
+                    request=task.request,
+                )
+    except OvertimeDecisionError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save VPA overtime decision",
+            extra={"vpa_user_id": vpa_user.user_id, "task_id": task_id},
+        )
+        raise OvertimeDecisionError(
+            "save_failed",
+            OVERTIME_DECISION_NOT_SAVED_MESSAGE,
+        ) from exc
+
+    logger.info(
+        "VPA overtime decision saved",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "task_id": task.task_id,
+            "overtime_status": task.overtime_status,
+        },
+    )
+    return task
+
+
+decide_overtime_task = handle_overtime_decision
+process_overtime_decision = handle_overtime_decision
+decide_overtime_request = handle_overtime_decision
+save_overtime_decision = handle_overtime_decision
 
 
 def approve_requester_registration(

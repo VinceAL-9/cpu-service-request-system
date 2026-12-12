@@ -24,11 +24,9 @@ from vpa.services import (
     UnitRegistrationError,
     approve_requester_registration,
     authenticate_vpa_passcode,
+    get_vpa_approvals_queue,
     handle_overtime_decision,
     list_held_requests,
-    list_over_budget_approvals,
-    list_overtime_approvals,
-    list_pending_requesters,
     list_registered_units,
     register_unit,
     reject_requester_registration,
@@ -87,6 +85,11 @@ def vpa_login_view(request: HttpRequest) -> HttpResponse:
     return response
 
 
+def _wants_approvals_return(request: HttpRequest) -> bool:
+    """Return True only when the form explicitly requests returning to the Approvals Screen."""
+    return request.POST.get("next") == "approvals"
+
+
 def _render_vpa_dashboard(
     request: HttpRequest,
     *,
@@ -94,8 +97,7 @@ def _render_vpa_dashboard(
     error_message: str = "",
     status: int = 200,
 ) -> HttpResponse:
-    over_budget_requests = list(list_over_budget_approvals())
-    overtime_tasks = list(list_overtime_approvals())
+    queue = get_vpa_approvals_queue()
     response = render(
         request,
         "vpa/dashboard.html",
@@ -103,11 +105,38 @@ def _render_vpa_dashboard(
             "interface_id": "IF-001",
             "user_account": user,
             "units": list_registered_units(),
-            "pending_requesters": list_pending_requesters(),
+            "pending_requesters": queue.pending_requesters,
             "held_requests": list_held_requests(),
-            "over_budget_requests": over_budget_requests,
-            "overtime_tasks": overtime_tasks,
-            "pending_approvals_count": len(over_budget_requests) + len(overtime_tasks),
+            "over_budget_requests": queue.over_budget_requests,
+            "overtime_tasks": queue.overtime_tasks,
+            "pending_approvals_count": queue.total_count,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+def _render_vpa_approvals(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    queue = get_vpa_approvals_queue()
+    response = render(
+        request,
+        "vpa/approvals.html",
+        {
+            "interface_id": "IF-001",
+            "user_account": user,
+            "over_budget_requests": queue.over_budget_requests,
+            "overtime_tasks": queue.overtime_tasks,
+            "pending_requesters": queue.pending_requesters,
+            "pending_approvals_count": queue.total_count,
+            "approvals_empty": queue.is_empty,
             "error_message": error_message,
         },
         status=status,
@@ -127,23 +156,59 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
 @require_GET
 @role_required(UserAccount.Role.VPA)
 def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
-    """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
+    """IF-001 / FR-008 / CR-046: VPA Approvals Screen listing over-budget, overtime, and registration approvals."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    over_budget_requests = list(list_over_budget_approvals())
-    overtime_tasks = list(list_overtime_approvals())
-    response = render(
+    return _render_vpa_approvals(request, user=user)
+
+
+def _overtime_decision_view(
+    request: HttpRequest,
+    task_id: int,
+    decision: str,
+) -> HttpResponse:
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return_to_approvals = _wants_approvals_return(request)
+    try:
+        task = handle_overtime_decision(
+            vpa_user=vpa_user,
+            task_id=task_id,
+            decision=decision,
+        )
+    except OvertimeDecisionError as exc:
+        status_map = {
+            "not_found": 404,
+            "invalid_state": 409,
+            "invalid_decision": 400,
+            "invalid_actor": 403,
+            "save_failed": 500,
+        }
+        renderer = _render_vpa_approvals if return_to_approvals else _render_vpa_dashboard
+        return renderer(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
         request,
-        "vpa/approvals.html",
-        {
-            "interface_id": "IF-001",
-            "user_account": user,
-            "over_budget_requests": over_budget_requests,
-            "overtime_tasks": overtime_tasks,
-        },
-        status=200,
+        f"Overtime for Task #{task.task_id} is now {task.overtime_status}.",
     )
-    add_never_cache_headers(response)
-    return response
+    return redirect("vpa:approvals" if return_to_approvals else "vpa:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def overtime_approve_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Approve a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
+    return _overtime_decision_view(request, task_id, "Approve")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def overtime_decline_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """Decline a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
+    return _overtime_decision_view(request, task_id, "Decline")
 
 
 @require_POST
@@ -151,6 +216,7 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
 def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
     """IF-001 / FR-009 / UC-09: Approve a PENDING requester registration and set status to ACTIVE."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return_to_approvals = _wants_approvals_return(request)
     try:
         requester = approve_requester_registration(
             vpa_user=vpa_user,
@@ -163,7 +229,8 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
             "save_failed": 500,
         }
         status_code = status_map.get(exc.error_code, 500)
-        return _render_vpa_dashboard(
+        renderer = _render_vpa_approvals if return_to_approvals else _render_vpa_dashboard
+        return renderer(
             request,
             user=vpa_user,
             error_message=exc.message,
@@ -174,7 +241,7 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
         request,
         f"Requester '{requester.full_name}' ({requester.login_id}) is now ACTIVE.",
     )
-    return redirect("vpa:dashboard")
+    return redirect("vpa:approvals" if return_to_approvals else "vpa:dashboard")
 
 
 @require_POST
@@ -182,6 +249,7 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
 def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
     """IF-001 / FR-010 / UC-09: Reject a PENDING requester registration with mandatory reason."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return_to_approvals = _wants_approvals_return(request)
     form = RequesterRejectionForm(request.POST)
     form.is_valid()
     rejection_reason: str = form.cleaned_data.get("rejection_reason", "")
@@ -201,7 +269,8 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
             "save_failed": 500,
         }
         status_code = status_map.get(exc.error_code, 500)
-        return _render_vpa_dashboard(
+        renderer = _render_vpa_approvals if return_to_approvals else _render_vpa_dashboard
+        return renderer(
             request,
             user=vpa_user,
             error_message=exc.message,
@@ -212,7 +281,7 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
         request,
         f"Requester '{requester.full_name}' ({requester.login_id}) registration rejected.",
     )
-    return redirect("vpa:dashboard")
+    return redirect("vpa:approvals" if return_to_approvals else "vpa:dashboard")
 
 
 @require_http_methods(["GET", "POST"])

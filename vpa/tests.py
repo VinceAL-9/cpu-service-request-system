@@ -868,12 +868,13 @@ class VPARequesterRejectionTC010Tests(TestCase):
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
 class VPAApprovalsScreenFR008Tests(TestCase):
-    """FR-008 / TC-006 / TC-008: VPA Approvals Screen listing over-budget requests and weekend overtime tasks."""
+    """FR-008 / CR-046 / TC-008: VPA Approvals Screen listing over-budget, overtime, and pending requester approvals."""
 
     def setUp(self) -> None:
         cache.clear()
         self.vpa_passcode = "Vpa#2026!Approvals08"
         self.staff_passcode = "UnitStaff#2026!"
+        self.requester_passcode = "FacultyPass2026"
 
         self.office = Office.objects.create(name="College of Nursing")
         self.building = Building.objects.create(name="Loreto Hall")
@@ -917,6 +918,7 @@ class VPAApprovalsScreenFR008Tests(TestCase):
             unit=self.unit,
         )
         self.approvals_url = reverse("vpa:approvals")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
         self.vpa_login_url = reverse("vpa:login")
         self.login_url = reverse("core:login")
         self.logout_url = reverse("core:logout")
@@ -951,13 +953,17 @@ class VPAApprovalsScreenFR008Tests(TestCase):
                 self.assertEqual(resp.status_code, 403)
                 self.assertEqual(resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
 
-        # VPA sees empty states cleanly
+        # VPA sees empty states cleanly across all three queues
         self.client.post(self.logout_url, secure=True)
         self._login_as_vpa()
         resp = self.client.get(self.approvals_url, secure=True)
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "No over-budget requests")
-        self.assertContains(resp, "No weekend overtime tasks")
+        body = resp.content.decode("utf-8")
+        self.assertIn("No items are currently awaiting VPA approval.", body)
+        self.assertIn("No over-budget requests", body)
+        self.assertIn("No weekend overtime tasks", body)
+        self.assertIn("No pending requester registrations", body)
+        self.assertNotIn("<tbody>", body)
 
     def test_fr008_approvals_screen_lists_over_budget_and_overtime_without_pii(self) -> None:
         over_budget_req = ServiceRequest.objects.create(
@@ -1011,6 +1017,18 @@ class VPAApprovalsScreenFR008Tests(TestCase):
         )
         TaskAssignment.objects.create(task=overtime_task, crew=self.crew)
 
+        pending_requester = UserAccount.objects.create(
+            login_id="fac_tc008",
+            full_name="Prof. Clara Villanueva",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Nursing",
+            office=self.office,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+
+        # Non-qualifying items that must NOT appear on /vpa/approvals/
         weekday_req = ServiceRequest.objects.create(
             request_number="SR-2026-71003",
             job_type=ServiceRequest.JobType.CARPENTRY,
@@ -1035,28 +1053,97 @@ class VPAApprovalsScreenFR008Tests(TestCase):
             overtime_status=Task.OvertimeStatus.NOT_NEEDED,
             request=weekday_req,
         )
+        approved_ot_req = ServiceRequest.objects.create(
+            request_number="SR-2026-71004",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Already approved weekend check.",
+            room_number="104",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Approved weekend pipe check",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=2,
+            estimated_total_cost=Decimal("800.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 5),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.APPROVED,
+            request=approved_ot_req,
+        )
+        rejected_requester = UserAccount.objects.create(
+            login_id="fac_tc008_rej",
+            full_name="Prof. Rejected Account",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.REJECTED,
+            rejection_reason="Not verified.",
+            is_active=True,
+        )
+        inactive_pending = UserAccount.objects.create(
+            login_id="fac_tc008_inact",
+            full_name="Prof. Inactive Pending",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=False,
+        )
+        pending_staff = UserAccount.objects.create(
+            login_id="staff_tc008",
+            full_name="Engr. Pending Staff",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
 
         self._login_as_vpa()
-        dash_resp = self.client.get(reverse("vpa:dashboard"), secure=True)
+        dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
         self.assertEqual(dash_resp.status_code, 200)
         self.assertContains(dash_resp, self.approvals_url)
+        self.assertEqual(dash_resp.context["pending_approvals_count"], 3)
 
         resp = self.client.get(self.approvals_url, secure=True)
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode("utf-8")
 
-        # Over-budget request & weekend overtime task are listed
+        # Over-budget request, weekend overtime task, and pending requester registration are listed
         self.assertIn("SR-2026-71001", body)
         self.assertIn("Auditorium floor replacement", body)
         self.assertIn("SR-2026-71002", body)
         self.assertIn("Weekend main valve replacement", body)
         self.assertIn("Awaiting VPA", body)
+        self.assertIn(reverse("vpa:overtime_approve", kwargs={"task_id": overtime_task.task_id}), body)
+        self.assertIn(reverse("vpa:overtime_decline", kwargs={"task_id": overtime_task.task_id}), body)
 
-        # Normal weekday task is NOT listed
+        self.assertIn(pending_requester.full_name, body)
+        self.assertIn(pending_requester.login_id, body)
+        self.assertIn("College of Nursing", body)
+        self.assertIn(
+            reverse("vpa:requester_approve", kwargs={"user_id": pending_requester.user_id}),
+            body,
+        )
+        self.assertIn(
+            reverse("vpa:requester_reject", kwargs={"user_id": pending_requester.user_id}),
+            body,
+        )
+
+        # Non-qualifying items are NOT listed
         self.assertNotIn("SR-2026-71003", body)
         self.assertNotIn("Regular weekday door hinge fix", body)
+        self.assertNotIn("SR-2026-71004", body)
+        self.assertNotIn("Approved weekend pipe check", body)
+        self.assertNotIn(rejected_requester.full_name, body)
+        self.assertNotIn(inactive_pending.full_name, body)
+        self.assertNotIn(pending_staff.full_name, body)
 
-        # Privacy check (FR-007 / NFR-008): no requester or crew PII exposed
+        # Privacy check (FR-007 / NFR-008): no requester or crew PII exposed on requests/tasks
         self.assertNotIn(self.requester.full_name, body)
         self.assertNotIn(self.crew.full_name, body)
 
@@ -1067,3 +1154,373 @@ class VPAApprovalsScreenFR008Tests(TestCase):
         self.assertEqual(resp_after_cancel.status_code, 200)
         self.assertNotIn("Weekend main valve replacement", resp_after_cancel.content.decode("utf-8"))
         self.assertContains(resp_after_cancel, "No weekend overtime tasks")
+
+    def test_tc008_approvals_screen_partial_queues_and_or_combinations(self) -> None:
+        self._login_as_vpa()
+
+        # Case 1: only pending requester registration
+        pending_req_user = UserAccount.objects.create(
+            login_id="fac_only_08",
+            full_name="Prof. Solo Pending",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, pending_req_user.full_name)
+        self.assertContains(resp, "No over-budget requests")
+        self.assertContains(resp, "No weekend overtime tasks")
+
+        # Clean up pending requester, Case 2: only over-budget request
+        pending_req_user.account_status = UserAccount.AccountStatus.ACTIVE
+        pending_req_user.save(update_fields=["account_status"])
+
+        budget_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-71011",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Only over-budget request.",
+            room_number="105",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Solo over-budget task",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("150000.00"),
+            planned_start=date(2026, 12, 8),
+            planned_end=date(2026, 12, 9),
+            status=Task.Status.AWAITING_APPROVAL,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=budget_sr,
+        )
+        resp_budget = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp_budget.status_code, 200)
+        self.assertContains(resp_budget, "SR-2026-71011")
+        self.assertContains(resp_budget, "No weekend overtime tasks")
+        self.assertContains(resp_budget, "No pending requester registrations")
+
+        # Clean up over-budget request, Case 3: only overtime task
+        budget_sr.status = ServiceRequest.Status.PROCESSED
+        budget_sr.save(update_fields=["status"])
+        ot_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-71012",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Only overtime task.",
+            room_number="106",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Solo weekend overtime task",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2000.00"),
+            planned_start=date(2026, 12, 12),
+            planned_end=date(2026, 12, 12),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=ot_sr,
+        )
+        resp_ot = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(resp_ot.status_code, 200)
+        self.assertContains(resp_ot, "Solo weekend overtime task")
+        self.assertContains(resp_ot, "No over-budget requests")
+        self.assertContains(resp_ot, "No pending requester registrations")
+
+    def test_tc008_centralized_actions_from_approvals_screen_and_safe_next_redirect(self) -> None:
+        self._login_as_vpa()
+
+        req_to_approve = UserAccount.objects.create(
+            login_id="fac_act_1",
+            full_name="Prof. Approve Me",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        req_to_reject = UserAccount.objects.create(
+            login_id="fac_act_2",
+            full_name="Prof. Reject Me",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        req_evil_next = UserAccount.objects.create(
+            login_id="fac_act_3",
+            full_name="Prof. Safe Redirect",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+        )
+        sr1 = ServiceRequest.objects.create(
+            request_number="SR-2026-71021",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Overtime approve test.",
+            room_number="201",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        ot_approve_task = Task.objects.create(
+            description="Overtime approve from approvals screen",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 12),
+            planned_end=date(2026, 12, 12),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=sr1,
+        )
+        sr2 = ServiceRequest.objects.create(
+            request_number="SR-2026-71022",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Overtime decline test.",
+            room_number="202",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        ot_decline_task = Task.objects.create(
+            description="Overtime decline from approvals screen",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 13),
+            planned_end=date(2026, 12, 13),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=sr2,
+        )
+
+        # Approve requester from Approvals Screen
+        resp_app = self.client.post(
+            reverse("vpa:requester_approve", kwargs={"user_id": req_to_approve.user_id}),
+            data={"next": "approvals"},
+            secure=True,
+        )
+        self.assertEqual(resp_app.status_code, 302)
+        self.assertEqual(resp_app["Location"], self.approvals_url)
+        req_to_approve.refresh_from_db()
+        self.assertEqual(req_to_approve.account_status, UserAccount.AccountStatus.ACTIVE)
+
+        # Blank rejection reason stays on Approvals Screen with inline error
+        resp_bad_rej = self.client.post(
+            reverse("vpa:requester_reject", kwargs={"user_id": req_to_reject.user_id}),
+            data={"next": "approvals", "rejection_reason": "   "},
+            secure=True,
+        )
+        self.assertEqual(resp_bad_rej.status_code, 400)
+        self.assertIn(REJECTION_REASON_REQUIRED_MESSAGE, resp_bad_rej.content.decode("utf-8"))
+        self.assertIn("Pending requester registrations", resp_bad_rej.content.decode("utf-8"))
+
+        # Valid rejection redirects back to Approvals Screen
+        resp_rej = self.client.post(
+            reverse("vpa:requester_reject", kwargs={"user_id": req_to_reject.user_id}),
+            data={"next": "approvals", "rejection_reason": "Unverified ID."},
+            secure=True,
+        )
+        self.assertEqual(resp_rej.status_code, 302)
+        self.assertEqual(resp_rej["Location"], self.approvals_url)
+        req_to_reject.refresh_from_db()
+        self.assertEqual(req_to_reject.account_status, UserAccount.AccountStatus.REJECTED)
+        self.assertEqual(req_to_reject.rejection_reason, "Unverified ID.")
+
+        # Overtime approve & decline redirect back to Approvals Screen
+        resp_ot_app = self.client.post(
+            reverse("vpa:overtime_approve", kwargs={"task_id": ot_approve_task.task_id}),
+            data={"next": "approvals"},
+            secure=True,
+        )
+        self.assertEqual(resp_ot_app.status_code, 302)
+        self.assertEqual(resp_ot_app["Location"], self.approvals_url)
+        ot_approve_task.refresh_from_db()
+        self.assertEqual(ot_approve_task.overtime_status, Task.OvertimeStatus.APPROVED)
+
+        resp_ot_dec = self.client.post(
+            reverse("vpa:overtime_decline", kwargs={"task_id": ot_decline_task.task_id}),
+            data={"next": "approvals"},
+            secure=True,
+        )
+        self.assertEqual(resp_ot_dec.status_code, 302)
+        self.assertEqual(resp_ot_dec["Location"], self.approvals_url)
+        ot_decline_task.refresh_from_db()
+        self.assertEqual(ot_decline_task.overtime_status, Task.OvertimeStatus.DECLINED)
+
+        # Untrusted next value falls back safely to vpa:dashboard
+        resp_evil = self.client.post(
+            reverse("vpa:requester_approve", kwargs={"user_id": req_evil_next.user_id}),
+            data={"next": "https://evil.example/"},
+            secure=True,
+        )
+        self.assertEqual(resp_evil.status_code, 302)
+        self.assertEqual(resp_evil["Location"], self.vpa_dashboard_url)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAOvertimeDecisionTC167Tests(TestCase):
+    """TC-167: VPA approves or declines Awaiting VPA overtime (FR-045, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Overtime167"
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc167",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc167",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode("UnitPass#2026"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="sec_tc167",
+            full_name="Liza Villanueva",
+            passcode_hash=hash_passcode("UnitPass#2026"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS TC-167",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="Maintenance and repairs.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="Office TC-167")
+        self.building = Building.objects.create(name="Building TC-167")
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc167",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode("RequesterPass#2026"),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-16701",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair the weekend damage in the office.",
+            room_number="167",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Repair the office damage.",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("50000.00"),
+            planned_start=date(2026, 12, 12),
+            planned_end=date(2026, 12, 12),
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=self.service_request,
+        )
+
+        self.approve_url = reverse("vpa:overtime_approve", kwargs={"task_id": self.task.task_id})
+        self.decline_url = reverse("vpa:overtime_decline", kwargs={"task_id": self.task.task_id})
+        self.login_url = reverse("vpa:login")
+        self.dashboard_url = reverse("vpa:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        response = self.client.post(
+            self.login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_approve_updates_status_audits_and_notifies_secretary(self) -> None:
+        self._login_as_vpa()
+        response = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(response.status_code, 302)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.overtime_status, Task.OvertimeStatus.APPROVED)
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+            user=self.vpa,
+        )
+        self.assertEqual(audit.old_value, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertEqual(audit.new_value, Task.OvertimeStatus.APPROVED)
+        notification = Notification.objects.get(
+            request=self.service_request,
+            user=self.secretary,
+        )
+        self.assertIn("approved", notification.message)
+
+    def test_decline_updates_status_audits_and_notifies_secretary(self) -> None:
+        self._login_as_vpa()
+        response = self.client.post(self.decline_url, secure=True)
+        self.assertEqual(response.status_code, 302)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.overtime_status, Task.OvertimeStatus.DECLINED)
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+            user=self.vpa,
+        )
+        self.assertEqual(audit.old_value, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertEqual(audit.new_value, Task.OvertimeStatus.DECLINED)
+
+    def test_save_failure_preserves_awaiting_status_and_shows_exact_message(self) -> None:
+        self._login_as_vpa()
+        with patch(
+            "vpa.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated overtime audit failure"),
+        ):
+            response = self.client.post(self.approve_url, secure=True)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertContains(
+            response,
+            "Decision not saved. Try again.",
+            status_code=500,
+        )
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
