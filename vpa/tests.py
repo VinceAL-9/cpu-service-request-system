@@ -69,7 +69,9 @@ class VPALoginPasscodeTC002Tests(TestCase):
     def tearDown(self) -> None:
         cache.clear()
 
-    def _submit_vpa_passcode(self, passcode: str, login_id: str | None = None) -> HttpResponse:
+    def _submit_vpa_passcode(
+        self, passcode: str, login_id: str | None = None
+    ) -> HttpResponse:
         payload: dict[str, str] = {"passcode": passcode}
         if login_id is not None:
             payload["login_id"] = login_id
@@ -120,11 +122,15 @@ class VPALoginPasscodeTC002Tests(TestCase):
                 with patch("vpa.services.timezone.now", return_value=t0):
                     resp = self._submit_vpa_passcode(bad_passcode)
                     self.assertEqual(resp.status_code, 401)
-                    self.assertEqual(resp.headers.get("Retry-After"), str(VPA_COOLDOWN_SECONDS))
+                    self.assertEqual(
+                        resp.headers.get("Retry-After"), str(VPA_COOLDOWN_SECONDS)
+                    )
 
                     blocked = self._submit_vpa_passcode(self.valid_passcode)
                     self.assertEqual(blocked.status_code, 429)
-                    self.assertEqual(blocked.headers.get("Retry-After"), str(VPA_COOLDOWN_SECONDS))
+                    self.assertEqual(
+                        blocked.headers.get("Retry-After"), str(VPA_COOLDOWN_SECONDS)
+                    )
 
                 with patch(
                     "vpa.services.timezone.now",
@@ -134,7 +140,9 @@ class VPALoginPasscodeTC002Tests(TestCase):
                     self.assertEqual(allowed.status_code, 302)
                     self.assertEqual(allowed["Location"], self.vpa_dashboard_url)
 
-    def test_tc002_mismatched_20_char_passcode_denies_audits_and_enforces_5s_cooldown(self) -> None:
+    def test_tc002_mismatched_20_char_passcode_denies_audits_and_enforces_5s_cooldown(
+        self,
+    ) -> None:
         wrong_20_char = "Wrong20CharPass#9999"
         self.assertEqual(len(wrong_20_char), VPA_PASSCODE_LENGTH)
 
@@ -245,7 +253,9 @@ class VPAUnitRegistrationTC004Tests(TestCase):
         )
         self.assertEqual(resp.status_code, 302)
 
-    def test_tc004_vpa_registers_unit_with_all_fields_and_optional_secretary(self) -> None:
+    def test_tc004_vpa_registers_unit_with_all_fields_and_optional_secretary(
+        self,
+    ) -> None:
         self._login_as_vpa()
 
         get_resp = self.client.get(self.unit_register_url, secure=True)
@@ -351,7 +361,9 @@ class VPAUnitRegistrationTC004Tests(TestCase):
                 self.assertIn("Preserved form details.", body)
                 self.assertEqual(Unit.objects.count(), 1)
 
-    def test_tc004_negative_or_invalid_budget_and_fields_return_invalid_values(self) -> None:
+    def test_tc004_negative_or_invalid_budget_and_fields_return_invalid_values(
+        self,
+    ) -> None:
         self._login_as_vpa()
 
         invalid_budgets = [
@@ -414,7 +426,9 @@ class VPAUnitRegistrationTC004Tests(TestCase):
         ]
         for payload in invalid_payloads:
             with self.subTest(name=payload["name"][:25]):
-                resp = self.client.post(self.unit_register_url, data=payload, secure=True)
+                resp = self.client.post(
+                    self.unit_register_url, data=payload, secure=True
+                )
                 self.assertEqual(resp.status_code, 400)
                 self.assertIn(INVALID_VALUES_MESSAGE, resp.content.decode("utf-8"))
                 self.assertEqual(Unit.objects.count(), 0)
@@ -431,12 +445,17 @@ class VPAUnitRegistrationTC004Tests(TestCase):
                 self.client.post(self.logout_url, secure=True)
                 self.client.post(
                     self.login_url,
-                    data={"login_id": account.login_id, "passcode": self.staff_passcode},
+                    data={
+                        "login_id": account.login_id,
+                        "passcode": self.staff_passcode,
+                    },
                     secure=True,
                 )
                 get_resp = self.client.get(self.unit_register_url, secure=True)
                 self.assertEqual(get_resp.status_code, 403)
-                self.assertEqual(get_resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.assertEqual(
+                    get_resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE
+                )
 
                 post_resp = self.client.post(
                     self.unit_register_url,
@@ -449,7 +468,9 @@ class VPAUnitRegistrationTC004Tests(TestCase):
                     secure=True,
                 )
                 self.assertEqual(post_resp.status_code, 403)
-                self.assertEqual(post_resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.assertEqual(
+                    post_resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE
+                )
                 self.assertEqual(Unit.objects.count(), 0)
                 self.assertGreaterEqual(
                     AuditLogEntry.objects.filter(
@@ -552,10 +573,14 @@ class VPARequesterApprovalTC009Tests(TestCase):
         )
 
         # Audit log records VPA_DECISION (FR-042); no in-app notification sent (AS-14)
-        audit = AuditLogEntry.objects.filter(
-            action=AuditLogEntry.Action.VPA_DECISION,
-            user=self.vpa,
-        ).order_by("-log_id").first()
+        audit = (
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                user=self.vpa,
+            )
+            .order_by("-log_id")
+            .first()
+        )
         self.assertIsNotNone(audit)
         assert audit is not None
         self.assertEqual(audit.old_value, UserAccount.AccountStatus.PENDING)
@@ -576,7 +601,9 @@ class VPARequesterApprovalTC009Tests(TestCase):
         self.assertEqual(post_login.status_code, 302)
         self.assertEqual(post_login["Location"], self.requester_dashboard_url)
 
-    def test_tc009_save_failure_preserves_pending_status_and_shows_exact_error(self) -> None:
+    def test_tc009_save_failure_preserves_pending_status_and_shows_exact_error(
+        self,
+    ) -> None:
         self._login_as_vpa()
 
         failure_targets = [
@@ -618,7 +645,10 @@ class VPARequesterApprovalTC009Tests(TestCase):
         # Non-VPA user receives 403 "Access denied." and status remains PENDING
         self.client.post(
             self.login_url,
-            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            data={
+                "login_id": self.unit_staff.login_id,
+                "passcode": self.staff_passcode,
+            },
             secure=True,
         )
         forbidden = self.client.post(self.approve_url, secure=True)
@@ -633,7 +663,9 @@ class VPARequesterApprovalTC009Tests(TestCase):
         # VPA checks: GET not allowed (405), non-existent ID (404), non-requester ID (404)
         self.client.post(self.logout_url, secure=True)
         self._login_as_vpa()
-        self.assertEqual(self.client.get(self.approve_url, secure=True).status_code, 405)
+        self.assertEqual(
+            self.client.get(self.approve_url, secure=True).status_code, 405
+        )
 
         missing_url = reverse("vpa:requester_approve", kwargs={"user_id": 999999})
         self.assertEqual(self.client.post(missing_url, secure=True).status_code, 404)
@@ -647,7 +679,9 @@ class VPARequesterApprovalTC009Tests(TestCase):
         # Already-active requester returns 409 Conflict
         self.pending_requester.account_status = UserAccount.AccountStatus.ACTIVE
         self.pending_requester.save(update_fields=["account_status"])
-        self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)
+        self.assertEqual(
+            self.client.post(self.approve_url, secure=True).status_code, 409
+        )
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -707,7 +741,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
         )
         self.assertEqual(resp.status_code, 302)
 
-    def test_tc010_vpa_rejects_pending_requester_records_reason_and_blocks_login(self) -> None:
+    def test_tc010_vpa_rejects_pending_requester_records_reason_and_blocks_login(
+        self,
+    ) -> None:
         self._login_as_vpa()
 
         dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
@@ -732,10 +768,14 @@ class VPARequesterRejectionTC010Tests(TestCase):
         self.assertEqual(self.pending_requester.rejection_reason, reason)
 
         # Audit log records VPA_DECISION with rejection reason
-        audit = AuditLogEntry.objects.filter(
-            action=AuditLogEntry.Action.VPA_DECISION,
-            user=self.vpa,
-        ).order_by("-log_id").first()
+        audit = (
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                user=self.vpa,
+            )
+            .order_by("-log_id")
+            .first()
+        )
         self.assertIsNotNone(audit)
         assert audit is not None
         self.assertEqual(audit.old_value, UserAccount.AccountStatus.PENDING)
@@ -754,7 +794,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
         )
         self.assertEqual(blocked_login.status_code, 401)
 
-    def test_tc010_empty_or_overlong_reason_preserves_pending_and_prompts_vpa(self) -> None:
+    def test_tc010_empty_or_overlong_reason_preserves_pending_and_prompts_vpa(
+        self,
+    ) -> None:
         self._login_as_vpa()
 
         for empty_reason in ("", "   ", "\t\n"):
@@ -765,7 +807,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
                     secure=True,
                 )
                 self.assertEqual(resp.status_code, 400)
-                self.assertIn(REJECTION_REASON_REQUIRED_MESSAGE, resp.content.decode("utf-8"))
+                self.assertIn(
+                    REJECTION_REASON_REQUIRED_MESSAGE, resp.content.decode("utf-8")
+                )
 
                 self.pending_requester.refresh_from_db()
                 self.assertEqual(
@@ -782,7 +826,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
             secure=True,
         )
         self.assertEqual(resp_long.status_code, 400)
-        self.assertIn(REJECTION_REASON_TOO_LONG_MESSAGE, resp_long.content.decode("utf-8"))
+        self.assertIn(
+            REJECTION_REASON_TOO_LONG_MESSAGE, resp_long.content.decode("utf-8")
+        )
         self.pending_requester.refresh_from_db()
         self.assertEqual(
             self.pending_requester.account_status,
@@ -798,7 +844,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
         )
         self.assertEqual(resp_ok.status_code, 302)
         self.pending_requester.refresh_from_db()
-        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.REJECTED)
+        self.assertEqual(
+            self.pending_requester.account_status, UserAccount.AccountStatus.REJECTED
+        )
         self.assertEqual(self.pending_requester.rejection_reason, exact_300)
 
     def test_tc010_db_failure_rollback_invalid_state_and_role_guards(self) -> None:
@@ -814,7 +862,10 @@ class VPARequesterRejectionTC010Tests(TestCase):
         # Non-VPA role gets 403 "Access denied."
         self.client.post(
             self.login_url,
-            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            data={
+                "login_id": self.unit_staff.login_id,
+                "passcode": self.staff_passcode,
+            },
             secure=True,
         )
         forbidden = self.client.post(
@@ -825,7 +876,9 @@ class VPARequesterRejectionTC010Tests(TestCase):
         self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
         self.pending_requester.refresh_from_db()
-        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.PENDING)
+        self.assertEqual(
+            self.pending_requester.account_status, UserAccount.AccountStatus.PENDING
+        )
 
         # VPA checks: DB failure rollback
         self.client.post(self.logout_url, secure=True)
@@ -842,14 +895,18 @@ class VPARequesterRejectionTC010Tests(TestCase):
         self.assertEqual(fail_resp.status_code, 500)
         self.assertIn(REJECTION_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
         self.pending_requester.refresh_from_db()
-        self.assertEqual(self.pending_requester.account_status, UserAccount.AccountStatus.PENDING)
+        self.assertEqual(
+            self.pending_requester.account_status, UserAccount.AccountStatus.PENDING
+        )
         self.assertEqual(self.pending_requester.rejection_reason, "")
 
         # Method guard (405), missing/non-requester ID (404), already-active conflict (409)
         self.assertEqual(self.client.get(self.reject_url, secure=True).status_code, 405)
         missing_url = reverse("vpa:requester_reject", kwargs={"user_id": 999999})
         self.assertEqual(
-            self.client.post(missing_url, data={"rejection_reason": "Reason"}, secure=True).status_code,
+            self.client.post(
+                missing_url, data={"rejection_reason": "Reason"}, secure=True
+            ).status_code,
             404,
         )
         self.pending_requester.account_status = UserAccount.AccountStatus.ACTIVE
@@ -940,8 +997,12 @@ class VPAOvertimeDecisionTC167Tests(TestCase):
             request=self.service_request,
         )
 
-        self.approve_url = reverse("vpa:overtime_approve", kwargs={"task_id": self.task.task_id})
-        self.decline_url = reverse("vpa:overtime_decline", kwargs={"task_id": self.task.task_id})
+        self.approve_url = reverse(
+            "vpa:overtime_approve", kwargs={"task_id": self.task.task_id}
+        )
+        self.decline_url = reverse(
+            "vpa:overtime_decline", kwargs={"task_id": self.task.task_id}
+        )
         self.login_url = reverse("vpa:login")
         self.dashboard_url = reverse("vpa:dashboard")
 
@@ -988,7 +1049,9 @@ class VPAOvertimeDecisionTC167Tests(TestCase):
         self.assertEqual(audit.old_value, Task.OvertimeStatus.AWAITING_VPA)
         self.assertEqual(audit.new_value, Task.OvertimeStatus.DECLINED)
 
-    def test_save_failure_preserves_awaiting_status_and_shows_exact_message(self) -> None:
+    def test_save_failure_preserves_awaiting_status_and_shows_exact_message(
+        self,
+    ) -> None:
         self._login_as_vpa()
         with patch(
             "vpa.services.AuditLogEntry.objects.create",
@@ -1004,3 +1067,228 @@ class VPAOvertimeDecisionTC167Tests(TestCase):
         )
         self.task.refresh_from_db()
         self.assertEqual(self.task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAOverBudgetApprovalTC005Tests(TestCase):
+    """TC-005 / FR-005: VPA approves forwarded over-budget request-tasks."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!OverBudget5"  # 20 chars
+        self.staff_passcode = "UnitPass#202615"  # 15 chars
+        self.req_passcode = "ReqPass#2026!15"  # 15 chars
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc005",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc005",
+            full_name="Roberto Lim",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="sec_tc005",
+            full_name="Ana Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.office = Office.objects.create(name="College of Engineering TC005")
+        self.building = Building.objects.create(name="Uy Building TC005")
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc005",
+            full_name="Liza Tan",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty",
+            office=self.office,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance TC005",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance intake.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-00501",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Replace main hallway water line pipes.",
+            room_number="UB-201",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Main water line replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("150000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 16),
+            status=Task.Status.AWAITING_APPROVAL,
+            request=self.service_request,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.core_login_url = reverse("core:login")
+        self.dashboard_url = reverse("vpa:dashboard")
+        self.approve_url = reverse(
+            "vpa:over_budget_approve",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+    def _login_as_vpa(self) -> None:
+        response = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_dashboard_displays_forwarded_over_budget_request(self) -> None:
+        self._login_as_vpa()
+        response = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.service_request.request_number)
+        self.assertContains(response, f"Task #{self.task.task_id}")
+        self.assertContains(response, self.approve_url)
+
+    def test_tc005_approve_sets_processed_and_pending_audits_and_notifies_secretary(
+        self,
+    ) -> None:
+        self._login_as_vpa()
+        response = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.PROCESSED)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+            user=self.vpa,
+        )
+        self.assertEqual(
+            audit.old_value,
+            f"Request: {ServiceRequest.Status.FOR_VPA_APPROVAL}; "
+            f"Task: {Task.Status.AWAITING_APPROVAL}",
+        )
+        self.assertEqual(
+            audit.new_value,
+            f"Request: {ServiceRequest.Status.PROCESSED}; "
+            f"Task: {Task.Status.PENDING}",
+        )
+
+        notification = Notification.objects.get(
+            request=self.service_request,
+            user=self.secretary,
+        )
+        self.assertIn(self.service_request.request_number, notification.message)
+        self.assertIn(ServiceRequest.Status.PROCESSED, notification.message)
+        self.assertIn(Task.Status.PENDING, notification.message)
+
+    def test_tc005_save_failure_rolls_back_and_shows_exact_error_message(self) -> None:
+        self._login_as_vpa()
+        with patch(
+            "vpa.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated over-budget approval failure"),
+        ):
+            response = self.client.post(self.approve_url, secure=True)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertContains(response, APPROVAL_NOT_SAVED_MESSAGE, status_code=500)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(
+            self.service_request.status, ServiceRequest.Status.FOR_VPA_APPROVAL
+        )
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertFalse(
+            Notification.objects.filter(request=self.service_request).exists()
+        )
+
+    def test_tc005_non_awaiting_request_returns_409_without_changes(self) -> None:
+        self.service_request.status = ServiceRequest.Status.SUBMITTED
+        self.service_request.save(update_fields=["status"])
+        self.task.status = Task.Status.PENDING
+        self.task.save(update_fields=["status"])
+
+        self._login_as_vpa()
+        response = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(response.status_code, 409)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+        self.assertFalse(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                request=self.service_request,
+            ).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(request=self.service_request).exists()
+        )
+
+    def test_tc005_missing_request_returns_404(self) -> None:
+        self._login_as_vpa()
+        missing_url = reverse("vpa:over_budget_approve", kwargs={"request_id": 999999})
+        response = self.client.post(missing_url, secure=True)
+        self.assertEqual(response.status_code, 404)
+
+    def test_tc005_get_rejected_and_non_vpa_or_anonymous_denied(self) -> None:
+        # Anonymous POST redirects to login
+        anon_resp = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+
+        # Authenticated VPA GET is rejected (POST-only)
+        self._login_as_vpa()
+        get_resp = self.client.get(self.approve_url, secure=True)
+        self.assertEqual(get_resp.status_code, 405)
+        self.client.logout()
+
+        # Non-VPA (Requester) POST returns 403 Access denied.
+        login_resp = self.client.post(
+            self.core_login_url,
+            data={"login_id": self.requester.login_id, "passcode": self.req_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+
+        forbidden = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(
+            self.service_request.status, ServiceRequest.Status.FOR_VPA_APPROVAL
+        )
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)

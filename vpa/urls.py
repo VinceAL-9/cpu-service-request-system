@@ -40,4 +40,9 @@ urlpatterns = [
         views.requester_reject_view,
         name="requester_reject",
     ),
+    path(
+        "over-budget/<int:request_id>/approve/",
+        views.over_budget_approve_view,
+        name="over_budget_approve",
+    ),
 ]

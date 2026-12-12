@@ -31,7 +31,55 @@
         <span class="tally-k">Overtime approvals</span>
         <span class="tally-v">{{ overtime_tasks|length }}</span>
     </a>
+        <a class="tally-item{% if over_budget_requests %} is-attention{% endif %}" href="#over-budget-requests">
+        <span class="tally-k">Over-budget approvals</span>
+        <span class="tally-v">{{ over_budget_requests|length }}</span>
+    </a>
 </nav>
+
+<section class="panel glass" id="over-budget-requests" aria-labelledby="over-budget-requests-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="over-budget-requests-heading">Over-budget approvals</h2>
+            <p>Approve forwarded requests whose estimated task cost exceeds the unit budget limit.</p>
+        </div>
+    </div>
+    {% if over_budget_requests %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Task</th>
+                    <th scope="col">Unit</th>
+                    <th scope="col" class="num">Estimated cost (PHP)</th>
+                    <th scope="col" class="end">Decision</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for req in over_budget_requests %}
+                <tr>
+                    <td><div class="cell-main">{{ req.request_number }}</div><div class="cell-sub">{{ req.job_type }}</div></td>
+                    <td><div class="cell-main">Task #{{ req.task.task_id }}</div><div class="cell-sub">{{ req.task.description }}</div></td>
+                    <td class="muted" data-label="Unit">{% if req.unit %}{{ req.unit.name }}{% else %}None{% endif %}</td>
+                    <td class="num" data-label="Estimated cost (PHP)">{{ req.task.estimated_total_cost|floatformat:"2g" }}{% if req.unit %}<div class="cell-sub">Limit: {{ req.unit.budget_limit|floatformat:"2g" }}</div>{% endif %}</td>
+                    <td data-label="Decision">
+                        <div class="decision">
+                            <form method="post" action="{% url 'vpa:over_budget_approve' req.request_id %}">
+                                {% csrf_token %}
+                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No over-budget requests awaiting approval</strong><p>Forwarded over-budget tasks will appear here.</p></div>
+    {% endif %}
+</section>
 
 <section class="panel glass" id="overtime-requests" aria-labelledby="overtime-requests-heading">
     <div class="panel-head">

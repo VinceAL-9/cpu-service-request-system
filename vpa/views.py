@@ -31,6 +31,9 @@ from vpa.services import (
     list_registered_units,
     register_unit,
     reject_requester_registration,
+    OverBudgetApprovalError,
+    approve_over_budget_request,
+    list_over_budget_requests_for_vpa,
 )
 
 
@@ -104,6 +107,7 @@ def _render_vpa_dashboard(
             "held_requests": list_held_requests(),
             "overtime_tasks": list_overtime_tasks_for_vpa(),
             "error_message": error_message,
+            "over_budget_requests": list_over_budget_requests_for_vpa(),
         },
         status=status,
     )
@@ -149,6 +153,37 @@ def _overtime_decision_view(
     messages.success(
         request,
         f"Overtime for Task #{task.task_id} is now {task.overtime_status}.",
+    )
+    return redirect("vpa:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def over_budget_approve_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-001 / FR-005 / UC-04: Approve a forwarded over-budget request-task."""
+    vpa_user: UserAccount = request.user_account
+    try:
+        service_request, task = approve_over_budget_request(
+            vpa_user=vpa_user,
+            request_id=request_id,
+        )
+    except OverBudgetApprovalError as exc:
+        status_map = {
+            "not_found": 404,
+            "invalid_state": 409,
+            "invalid_actor": 403,
+            "save_failed": 500,
+        }
+        return _render_vpa_dashboard(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
+        request,
+        f"{service_request.request_number} (Task #{task.task_id}) approved and released as Pending.",
     )
     return redirect("vpa:dashboard")
 
@@ -256,7 +291,9 @@ def unit_register_view(request: HttpRequest) -> HttpResponse:
             form.error_code == "duplicate_unit"
             or UNIT_ALREADY_EXISTS_MESSAGE in form.errors.get("name", [])
         )
-        error_message = UNIT_ALREADY_EXISTS_MESSAGE if is_duplicate else INVALID_VALUES_MESSAGE
+        error_message = (
+            UNIT_ALREADY_EXISTS_MESSAGE if is_duplicate else INVALID_VALUES_MESSAGE
+        )
         status_code = 409 if is_duplicate else 400
         response = render(
             request,
