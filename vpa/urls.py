@@ -9,6 +9,7 @@ app_name = "vpa"
 urlpatterns = [
     path("", views.vpa_dashboard_view, name="dashboard"),
     path("login/", views.vpa_login_view, name="login"),
+    path("approvals/", views.vpa_approvals_view, name="approvals"),
     path("units/register/", views.unit_register_view, name="unit_register"),
     path(
         "overtime/<int:task_id>/approve/",

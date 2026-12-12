@@ -16,6 +16,7 @@ from django.utils import timezone
 from core.approvals import (
     forward_over_budget_task_to_vpa,
     list_over_budget_requests_for_vpa,
+    list_overtime_tasks_for_vpa,
 )
 
 from core.auth import (
@@ -36,6 +37,7 @@ from core.models import (
 )
 from unit.services import (
     COST_CLASS_REQUIRED_MESSAGE,
+    DATE_CHANGE_REASON_REQUIRED_MESSAGE,
     INVALID_ESTIMATED_COST_MESSAGE,
     INVALID_PLANNED_DATES_MESSAGE,
     INVALID_COST_CLASS_MESSAGE,
@@ -43,7 +45,9 @@ from unit.services import (
     NOT_SENT_TO_VPA_MESSAGE,
     URGENCY_REQUIRED_MESSAGE,
     TaskBudgetForwardingError,
+    TaskOvertimeEscalationError,
     TaskRecordingError,
+    TaskRescheduleError,
     TaskPriorityError,
     derive_priority_level,
     determine_task_budget_status,
@@ -51,6 +55,7 @@ from unit.services import (
     get_assigned_unit,
     list_unit_tasks,
     record_task_for_request,
+    reschedule_task_dates,
 )
 from unit.services import (
     REQUEST_STATUS_ORDER,
@@ -600,8 +605,8 @@ class TaskConversionViewTests(TestCase):
             "cost_class": Task.CostClass.AFFORDABLE,
             "estimated_total_cost": "2500.00",
             "materials": "Faucet cartridge, plumber tape",
-            "planned_start": "2026-12-06",
-            "planned_end": "2026-12-07",
+            "planned_start": "2026-12-07",
+            "planned_end": "2026-12-08",
         }
 
     def test_dashboard_and_conversion_form_show_only_own_submitted_requests(self) -> None:
@@ -986,6 +991,159 @@ class UnitStaffLoginTests(TestCase):
 
         blocked = self._submit_login(self.supervisor.login_id, self.passcode)
         self.assertEqual(blocked.status_code, 429)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PhoneInEmergencyRequestTests(TestCase):
+    """Verify Unit Secretary phone-in emergency request encoding (FR-043, TC-043)."""
+
+    def setUp(self) -> None:
+        self.passcode = "UnitPass#202615"
+        passcode_hash = hash_passcode(self.passcode)
+        self.supervisor = UserAccount.objects.create(
+            login_id="phone_test_supervisor",
+            full_name="Ramon Lim",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="phone_test_secretary",
+            full_name="Liza Tan",
+            passcode_hash=passcode_hash,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Phone Intake Maintenance Unit",
+            request_form_details="Unit phone intake.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self.requester = UserAccount.objects.create(
+            login_id="phone_test_requester",
+            full_name="Ana Reyes",
+            passcode_hash=hash_passcode("RequesterPass#26"),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.login_url = reverse("unit:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.create_url = reverse("unit:phone_request_create")
+        login = self.client.post(
+            self.login_url,
+            data={"login_id": self.secretary.login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(login.status_code, 302)
+
+    def _valid_payload(self, **overrides: str) -> dict[str, str]:
+        data = {
+            "caller_name": "Alex Caller",
+            "caller_department": str(self.office.office_id),
+            "requester": str(self.requester.user_id),
+            "job_type": ServiceRequest.JobType.PLUMBING,
+            "work_category": ServiceRequest.WorkCategory.REPAIR,
+            "other_category_text": "",
+            "details": "A water pipe has burst near room 104.",
+            "building": str(self.building.building_id),
+            "room_number": "104",
+        }
+        data.update(overrides)
+        return data
+
+    def test_secretary_encodes_phone_emergency_with_audit_and_unit_queue_entry(self) -> None:
+        response = self.client.post(
+            self.create_url,
+            data=self._valid_payload(),
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.dashboard_url)
+
+        service_request = ServiceRequest.objects.get()
+        self.assertRegex(service_request.request_number, r"^SR-\d{4}-\d{5}$")
+        self.assertEqual(service_request.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(service_request.is_emergency)
+        self.assertEqual(service_request.status, ServiceRequest.Status.SUBMITTED)
+        self.assertEqual(service_request.requester, self.requester)
+        self.assertEqual(service_request.caller_name, "Alex Caller")
+        self.assertEqual(service_request.caller_department, self.office.name)
+        self.assertEqual(service_request.office, self.office)
+        self.assertEqual(service_request.unit, self.unit)
+        audit_entry = AuditLogEntry.objects.get(request=service_request)
+        self.assertEqual(audit_entry.user, self.secretary)
+        self.assertEqual(audit_entry.new_value, ServiceRequest.Status.SUBMITTED)
+
+        dashboard = self.client.get(self.dashboard_url, secure=True)
+        self.assertContains(dashboard, service_request.request_number)
+        self.assertContains(dashboard, "Phone · Emergency")
+        self.assertContains(dashboard, "Caller: Alex Caller")
+        conversion = self.client.get(
+            reverse("unit:task_convert", kwargs={"request_id": service_request.request_id}),
+            secure=True,
+        )
+        self.assertContains(conversion, "Alex Caller")
+        self.assertContains(conversion, self.requester.full_name)
+
+    def test_caller_name_and_requester_account_can_be_blank(self) -> None:
+        response = self.client.post(
+            self.create_url,
+            data=self._valid_payload(caller_name="", requester=""),
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 302)
+        service_request = ServiceRequest.objects.get()
+        self.assertEqual(service_request.caller_name, "")
+        self.assertIsNone(service_request.requester)
+        self.assertEqual(service_request.caller_department, self.office.name)
+
+        conversion = self.client.get(
+            reverse("unit:task_convert", kwargs={"request_id": service_request.request_id}),
+            secure=True,
+        )
+        self.assertContains(conversion, "Name not provided")
+        self.assertContains(conversion, "No linked requester account")
+
+    def test_caller_department_is_required_and_only_assigned_secretary_can_encode(self) -> None:
+        invalid_payload = self._valid_payload(caller_name="")
+        invalid_payload.pop("caller_department")
+        invalid = self.client.post(
+            self.create_url,
+            data=invalid_payload,
+            secure=True,
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertContains(invalid, "Please select the caller&#x27;s department.", status_code=400)
+        self.assertFalse(ServiceRequest.objects.exists())
+
+        supervisor_client = self.client_class()
+        supervisor_client.post(
+            self.login_url,
+            data={"login_id": self.supervisor.login_id, "passcode": self.passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        denied = supervisor_client.get(self.create_url, secure=True)
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn("assigned Unit Secretary", denied.content.decode("utf-8"))
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.supervisor,
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+            ).exists()
+        )
 
 
 class TaskBudgetForwardingTests(TestCase):
@@ -1416,8 +1574,8 @@ class TaskRecordingIntegrationTests(TestCase):
                         urgency=Task.Urgency.URGENT,
                         cost_class=Task.CostClass.AFFORDABLE,
                         estimated_total_cost=cost,
-                        planned_start=date(2026, 12, 6),
-                        planned_end=date(2026, 12, 7),
+                        planned_start=date(2026, 12, 7),
+                        planned_end=date(2026, 12, 8),
                     )
 
                 task.refresh_from_db()
@@ -1602,3 +1760,414 @@ class TaskBudgetStatusTests(SimpleTestCase):
                 )
 
                 self.assertEqual(result, expected_status)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class WeekendOvertimeEscalationTC006Tests(TestCase):
+    """TC-006: Weekend date detection and automatic overtime escalation/cancellation (FR-006, BR-015, DR-044, DR-048, Figure 8.2)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.vpa_passcode = "Vpa#2026!Overtime06"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc006",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_staff = UserAccount.objects.create(
+            login_id="sup_other_tc006",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+        self.other_unit = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.other_staff,
+        )
+        self.other_staff.unit = self.other_unit
+        self.other_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc006",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc006",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.login_url = reverse("unit:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self._req_counter = 1
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _create_request(self) -> ServiceRequest:
+        number = f"SR-2026-60{self._req_counter:03d}"
+        self._req_counter += 1
+        return ServiceRequest.objects.create(
+            request_number=number,
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair auditorium seating and door hinges.",
+            room_number="105",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+    def _login_unit_staff(self, user: UserAccount | None = None) -> None:
+        actor = user or self.unit_staff
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc006_weekend_planned_start_escalates_to_vpa_on_creation(self) -> None:
+        for weekend_date in (date(2026, 12, 5), date(2026, 12, 6)):  # Saturday, Sunday
+            with self.subTest(planned_start=weekend_date.isoformat()):
+                req = self._create_request()
+                task = record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Weekend HVAC duct repair",
+                    urgency=Task.Urgency.URGENT,
+                    cost_class=Task.CostClass.AFFORDABLE,
+                    estimated_total_cost=Decimal("5000.00"),
+                    planned_start=weekend_date,
+                    planned_end=weekend_date + timedelta(days=1),
+                )
+
+                task.refresh_from_db()
+                req.refresh_from_db()
+
+                self.assertEqual(task.status, Task.Status.PENDING)
+                self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+                self.assertEqual(req.status, ServiceRequest.Status.SUBMITTED)
+                self.assertIn(task, list(list_overtime_tasks_for_vpa()))
+                self.assertTrue(
+                    Notification.objects.filter(
+                        request=req,
+                        user=self.vpa,
+                        message__icontains="overtime",
+                    ).exists()
+                )
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.STATUS_CHANGE,
+                        request=req,
+                        user=self.unit_staff,
+                        new_value=f"Overtime: {Task.OvertimeStatus.AWAITING_VPA}",
+                    ).exists()
+                )
+
+    def test_tc006_weekday_planned_start_sets_not_needed_without_escalation(self) -> None:
+        weekdays = (
+            date(2026, 12, 7),   # Monday
+            date(2026, 12, 8),   # Tuesday
+            date(2026, 12, 9),   # Wednesday
+            date(2026, 12, 10),  # Thursday
+            date(2026, 12, 11),  # Friday
+        )
+        for weekday in weekdays:
+            with self.subTest(planned_start=weekday.isoformat()):
+                req = self._create_request()
+                task = record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Weekday maintenance",
+                    urgency=Task.Urgency.NOT_URGENT,
+                    cost_class=Task.CostClass.AFFORDABLE,
+                    estimated_total_cost=Decimal("1000.00"),
+                    planned_start=weekday,
+                    planned_end=weekday,
+                )
+
+                task.refresh_from_db()
+                self.assertEqual(task.overtime_status, Task.OvertimeStatus.NOT_NEEDED)
+                self.assertNotIn(task, list(list_overtime_tasks_for_vpa()))
+                self.assertFalse(
+                    Notification.objects.filter(request=req, user=self.vpa).exists()
+                )
+
+    def test_tc006_over_budget_and_weekend_task_escalates_both(self) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Major weekend electrical overhaul",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            estimated_total_cost=Decimal("150000.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 6),
+        )
+        task.refresh_from_db()
+        req.refresh_from_db()
+
+        self.assertEqual(task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(req.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertIn(req, list(list_over_budget_requests_for_vpa()))
+        self.assertIn(task, list(list_overtime_tasks_for_vpa()))
+        self.assertEqual(
+            Notification.objects.filter(request=req, user=self.vpa).count(),
+            2,
+        )
+
+    def test_tc006_moving_planned_start_to_weekday_cancels_awaiting_vpa_overtime(self) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Saturday pipe replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 6),
+        )
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertIn(task, list(list_overtime_tasks_for_vpa()))
+
+        updated = reschedule_task_dates(
+            actor=self.unit_staff,
+            task=task,
+            planned_start=date(2026, 12, 7),  # Monday
+            planned_end=date(2026, 12, 8),
+            reason="Moved to Monday regular hours to avoid weekend overtime.",
+        )
+
+        updated.refresh_from_db()
+        self.assertEqual(updated.planned_start, date(2026, 12, 7))
+        self.assertEqual(updated.planned_end, date(2026, 12, 8))
+        self.assertEqual(updated.overtime_status, Task.OvertimeStatus.NOT_NEEDED)
+        self.assertNotIn(updated, list(list_overtime_tasks_for_vpa()))
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DATE_CHANGE,
+                request=req,
+                user=self.unit_staff,
+                old_value="Start: 2026-12-05, End: 2026-12-06",
+                new_value="Start: 2026-12-07, End: 2026-12-08",
+                reason="Moved to Monday regular hours to avoid weekend overtime.",
+            ).exists()
+        )
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                request=req,
+                user=self.unit_staff,
+                old_value=f"Overtime: {Task.OvertimeStatus.AWAITING_VPA}",
+                new_value=f"Overtime: {Task.OvertimeStatus.NOT_NEEDED}",
+            ).exists()
+        )
+
+    def test_tc006_moving_weekday_task_to_weekend_escalates_overtime(self) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Library AC maintenance",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 7),
+            planned_end=date(2026, 12, 8),
+        )
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.NOT_NEEDED)
+
+        updated = reschedule_task_dates(
+            actor=self.unit_staff,
+            task=task,
+            planned_start=date(2026, 12, 13),  # Sunday
+            planned_end=date(2026, 12, 14),
+            reason="Library closed on Sunday; safer to perform maintenance then.",
+        )
+        updated.refresh_from_db()
+        self.assertEqual(updated.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertIn(updated, list(list_overtime_tasks_for_vpa()))
+        self.assertTrue(
+            Notification.objects.filter(
+                request=req,
+                user=self.vpa,
+                message__icontains="2026-12-13",
+            ).exists()
+        )
+
+    def test_tc006_reschedule_to_weekday_preserves_decided_overtime_status(self) -> None:
+        for decided_status in (
+            Task.OvertimeStatus.APPROVED,
+            Task.OvertimeStatus.DECLINED,
+        ):
+            with self.subTest(decided_status=decided_status):
+                req = self._create_request()
+                task = record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Decided overtime task",
+                    urgency=Task.Urgency.URGENT,
+                    cost_class=Task.CostClass.AFFORDABLE,
+                    estimated_total_cost=Decimal("1000.00"),
+                    planned_start=date(2026, 12, 5),
+                    planned_end=date(2026, 12, 6),
+                )
+                task.overtime_status = decided_status
+                task.save(update_fields=["overtime_status"])
+
+                updated = reschedule_task_dates(
+                    actor=self.unit_staff,
+                    task=task,
+                    planned_start=date(2026, 12, 8),
+                    planned_end=date(2026, 12, 9),
+                    reason="Moved after VPA decision.",
+                )
+                updated.refresh_from_db()
+                self.assertEqual(updated.overtime_status, decided_status)
+
+    def test_tc006_reschedule_requires_reason_and_valid_dates(self) -> None:
+        req = self._create_request()
+        task = record_task_for_request(
+            actor=self.unit_staff,
+            service_request=req,
+            description="Validation task",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 12, 5),
+            planned_end=date(2026, 12, 6),
+        )
+        with self.assertRaises(TaskRescheduleError) as ctx:
+            reschedule_task_dates(
+                actor=self.unit_staff,
+                task=task,
+                planned_start=date(2026, 12, 7),
+                planned_end=date(2026, 12, 8),
+                reason="   ",
+            )
+        self.assertEqual(ctx.exception.field_errors["reason"], DATE_CHANGE_REASON_REQUIRED_MESSAGE)
+        task.refresh_from_db()
+        self.assertEqual(task.planned_start, date(2026, 12, 5))
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+
+    def test_tc006_overtime_escalation_failure_keeps_task_awaiting_vpa_and_logs(self) -> None:
+        req = self._create_request()
+        with patch(
+            "unit.services.escalate_overtime",
+            side_effect=DatabaseError("simulated notification failure"),
+        ):
+            with self.assertRaises(TaskOvertimeEscalationError) as ctx:
+                record_task_for_request(
+                    actor=self.unit_staff,
+                    service_request=req,
+                    description="Weekend failure task",
+                    urgency=Task.Urgency.URGENT,
+                    cost_class=Task.CostClass.AFFORDABLE,
+                    estimated_total_cost=Decimal("1000.00"),
+                    planned_start=date(2026, 12, 5),
+                    planned_end=date(2026, 12, 5),
+                )
+        self.assertEqual(ctx.exception.message, NOT_SENT_TO_VPA_MESSAGE)
+        task = Task.objects.get(request=req)
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                request=req,
+                reason__icontains=NOT_SENT_TO_VPA_MESSAGE,
+            ).exists()
+        )
+
+    def test_tc006_http_task_conversion_and_reschedule_workflow(self) -> None:
+        self._login_unit_staff()
+        req = self._create_request()
+        convert_url = reverse("unit:task_convert", kwargs={"request_id": req.request_id})
+
+        # 1. Convert on Saturday -> overtime_status = Awaiting VPA
+        resp_convert = self.client.post(
+            convert_url,
+            data={
+                "description": "Saturday generator inspection",
+                "urgency": Task.Urgency.URGENT,
+                "cost_class": Task.CostClass.AFFORDABLE,
+                "estimated_total_cost": "3000.00",
+                "materials": "Tester, safety gear",
+                "planned_start": "2026-12-05",
+                "planned_end": "2026-12-05",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp_convert.status_code, 302)
+        task = Task.objects.get(request=req)
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+
+        # Dashboard shows Overtime column & Reschedule action
+        dash_resp = self.client.get(self.dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, "Awaiting VPA")
+        reschedule_url = reverse("unit:task_reschedule", kwargs={"task_id": task.task_id})
+        self.assertContains(dash_resp, reschedule_url)
+
+        # 2. Reschedule without reason -> 400 validation error
+        bad_resp = self.client.post(
+            reschedule_url,
+            data={
+                "planned_start": "2026-12-07",
+                "planned_end": "2026-12-07",
+                "reason": "",
+            },
+            secure=True,
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+        task.refresh_from_db()
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.AWAITING_VPA)
+
+        # 3. Reschedule to Monday with reason -> cancels overtime
+        ok_resp = self.client.post(
+            reschedule_url,
+            data={
+                "planned_start": "2026-12-07",
+                "planned_end": "2026-12-07",
+                "reason": "Moved to Monday morning.",
+            },
+            secure=True,
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        task.refresh_from_db()
+        self.assertEqual(task.overtime_status, Task.OvertimeStatus.NOT_NEEDED)
+
+        # 4. Cross-unit staff denied access to reschedule
+        self.client.post(reverse("core:logout"), secure=True)
+        self._login_unit_staff(self.other_staff)
+        forbidden = self.client.get(reschedule_url, secure=True)
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)

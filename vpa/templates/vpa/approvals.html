@@ -1,0 +1,109 @@
+{% extends "vpa/base.html" %}
+
+{% block title %}VPA Approvals — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Approvals{% endblock %}
+{% block subheading %}<p>Requests exceeding unit budgets and weekend maintenance tasks awaiting VPA overtime approval.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+<nav class="tally" aria-label="Approval summary">
+    <a class="tally-item{% if over_budget_requests %} is-attention{% endif %}" href="#over-budget-approvals">
+        <span class="tally-k">Over-budget requests</span>
+        <span class="tally-v">{{ over_budget_requests|length }}</span>
+    </a>
+    <a class="tally-item{% if overtime_tasks %} is-attention{% endif %}" href="#overtime-approvals">
+        <span class="tally-k">Weekend overtime tasks</span>
+        <span class="tally-v">{{ overtime_tasks|length }}</span>
+    </a>
+</nav>
+
+<section class="panel glass" id="over-budget-approvals" aria-labelledby="over-budget-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="over-budget-heading">Over-budget requests</h2>
+            <p>Requests marked For VPA Approval because estimated task cost exceeds the unit budget limit.</p>
+        </div>
+        <span class="muted">{{ over_budget_requests|length }} item{{ over_budget_requests|length|pluralize }}</span>
+    </div>
+    {% if over_budget_requests %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Unit</th>
+                    <th scope="col">Task</th>
+                    <th scope="col" class="num">Estimated cost (PHP)</th>
+                    <th scope="col" class="num">Budget limit (PHP)</th>
+                    <th scope="col">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for req in over_budget_requests %}
+                <tr>
+                    <td>
+                        <div class="cell-main">{{ req.request_number }}</div>
+                        <div class="cell-sub">{{ req.job_type }} · {{ req.building.name }}</div>
+                    </td>
+                    <td data-label="Unit">{% if req.unit %}{{ req.unit.name }}{% else %}Unassigned{% endif %}</td>
+                    <td class="wrap" data-label="Task">{{ req.task.description }}</td>
+                    <td class="num" data-label="Estimated cost (PHP)">{{ req.task.estimated_total_cost|floatformat:"2g" }}</td>
+                    <td class="num" data-label="Budget limit (PHP)">{% if req.unit %}{{ req.unit.budget_limit|floatformat:"2g" }}{% else %}—{% endif %}</td>
+                    <td data-label="Status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No over-budget requests</strong><p>No requests are currently For VPA Approval.</p></div>
+    {% endif %}
+</section>
+
+<section class="panel glass" id="overtime-approvals" aria-labelledby="overtime-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="overtime-heading">Weekend overtime tasks</h2>
+            <p>Tasks whose planned start falls on a Saturday or Sunday and require VPA overtime approval before starting.</p>
+        </div>
+        <span class="muted">{{ overtime_tasks|length }} task{{ overtime_tasks|length|pluralize }}</span>
+    </div>
+    {% if overtime_tasks %}
+    <div class="table-scroll">
+        <table class="data stack">
+            <thead>
+                <tr>
+                    <th scope="col">Task</th>
+                    <th scope="col">Unit</th>
+                    <th scope="col">Priority</th>
+                    <th scope="col">Planned start</th>
+                    <th scope="col">Planned end</th>
+                    <th scope="col">Overtime status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in overtime_tasks %}
+                <tr>
+                    <td class="wrap">
+                        <div class="cell-main">Task #{{ task.task_id }} · {{ task.request.request_number }}</div>
+                        <div class="cell-sub">{{ task.description }}</div>
+                    </td>
+                    <td data-label="Unit">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}Unassigned{% endif %}</td>
+                    <td data-label="Priority">Priority {{ task.priority_level }}</td>
+                    <td class="muted" data-label="Planned start">{{ task.planned_start|date:"Y-m-d (l)" }}</td>
+                    <td class="muted" data-label="Planned end">{{ task.planned_end|date:"Y-m-d" }}</td>
+                    <td data-label="Overtime status"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No weekend overtime tasks</strong><p>No tasks are currently awaiting VPA overtime approval.</p></div>
+    {% endif %}
+</section>
+{% endblock %}

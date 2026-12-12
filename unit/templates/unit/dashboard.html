@@ -6,6 +6,9 @@
 {% block heading %}Welcome, {{ user_account.full_name|first_name }}{% endblock %}
 {% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
 {% block actions %}
+{% if unit and unit.secretary_id == user_account.user_id %}
+<a class="btn btn-navy" href="{% url 'unit:phone_request_create' %}">Encode phone-in emergency</a>
+{% endif %}
 {% if unit %}
 <form method="post" action="{% url 'crew:create_task_display_link' %}">
     {% csrf_token %}
@@ -112,7 +115,13 @@
             <tbody>
                 {% for service_request in group.requests %}
                 <tr>
-                    <td><strong>{{ service_request.request_number }}</strong></td>
+                    <td>
+                        <strong>{{ service_request.request_number }}</strong>
+                        <div class="cell-sub">{{ service_request.source }}{% if service_request.is_emergency %} · Emergency{% endif %}</div>
+                        {% if service_request.caller_name or service_request.caller_department %}
+                        <div class="cell-sub">Caller: {% if service_request.caller_name %}{{ service_request.caller_name }}{% else %}Name not provided{% endif %}{% if service_request.caller_department %} · {{ service_request.caller_department }}{% endif %}</div>
+                        {% endif %}
+                    </td>
                     <td data-label="Job type">{{ service_request.get_job_type_display }}</td>
                     <td data-label="Work category">{% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</td>
                     <td class="wrap" data-label="Building and room">{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
@@ -166,6 +175,8 @@
                     <th scope="col">Planned start</th>
                     <th scope="col">Planned end</th>
                     <th scope="col">Urgency</th>
+                    <th scope="col">Overtime</th>
+                    <th scope="col" class="end">Action</th>
                 </tr>
             </thead>
             <tbody>
@@ -179,6 +190,14 @@
                     <td class="muted" data-label="Planned start">{{ task.planned_start|date:"Y-m-d" }}</td>
                     <td class="muted" data-label="Planned end">{{ task.planned_end|date:"Y-m-d" }}</td>
                     <td data-label="Urgency">{{ task.urgency }}</td>
+                    <td data-label="Overtime"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
+                    <td class="end" data-label="Action">
+                        {% if task.status == "Pending" or task.status == "Awaiting Approval" %}
+                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
+                        {% else %}
+                        <span class="muted">—</span>
+                        {% endif %}
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
