@@ -968,11 +968,15 @@ TASK_NOT_ASSIGNABLE_MESSAGE = "Task is not open for crew assignment."
 CREW_UNAVAILABLE_MESSAGE = "Crew member is unavailable."
 CREW_ALREADY_ASSIGNED_MESSAGE = "Already assigned to this task."
 CREW_NOT_AVAILABLE_MESSAGE = "Only an AVAILABLE crew member can be assigned."
+CREW_EQUAL_OR_HIGHER_PRIORITY_MESSAGE = "Crew member is on a task of equal or higher priority."
+RELEASE_REASON_MAX_LENGTH = 300  # DR-050, DR-054
+RELEASE_REASON_REQUIRED_MESSAGE = "Please enter a release reason to move an OCCUPIED crew member."
+RELEASE_REASON_TOO_LONG_MESSAGE = "Release reason must be at most 300 characters."
 ASSIGNMENT_NOT_SAVED_MESSAGE = "Crew assignment could not be saved. Try again."
 
 
 class CrewAssignmentError(Exception):
-    """Domain or persistence error raised when assigning a crew member to a task fails (FR-030)."""
+    """Domain or persistence error raised when assigning or reassigning a crew member fails (FR-030, FR-031, FR-032)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -1002,6 +1006,29 @@ def list_available_unit_crew(user: UserAccount) -> QuerySet[CrewMember]:
     )
 
 
+def list_reassignable_unit_crew(
+    user: UserAccount,
+    target_task: Task,
+) -> QuerySet[TaskAssignment]:
+    """Return active assignments of OCCUPIED crew on lower-priority tasks eligible for FR-031 pull."""
+    unit = get_assigned_unit(user)
+    if unit is None:
+        return TaskAssignment.objects.none()
+
+    return (
+        TaskAssignment.objects.select_related("crew", "task", "task__request")
+        .filter(
+            crew__unit=unit,
+            released_at__isnull=True,
+            task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
+            task__priority_level__lt=target_task.priority_level,
+        )
+        .exclude(crew__status=CrewMember.Status.UNAVAILABLE)
+        .exclude(task_id=target_task.task_id)
+        .order_by("task__priority_level", "crew__full_name", "assignment_id")
+    )
+
+
 def list_active_task_assignments(task: Task) -> QuerySet[TaskAssignment]:
     """Return active (unreleased) crew assignments for a task."""
     return (
@@ -1016,8 +1043,9 @@ def assign_available_crew_to_task(
     actor: UserAccount,
     task: Task,
     crew_id: int,
+    release_reason: str = "",
 ) -> TaskAssignment:
-    """Atomically assign an AVAILABLE crew member to an open task, set OCCUPIED, and audit (FR-030, DR-049, DR-077, FR-042)."""
+    """Atomically assign an AVAILABLE crew member or pull an OCCUPIED crew member onto a higher-priority task (FR-030, FR-031, BR-016, DR-049, DR-050, DR-088, FR-042)."""
     unit = _require_active_unit_staff_for_request(actor, task.request)
 
     try:
@@ -1062,39 +1090,97 @@ def assign_available_crew_to_task(
             if locked_crew.status == CrewMember.Status.UNAVAILABLE:
                 raise CrewAssignmentError("crew_unavailable", CREW_UNAVAILABLE_MESSAGE)
 
-            has_active_other = TaskAssignment.objects.filter(
-                crew=locked_crew,
-                released_at__isnull=True,
-                task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
-            ).exists()
-            if has_active_other:
-                raise CrewAssignmentError("crew_not_available", CREW_NOT_AVAILABLE_MESSAGE)
-
-            previous_crew_status = locked_crew.status
-            assignment = TaskAssignment.objects.create(
-                task=locked_task,
-                crew=locked_crew,
-                assigned_at=timezone.now(),
+            active_assignments = list(
+                TaskAssignment.objects.select_for_update()
+                .select_related("task")
+                .filter(
+                    crew=locked_crew,
+                    released_at__isnull=True,
+                    task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
+                )
+                .order_by("assignment_id")
             )
-            locked_crew.status = CrewMember.Status.OCCUPIED
-            locked_crew.save(update_fields=["status"])
 
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.CREW_ASSIGNMENT,
-                old_value=f"Crew #{locked_crew.crew_id} ({locked_crew.full_name}): {previous_crew_status}"[
-                    :500
-                ],
-                new_value=(
-                    f"Assigned Crew #{locked_crew.crew_id} ({locked_crew.full_name}) "
-                    f"to Task #{locked_task.task_id}: {CrewMember.Status.OCCUPIED}"
-                )[:500],
-                reason=(
-                    f"Assigned {locked_crew.full_name} to Task #{locked_task.task_id} "
-                    f"({locked_task.request.request_number})"
-                )[:300],
-                user=actor,
-                request=locked_task.request,
-            )
+            now = timezone.now()
+            if active_assignments:
+                highest_current = max(
+                    active_assignments,
+                    key=lambda item: item.task.priority_level,
+                )
+                if locked_task.priority_level <= highest_current.task.priority_level:
+                    raise CrewAssignmentError(
+                        "equal_or_higher_priority",
+                        CREW_EQUAL_OR_HIGHER_PRIORITY_MESSAGE,
+                    )
+
+                normalized_reason = (
+                    release_reason.strip() if isinstance(release_reason, str) else ""
+                )
+                if not normalized_reason:
+                    raise CrewAssignmentError(
+                        "release_reason_required",
+                        RELEASE_REASON_REQUIRED_MESSAGE,
+                    )
+                if len(normalized_reason) > RELEASE_REASON_MAX_LENGTH:
+                    raise CrewAssignmentError(
+                        "release_reason_too_long",
+                        RELEASE_REASON_TOO_LONG_MESSAGE,
+                    )
+
+                for old_assignment in active_assignments:
+                    old_assignment.released_at = max(now, old_assignment.assigned_at)
+                    old_assignment.release_reason = normalized_reason
+                    old_assignment.save(update_fields=["released_at", "release_reason"])
+
+                assignment = TaskAssignment.objects.create(
+                    task=locked_task,
+                    crew=locked_crew,
+                    assigned_at=now,
+                )
+                if locked_crew.status != CrewMember.Status.OCCUPIED:
+                    locked_crew.status = CrewMember.Status.OCCUPIED
+                    locked_crew.save(update_fields=["status"])
+
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+                    old_value=(
+                        f"Task #{highest_current.task_id} (P{highest_current.task.priority_level}) — "
+                        f"Crew #{locked_crew.crew_id} ({locked_crew.full_name}): {CrewMember.Status.OCCUPIED}"
+                    )[:500],
+                    new_value=(
+                        f"Task #{locked_task.task_id} (P{locked_task.priority_level}) — "
+                        f"Crew #{locked_crew.crew_id} ({locked_crew.full_name}): {CrewMember.Status.OCCUPIED}"
+                    )[:500],
+                    reason=normalized_reason,
+                    user=actor,
+                    request=locked_task.request,
+                )
+            else:
+                previous_crew_status = locked_crew.status
+                assignment = TaskAssignment.objects.create(
+                    task=locked_task,
+                    crew=locked_crew,
+                    assigned_at=now,
+                )
+                locked_crew.status = CrewMember.Status.OCCUPIED
+                locked_crew.save(update_fields=["status"])
+
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+                    old_value=f"Crew #{locked_crew.crew_id} ({locked_crew.full_name}): {previous_crew_status}"[
+                        :500
+                    ],
+                    new_value=(
+                        f"Assigned Crew #{locked_crew.crew_id} ({locked_crew.full_name}) "
+                        f"to Task #{locked_task.task_id}: {CrewMember.Status.OCCUPIED}"
+                    )[:500],
+                    reason=(
+                        f"Assigned {locked_crew.full_name} to Task #{locked_task.task_id} "
+                        f"({locked_task.request.request_number})"
+                    )[:300],
+                    user=actor,
+                    request=locked_task.request,
+                )
     except (CrewAssignmentError, PermissionError):
         raise
     except DatabaseError as exc:

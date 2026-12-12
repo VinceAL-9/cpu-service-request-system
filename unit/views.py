@@ -33,6 +33,7 @@ from unit.services import (
     group_unit_tasks,
     list_active_task_assignments,
     list_available_unit_crew,
+    list_reassignable_unit_crew,
     list_unit_incoming_requests,
     list_unit_service_requests,
     list_unit_tasks,
@@ -383,6 +384,8 @@ def _render_task_assign_page(
     user: UserAccount,
     task: Task,
     error_message: str = "",
+    release_reason_value: str = "",
+    selected_crew_id: int | None = None,
     status: int = 200,
 ) -> HttpResponse:
     response = render(
@@ -393,8 +396,11 @@ def _render_task_assign_page(
             "user_account": user,
             "task": task,
             "available_crew": list(list_available_unit_crew(user)),
+            "reassignable_assignments": list(list_reassignable_unit_crew(user, task)),
             "active_assignments": list(list_active_task_assignments(task)),
             "error_message": error_message,
+            "release_reason_value": release_reason_value,
+            "selected_crew_id": selected_crew_id,
         },
         status=status,
     )
@@ -405,7 +411,7 @@ def _render_task_assign_page(
 @require_http_methods(["GET", "POST"])
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
-    """IF-002 / UC-05 / FR-030: Assign an AVAILABLE crew member from the unit to an open task."""
+    """IF-002 / UC-05 / FR-030 / FR-031: Assign an AVAILABLE crew member or pull an OCCUPIED crew member onto a higher-priority task."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     try:
         task = get_unit_task(user, task_id)
@@ -430,6 +436,7 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             user=user,
             task=task,
             error_message="Please select a valid crew member to assign.",
+            release_reason_value=request.POST.get("release_reason", ""),
             status=400,
         )
 
@@ -438,6 +445,7 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             actor=user,
             task=task,
             crew_id=form.cleaned_data["crew_id"],
+            release_reason=form.cleaned_data.get("release_reason", ""),
         )
     except PermissionError:
         record_denied_access(
@@ -449,6 +457,8 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
     except CrewAssignmentError as exc:
         status_map = {
+            "release_reason_required": 400,
+            "release_reason_too_long": 400,
             "task_not_found": 404,
             "crew_not_found": 404,
             "task_finished": 409,
@@ -456,6 +466,7 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             "already_assigned": 409,
             "crew_unavailable": 409,
             "crew_not_available": 409,
+            "equal_or_higher_priority": 409,
             "save_failed": 500,
         }
         return _render_task_assign_page(
@@ -463,6 +474,8 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             user=user,
             task=task,
             error_message=exc.message,
+            release_reason_value=request.POST.get("release_reason", ""),
+            selected_crew_id=form.cleaned_data["crew_id"],
             status=status_map.get(exc.error_code, 500),
         )
 

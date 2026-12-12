@@ -2245,3 +2245,282 @@ class UnitCrewAssignmentTC030Tests(TestCase):
         cross_task = self.client.get(self.assign_url, secure=True)
         self.assertEqual(cross_task.status_code, 403)
         self.assertEqual(cross_task.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitCrewReassignmentTC031Tests(TestCase):
+    """TC-031: Pull OCCUPIED crew onto higher-priority task with mandatory releaseReason (FR-031, BR-016, DR-050, DR-054, DR-088, FR-042)."""
+
+    def setUp(self) -> None:
+        self.staff_passcode = "UnitStaff#2026!"
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_tc031",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="New Valentine Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc031",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+        self.crew = CrewMember.objects.create(
+            full_name="Pedro Garcia",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        self.low_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03101",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Fix minor dripping faucet in room 101.",
+            room_number="101",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.low_task = Task.objects.create(
+            description="Minor faucet drip repair",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=2,
+            estimated_total_cost=Decimal("1200.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.IN_PROGRESS,
+            request=self.low_req,
+        )
+        self.old_assignment = TaskAssignment.objects.create(
+            task=self.low_task,
+            crew=self.crew,
+        )
+
+        self.high_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03102",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Emergency burst main pipe in NV103.",
+            room_number="NV103",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.high_task = Task.objects.create(
+            description="Emergency NV103 main pipe burst",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("25000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 14),
+            status=Task.Status.PENDING,
+            request=self.high_req,
+        )
+
+        self.equal_req = ServiceRequest.objects.create(
+            request_number="SR-2026-03103",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Another priority 2 plumbing job.",
+            room_number="104",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.equal_task = Task.objects.create(
+            description="Equal priority sink job",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=2,
+            estimated_total_cost=Decimal("1000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=self.equal_req,
+        )
+
+        self.login_url = reverse("core:login")
+        self.high_assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.high_task.task_id},
+        )
+        self.equal_assign_url = reverse(
+            "unit:task_assign_crew",
+            kwargs={"task_id": self.equal_task.task_id},
+        )
+
+    def _login_unit_staff(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc031_pull_occupied_crew_to_higher_priority_task_records_release_and_audits(self) -> None:
+        self._login_unit_staff()
+
+        get_resp = self.client.get(self.high_assign_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, self.crew.full_name)
+
+        reason = "Urgent main pipe burst in NV103 requires immediate plumbing lead."
+        resp = self.client.post(
+            self.high_assign_url,
+            data={
+                "crew_id": str(self.crew.crew_id),
+                "release_reason": reason,
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.high_assign_url)
+
+        self.old_assignment.refresh_from_db()
+        self.assertIsNotNone(self.old_assignment.released_at)
+        assert self.old_assignment.released_at is not None
+        self.assertGreaterEqual(self.old_assignment.released_at, self.old_assignment.assigned_at)
+        self.assertEqual(self.old_assignment.release_reason, reason)
+
+        new_assignment = TaskAssignment.objects.get(
+            task=self.high_task,
+            crew=self.crew,
+            released_at__isnull=True,
+        )
+        self.assertIsNotNone(new_assignment.assigned_at)
+
+        self.crew.refresh_from_db()
+        self.assertEqual(self.crew.status, CrewMember.Status.OCCUPIED)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+            request=self.high_req,
+            user=self.unit_staff,
+        )
+        self.assertEqual(audit.reason, reason)
+        self.assertIn(f"Task #{self.low_task.task_id}", audit.old_value)
+        self.assertIn(f"Task #{self.high_task.task_id}", audit.new_value)
+
+    def test_tc031_empty_or_overlong_release_reason_cancels_move_cleanly(self) -> None:
+        from unit.services import (
+            RELEASE_REASON_MAX_LENGTH,
+            RELEASE_REASON_REQUIRED_MESSAGE,
+            RELEASE_REASON_TOO_LONG_MESSAGE,
+        )
+
+        self._login_unit_staff()
+
+        for empty_reason in ("", "   ", "\t\n"):
+            with self.subTest(empty_reason=repr(empty_reason)):
+                resp = self.client.post(
+                    self.high_assign_url,
+                    data={
+                        "crew_id": str(self.crew.crew_id),
+                        "release_reason": empty_reason,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(RELEASE_REASON_REQUIRED_MESSAGE, resp.content.decode("utf-8"))
+
+                self.old_assignment.refresh_from_db()
+                self.assertIsNone(self.old_assignment.released_at)
+                self.assertEqual(self.old_assignment.release_reason, "")
+                self.assertFalse(
+                    TaskAssignment.objects.filter(task=self.high_task, crew=self.crew).exists()
+                )
+                self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+        # Over 300 chars rejected
+        too_long = "R" * (RELEASE_REASON_MAX_LENGTH + 1)
+        resp_long = self.client.post(
+            self.high_assign_url,
+            data={"crew_id": str(self.crew.crew_id), "release_reason": too_long},
+            secure=True,
+        )
+        self.assertEqual(resp_long.status_code, 400)
+        self.assertIn(RELEASE_REASON_TOO_LONG_MESSAGE, resp_long.content.decode("utf-8"))
+        self.old_assignment.refresh_from_db()
+        self.assertIsNone(self.old_assignment.released_at)
+
+        # Exact 300-character boundary succeeds
+        exact_300 = "R" * RELEASE_REASON_MAX_LENGTH
+        resp_ok = self.client.post(
+            self.high_assign_url,
+            data={"crew_id": str(self.crew.crew_id), "release_reason": exact_300},
+            secure=True,
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        self.old_assignment.refresh_from_db()
+        self.assertEqual(self.old_assignment.release_reason, exact_300)
+
+    def test_tc031_equal_or_lower_priority_rejected_and_db_failure_rolls_back(self) -> None:
+        from unit.services import (
+            ASSIGNMENT_NOT_SAVED_MESSAGE,
+            CREW_EQUAL_OR_HIGHER_PRIORITY_MESSAGE,
+        )
+
+        self._login_unit_staff()
+
+        # Equal priority target task rejected (409, BR-016)
+        equal_resp = self.client.post(
+            self.equal_assign_url,
+            data={
+                "crew_id": str(self.crew.crew_id),
+                "release_reason": "Attempting move to equal priority",
+            },
+            secure=True,
+        )
+        self.assertEqual(equal_resp.status_code, 409)
+        self.assertIn(CREW_EQUAL_OR_HIGHER_PRIORITY_MESSAGE, equal_resp.content.decode("utf-8"))
+        self.old_assignment.refresh_from_db()
+        self.assertIsNone(self.old_assignment.released_at)
+
+        # Atomic rollback when audit write fails
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(
+                self.high_assign_url,
+                data={
+                    "crew_id": str(self.crew.crew_id),
+                    "release_reason": "Urgent pipe burst",
+                },
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(ASSIGNMENT_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+        self.old_assignment.refresh_from_db()
+        self.assertIsNone(self.old_assignment.released_at)
+        self.assertEqual(self.old_assignment.release_reason, "")
+        self.assertFalse(
+            TaskAssignment.objects.filter(task=self.high_task, crew=self.crew).exists()
+        )

@@ -96,4 +96,46 @@
     <div class="empty"><strong>Assignments closed</strong><p>This task is currently {{ task.status }} and cannot accept new crew assignments.</p></div>
     {% endif %}
 </section>
+
+{% if task.status == "Pending" or task.status == "In Progress" %}
+<section class="panel glass" id="reassign-occupied-crew" aria-labelledby="reassign-crew-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="reassign-crew-heading">Reassign occupied crew from lower-priority tasks</h2>
+            <p>Pull an occupied crew member from a lower-priority task with a mandatory release reason (up to 300 characters).</p>
+        </div>
+        <span class="muted">{{ reassignable_assignments|length }} eligible</span>
+    </div>
+    {% if reassignable_assignments %}
+    <form class="form" method="post" action="{% url 'unit:task_assign_crew' task.task_id %}">
+        {% csrf_token %}
+        <div class="field">
+            <label for="id_occupied_crew_id">Occupied crew member</label>
+            <select id="id_occupied_crew_id" name="crew_id" required>
+                <option value="">Select an occupied crew member</option>
+                {% for item in reassignable_assignments %}
+                <option value="{{ item.crew_id }}"{% if selected_crew_id == item.crew_id %} selected{% endif %}>{{ item.crew.full_name }} — currently on Task #{{ item.task_id }} (Priority {{ item.task.priority_level }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="id_release_reason">Release reason</label>
+            <textarea
+                id="id_release_reason"
+                name="release_reason"
+                rows="3"
+                maxlength="300"
+                required
+                placeholder="Explain why this crew member is being moved to Priority {{ task.priority_level }}..."
+            >{{ release_reason_value }}</textarea>
+        </div>
+        <div class="form-actions">
+            <button class="btn btn-navy" type="submit">Reassign crew member</button>
+        </div>
+    </form>
+    {% else %}
+    <div class="empty"><strong>No eligible occupied crew</strong><p>No occupied crew members are currently on a lower-priority task.</p></div>
+    {% endif %}
+</section>
+{% endif %}
 {% endblock %}

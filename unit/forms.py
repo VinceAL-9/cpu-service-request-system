@@ -103,10 +103,16 @@ class TaskRescheduleForm(forms.Form):
 
 
 class TaskCrewAssignmentForm(forms.Form):
-    """Validate Unit staff crew selection for task assignment (FR-030)."""
+    """Validate Unit staff crew selection and optional release reason for task assignment (FR-030, FR-031)."""
 
     crew_id = forms.IntegerField(
         min_value=1,
         required=True,
         label="Crew member",
+    )
+    release_reason = forms.CharField(
+        required=False,
+        strip=True,
+        label="Release reason",
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 300}),
     )
