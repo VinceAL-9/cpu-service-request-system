@@ -1,6 +1,7 @@
 """HTTP views for the Crew user-class application."""
 
 from django.conf import settings
+from django.contrib import messages
 from django.core import signing
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -8,7 +9,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -17,14 +18,18 @@ from core.auth import (
 )
 from core.models import Unit, UserAccount
 from core.responses import plain_text_response
-from crew.forms import CrewFilterForm
+from crew.forms import CrewFilterForm, CrewMemberForm
 from crew.services import (
     CrewAccessDeniedError,
+    CrewManagementError,
     CrewNotFoundError,
+    create_crew_member,
     get_crew_member_for_actor,
     list_crew_for_actor,
     is_task_display_working_day,
     list_task_display_payload,
+    remove_crew_member,
+    update_crew_member,
 )
 
 DISPLAY_TOKEN_SALT = "crew.task-display"
@@ -188,8 +193,223 @@ def crew_detail_view(request: HttpRequest, crew_id: int) -> HttpResponse:
     response = render(
         request,
         "crew/detail.html",
-        {"user_account": user, "member": member},
+        {"user_account": user, "member": member, "error_message": "", "open_tasks": ()},
         status=200,
     )
     add_never_cache_headers(response)
     return response
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def crew_create_view(request: HttpRequest) -> HttpResponse:
+    """UC-11 / BR-004: Add a new crew member exclusively within the authenticated unit staff's unit."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    if user.unit_id is None:
+        return plain_text_response("No unit is assigned to this account.", status=403, never_cache=True)
+
+    if request.method == "GET":
+        form = CrewMemberForm()
+        response = render(
+            request,
+            "crew/form.html",
+            {"user_account": user, "form": form, "member": None, "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = CrewMemberForm(request.POST)
+    if not form.is_valid():
+        response = render(
+            request,
+            "crew/form.html",
+            {
+                "user_account": user,
+                "form": form,
+                "member": None,
+                "error_message": "Please correct the highlighted fields.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        member = create_crew_member(
+            actor=user,
+            full_name=form.cleaned_data["full_name"],
+            trade=form.cleaned_data["trade"],
+            maintenance_level=form.cleaned_data["maintenance_level"],
+            employment_type=form.cleaned_data["employment_type"],
+            plumbing_area=form.cleaned_data["plumbing_area"],
+        )
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason="Unauthorized crew creation attempt",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except CrewManagementError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        status_code = 400 if exc.error_code == "validation_error" else 500
+        response = render(
+            request,
+            "crew/form.html",
+            {"user_account": user, "form": form, "member": None, "error_message": exc.message},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Added crew member {member.full_name}.")
+    return redirect("crew:detail", crew_id=member.crew_id)
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def crew_edit_view(request: HttpRequest, crew_id: int) -> HttpResponse:
+    """UC-11 / BR-004: Edit a crew member exclusively within the authenticated unit staff's unit."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        member = get_crew_member_for_actor(user, crew_id)
+    except CrewNotFoundError:
+        return plain_text_response("Crew member not found.", status=404, never_cache=True)
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method=request.method or "GET",
+            reason=f"Cross-unit crew edit denied for crew_id={crew_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        form = CrewMemberForm(
+            initial={
+                "full_name": member.full_name,
+                "trade": member.trade,
+                "maintenance_level": member.maintenance_level,
+                "employment_type": member.employment_type,
+                "plumbing_area": member.plumbing_area,
+                "status": member.status if member.status in ("Available", "Unavailable") else "",
+            }
+        )
+        response = render(
+            request,
+            "crew/form.html",
+            {"user_account": user, "form": form, "member": member, "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = CrewMemberForm(request.POST)
+    if not form.is_valid():
+        response = render(
+            request,
+            "crew/form.html",
+            {
+                "user_account": user,
+                "form": form,
+                "member": member,
+                "error_message": "Please correct the highlighted fields.",
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated = update_crew_member(
+            actor=user,
+            crew_id=crew_id,
+            full_name=form.cleaned_data["full_name"],
+            trade=form.cleaned_data["trade"],
+            maintenance_level=form.cleaned_data["maintenance_level"],
+            employment_type=form.cleaned_data["employment_type"],
+            plumbing_area=form.cleaned_data["plumbing_area"],
+            status=form.cleaned_data.get("status") or None,
+        )
+    except CrewNotFoundError:
+        return plain_text_response("Crew member not found.", status=404, never_cache=True)
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit crew edit denied for crew_id={crew_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except CrewManagementError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        status_code = 400 if exc.error_code == "validation_error" else 500
+        response = render(
+            request,
+            "crew/form.html",
+            {"user_account": user, "form": form, "member": member, "error_message": exc.message},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Updated crew member {updated.full_name}.")
+    return redirect("crew:detail", crew_id=updated.crew_id)
+
+
+@require_POST
+@role_required(UserAccount.Role.UNIT_STAFF)
+def crew_remove_view(request: HttpRequest, crew_id: int) -> HttpResponse:
+    """UC-11 / BR-004 / TC-038: Remove a crew member in the actor's unit unless assigned to an open task."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        member = get_crew_member_for_actor(user, crew_id)
+    except CrewNotFoundError:
+        return plain_text_response("Crew member not found.", status=404, never_cache=True)
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit crew removal denied for crew_id={crew_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    try:
+        removed_name = remove_crew_member(actor=user, crew_id=crew_id)
+    except CrewNotFoundError:
+        return plain_text_response("Crew member not found.", status=404, never_cache=True)
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit crew removal denied for crew_id={crew_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except CrewManagementError as exc:
+        status_code = (
+            409
+            if exc.error_code in ("assigned_to_open_task", "has_assignment_history")
+            else 500
+        )
+        response = render(
+            request,
+            "crew/detail.html",
+            {
+                "user_account": user,
+                "member": member,
+                "error_message": exc.message,
+                "open_tasks": exc.open_tasks,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Removed crew member {removed_name}.")
+    return redirect("crew:dashboard")

@@ -5,6 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.core import signing
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -735,3 +736,245 @@ class CrewAvailabilityDisplayTC029Tests(TestCase):
         self.assigned_crew.save(update_fields=["status"])
         member_unavail = get_crew_member_for_actor(self.unit_staff, self.assigned_crew.crew_id)
         self.assertEqual(getattr(member_unavail, "display_status"), CrewMember.Status.UNAVAILABLE)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class CrewUnitScopedCRUDTC038Tests(TestCase):
+    """TC-038: Unit-scoped CrewMember CRUD (VPA excluded) and open-task removal guard (UC-11, BR-004, DR-014..DR-018, DR-058, DR-064)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "UnitStaff#2026!"
+        self.vpa_passcode = "Vpa#2026!CrewCrud16!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.unit_a_staff = UserAccount.objects.create(
+            login_id="sup_a_tc038",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_b_staff = UserAccount.objects.create(
+            login_id="sup_b_tc038",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc038",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc038",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.unit_a = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS form.",
+            supervisor=self.unit_a_staff,
+        )
+        self.unit_a_staff.unit = self.unit_a
+        self.unit_a_staff.save(update_fields=["unit"])
+
+        self.unit_b = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.unit_b_staff,
+        )
+        self.unit_b_staff.unit = self.unit_b
+        self.unit_b_staff.save(update_fields=["unit"])
+
+        self.crew_a = CrewMember.objects.create(
+            full_name="Lito Navarro",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=2,
+            employment_type=CrewMember.EmploymentType.REGULAR,
+            plumbing_area="None",
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit_a,
+        )
+        self.crew_b = CrewMember.objects.create(
+            full_name="Nestor Gomez",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=1,
+            employment_type=CrewMember.EmploymentType.CONTRACTOR,
+            plumbing_area="None",
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit_b,
+        )
+
+        self.login_url = reverse("core:login")
+        self.create_url = reverse("crew:create")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str | None = None) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode or self.passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc038_unit_staff_can_add_edit_and_remove_crew_in_own_unit(self) -> None:
+        self._login(self.unit_a_staff)
+
+        # Add plumber with plumbing_area=A (unit is forced to unit_a)
+        create_resp = self.client.post(
+            self.create_url,
+            data={
+                "full_name": "Arturo Mendoza",
+                "trade": CrewMember.Trade.PLUMBING,
+                "maintenance_level": "3",
+                "employment_type": CrewMember.EmploymentType.PROJECT_EMPLOYEE,
+                "plumbing_area": "A",
+            },
+            secure=True,
+        )
+        self.assertEqual(create_resp.status_code, 302)
+        created = CrewMember.objects.get(full_name="Arturo Mendoza")
+        self.assertEqual(created.unit_id, self.unit_a.unit_id)
+        self.assertEqual(created.trade, CrewMember.Trade.PLUMBING)
+        self.assertEqual(created.maintenance_level, 3)
+        self.assertEqual(created.employment_type, CrewMember.EmploymentType.PROJECT_EMPLOYEE)
+        self.assertEqual(created.plumbing_area, "A")
+        self.assertEqual(created.status, CrewMember.Status.AVAILABLE)
+
+        # Edit crew member within own unit (switch to Carpentry -> plumbing_area normalized to None)
+        edit_url = reverse("crew:edit", kwargs={"crew_id": created.crew_id})
+        edit_resp = self.client.post(
+            edit_url,
+            data={
+                "full_name": "Arturo M. Mendoza",
+                "trade": CrewMember.Trade.CARPENTRY,
+                "maintenance_level": "4",
+                "employment_type": CrewMember.EmploymentType.REGULAR,
+                "plumbing_area": "A",
+                "status": CrewMember.Status.UNAVAILABLE,
+            },
+            secure=True,
+        )
+        self.assertEqual(edit_resp.status_code, 302)
+        created.refresh_from_db()
+        self.assertEqual(created.full_name, "Arturo M. Mendoza")
+        self.assertEqual(created.trade, CrewMember.Trade.CARPENTRY)
+        self.assertEqual(created.maintenance_level, 4)
+        self.assertEqual(created.employment_type, CrewMember.EmploymentType.REGULAR)
+        self.assertEqual(created.plumbing_area, "None")
+        self.assertEqual(created.status, CrewMember.Status.UNAVAILABLE)
+        self.assertEqual(created.unit_id, self.unit_a.unit_id)
+
+        # Remove unassigned crew member cleanly
+        remove_url = reverse("crew:remove", kwargs={"crew_id": created.crew_id})
+        remove_resp = self.client.post(remove_url, secure=True)
+        self.assertEqual(remove_resp.status_code, 302)
+        self.assertEqual(remove_resp["Location"], reverse("crew:dashboard"))
+        self.assertFalse(CrewMember.objects.filter(crew_id=created.crew_id).exists())
+
+    def test_tc038_removing_crew_assigned_to_open_task_is_refused_and_displays_task(self) -> None:
+        req = ServiceRequest.objects.create(
+            request_number="SR-2026-03801",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair auditorium podium frame.",
+            room_number="AUD1",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit_a,
+        )
+        open_task = Task.objects.create(
+            description="Auditorium podium frame repair",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.IN_PROGRESS,
+            request=req,
+        )
+        TaskAssignment.objects.create(task=open_task, crew=self.crew_a)
+
+        self._login(self.unit_a_staff)
+        remove_url = reverse("crew:remove", kwargs={"crew_id": self.crew_a.crew_id})
+        resp = self.client.post(remove_url, secure=True)
+
+        self.assertEqual(resp.status_code, 409)
+        body = resp.content.decode("utf-8")
+        self.assertIn(f"Task #{open_task.task_id}", body)
+        self.assertIn(req.request_number, body)
+        self.assertIn(open_task.description, body)
+        self.assertTrue(CrewMember.objects.filter(crew_id=self.crew_a.crew_id).exists())
+
+    def test_tc038_vpa_and_cross_unit_staff_are_excluded_from_crew_crud(self) -> None:
+        edit_a_url = reverse("crew:edit", kwargs={"crew_id": self.crew_a.crew_id})
+        remove_a_url = reverse("crew:remove", kwargs={"crew_id": self.crew_a.crew_id})
+
+        # VPA excluded from CrewMember CRUD (BR-004)
+        self._login(self.vpa, self.vpa_passcode)
+        self.assertEqual(self.client.get(self.create_url, secure=True).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                self.create_url,
+                data={
+                    "full_name": "VPA Blocked Crew",
+                    "trade": CrewMember.Trade.GENERAL,
+                    "maintenance_level": "2",
+                    "employment_type": CrewMember.EmploymentType.REGULAR,
+                    "plumbing_area": "None",
+                },
+                secure=True,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.get(edit_a_url, secure=True).status_code, 403)
+        self.assertEqual(self.client.post(remove_a_url, secure=True).status_code, 403)
+        self.assertTrue(CrewMember.objects.filter(crew_id=self.crew_a.crew_id).exists())
+
+        # Cross-unit staff (Unit B) blocked from editing or removing Unit A's crew
+        self._login(self.unit_b_staff)
+        self.assertEqual(self.client.get(edit_a_url, secure=True).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                edit_a_url,
+                data={
+                    "full_name": "Tampered Name",
+                    "trade": CrewMember.Trade.GENERAL,
+                    "maintenance_level": "1",
+                    "employment_type": CrewMember.EmploymentType.REGULAR,
+                    "plumbing_area": "None",
+                },
+                secure=True,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.post(remove_a_url, secure=True).status_code, 403)
+
+        self.crew_a.refresh_from_db()
+        self.assertEqual(self.crew_a.full_name, "Lito Navarro")
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.unit_b_staff,
+            ).exists()
+        )

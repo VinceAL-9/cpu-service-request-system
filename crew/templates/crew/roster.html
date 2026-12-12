@@ -12,6 +12,9 @@
             <h2 id="crew-roster-heading">Roster</h2>
             {% if page %}<p>Total: {{ page.total }} · Showing {{ page.items|length }}</p>{% endif %}
         </div>
+        {% if user_account.role == 'UnitStaff' %}
+        <a class="btn btn-gold btn-sm" href="{% url 'crew:create' %}">Add crew member</a>
+        {% endif %}
     </div>
 
     {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
