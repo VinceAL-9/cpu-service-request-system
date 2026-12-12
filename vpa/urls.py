@@ -21,6 +21,7 @@ urlpatterns = [
         name="over_budget_decline",
     ),
     path("units/register/", views.unit_register_view, name="unit_register"),
+    path("units/<int:unit_id>/", views.vpa_unit_view, name="unit_view"),
     path(
         "overtime/<int:task_id>/approve/",
         views.overtime_approve_view,

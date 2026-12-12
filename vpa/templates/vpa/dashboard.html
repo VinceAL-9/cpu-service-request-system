@@ -151,15 +151,17 @@
                         <th scope="col">Supervisor</th>
                         <th scope="col">Secretary</th>
                         <th scope="col" class="num">Budget limit</th>
+                        <th scope="col" class="end">View</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for unit in units %}
                     <tr>
-                        <td class="wrap"><div class="cell-main">{{ unit.name }}</div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
+                        <td class="wrap"><div class="cell-main"><a class="id-link" href="{% url 'vpa:unit_view' unit.unit_id %}">{{ unit.name }}</a></div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
                         <td class="muted" data-label="Supervisor">{{ unit.supervisor.full_name }}</td>
                         <td class="muted" data-label="Secretary">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
                         <td class="num" data-label="Budget limit">₱{{ unit.budget_limit|floatformat:"2g" }}</td>
+                        <td class="end" data-label="View"><a class="btn btn-outline btn-sm" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a></td>
                     </tr>
                     {% endfor %}
                 </tbody>

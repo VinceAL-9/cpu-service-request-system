@@ -1,15 +1,16 @@
 """VPA domain services: 20-character passcode login, cooldown enforcement, and unit registration (AS-09, DR-001 to DR-003, DR-078 to DR-081, FR-004)."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import logging
 import math
+from typing import TypedDict
 
 from django.conf import settings
 from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import QuerySet
+from django.db.models import F, QuerySet
 from django.utils import timezone
 
 from core.approvals import (
@@ -275,6 +276,225 @@ def get_eligible_unit_staff() -> QuerySet[UserAccount]:
 def list_registered_units() -> QuerySet[Unit]:
     """Return all registered service units with related supervisor and secretary loaded."""
     return Unit.objects.select_related("supervisor", "secretary").order_by("name", "unit_id")
+
+
+VPA_REQUEST_STATUS_ORDER: tuple[str, ...] = (
+    ServiceRequest.Status.SUBMITTED,
+    ServiceRequest.Status.FOR_VPA_APPROVAL,
+    ServiceRequest.Status.PROCESSED,
+    ServiceRequest.Status.DECLINED,
+)
+VPA_TASK_STATUS_ORDER: tuple[str, ...] = (
+    Task.Status.PENDING,
+    Task.Status.AWAITING_APPROVAL,
+    Task.Status.IN_PROGRESS,
+    Task.Status.FINISHED,
+    Task.Status.CONFIRMED,
+    Task.Status.DISCARDED,
+)
+
+
+class UnitViewRequestRow(TypedDict):
+    """Non-PII projection of a ServiceRequest for the VPA Unit View (FR-007, NFR-008)."""
+
+    request_id: int
+    request_number: str
+    job_type: str
+    work_category: str
+    other_category_text: str
+    details: str
+    room_number: str
+    source: str
+    is_emergency: bool
+    status: str
+    submitted_at: datetime
+    decline_reason: str
+    office_name: str
+    building_name: str
+    task_priority_level: int | None
+    task_status: str | None
+
+
+class UnitViewTaskRow(TypedDict):
+    """Non-PII projection of a Task for the VPA Unit View (FR-007, NFR-008)."""
+
+    task_id: int
+    request_number: str
+    description: str
+    urgency: str
+    cost_class: str
+    priority_level: int
+    estimated_total_cost: Decimal
+    materials: str
+    planned_start: date
+    planned_end: date
+    actual_start: datetime | None
+    actual_finish: date | None
+    status: str
+    overtime_status: str
+    satisfaction_rating: str
+    confirmed_at: date | None
+
+
+class UnitRequestStatusGroup(TypedDict):
+    status: str
+    requests: list[UnitViewRequestRow]
+
+
+class UnitTaskStatusGroup(TypedDict):
+    status: str
+    tasks: list[UnitViewTaskRow]
+
+
+class StatusCountItem(TypedDict):
+    status: str
+    count: int
+
+
+class UnitViewData(TypedDict):
+    unit: Unit
+    total_requests: int
+    total_tasks: int
+    request_status_counts: list[StatusCountItem]
+    task_status_counts: list[StatusCountItem]
+    request_groups: list[UnitRequestStatusGroup]
+    task_groups: list[UnitTaskStatusGroup]
+
+
+def get_vpa_unit_view_data(unit_id: int) -> UnitViewData | None:
+    """Fetch a unit's requests and tasks grouped by status and priority without requester or crew PII (FR-007, UC-07, NFR-008)."""
+    unit = Unit.objects.select_related("supervisor", "secretary").filter(unit_id=unit_id).first()
+    if unit is None:
+        return None
+
+    # Strictly project non-PII columns: never select requester, caller_name, or crew assignments.
+    raw_requests = list(
+        ServiceRequest.objects.filter(unit_id=unit.unit_id)
+        .values(
+            "request_id",
+            "request_number",
+            "job_type",
+            "work_category",
+            "other_category_text",
+            "details",
+            "room_number",
+            "source",
+            "is_emergency",
+            "status",
+            "submitted_at",
+            "decline_reason",
+            "office__name",
+            "building__name",
+            "task__priority_level",
+            "task__status",
+        )
+        .order_by(
+            F("task__priority_level").desc(nulls_last=True),
+            "-submitted_at",
+            "-request_id",
+        )
+    )
+
+    requests_by_status: dict[str, list[UnitViewRequestRow]] = {
+        status: [] for status in VPA_REQUEST_STATUS_ORDER
+    }
+    for row in raw_requests:
+        projected_request: UnitViewRequestRow = {
+            "request_id": row["request_id"],
+            "request_number": row["request_number"],
+            "job_type": row["job_type"],
+            "work_category": row["work_category"],
+            "other_category_text": row["other_category_text"],
+            "details": row["details"],
+            "room_number": row["room_number"],
+            "source": row["source"],
+            "is_emergency": row["is_emergency"],
+            "status": row["status"],
+            "submitted_at": row["submitted_at"],
+            "decline_reason": row["decline_reason"],
+            "office_name": row["office__name"],
+            "building_name": row["building__name"],
+            "task_priority_level": row["task__priority_level"],
+            "task_status": row["task__status"],
+        }
+        requests_by_status.setdefault(row["status"], []).append(projected_request)
+
+    raw_tasks = list(
+        Task.objects.filter(request__unit_id=unit.unit_id)
+        .values(
+            "task_id",
+            "request__request_number",
+            "description",
+            "urgency",
+            "cost_class",
+            "priority_level",
+            "estimated_total_cost",
+            "materials",
+            "planned_start",
+            "planned_end",
+            "actual_start",
+            "actual_finish",
+            "status",
+            "overtime_status",
+            "satisfaction_rating",
+            "confirmed_at",
+        )
+        .order_by("-priority_level", "planned_start", "task_id")
+    )
+
+    tasks_by_status: dict[str, list[UnitViewTaskRow]] = {
+        status: [] for status in VPA_TASK_STATUS_ORDER
+    }
+    for row in raw_tasks:
+        projected_task: UnitViewTaskRow = {
+            "task_id": row["task_id"],
+            "request_number": row["request__request_number"],
+            "description": row["description"],
+            "urgency": row["urgency"],
+            "cost_class": row["cost_class"],
+            "priority_level": row["priority_level"],
+            "estimated_total_cost": row["estimated_total_cost"],
+            "materials": row["materials"],
+            "planned_start": row["planned_start"],
+            "planned_end": row["planned_end"],
+            "actual_start": row["actual_start"],
+            "actual_finish": row["actual_finish"],
+            "status": row["status"],
+            "overtime_status": row["overtime_status"],
+            "satisfaction_rating": row["satisfaction_rating"],
+            "confirmed_at": row["confirmed_at"],
+        }
+        tasks_by_status.setdefault(row["status"], []).append(projected_task)
+
+    request_status_counts: list[StatusCountItem] = [
+        {"status": status, "count": len(requests_by_status[status])}
+        for status in VPA_REQUEST_STATUS_ORDER
+    ]
+    task_status_counts: list[StatusCountItem] = [
+        {"status": status, "count": len(tasks_by_status[status])}
+        for status in VPA_TASK_STATUS_ORDER
+    ]
+
+    request_groups: list[UnitRequestStatusGroup] = [
+        {"status": status, "requests": requests_by_status[status]}
+        for status in VPA_REQUEST_STATUS_ORDER
+        if requests_by_status[status]
+    ]
+    task_groups: list[UnitTaskStatusGroup] = [
+        {"status": status, "tasks": tasks_by_status[status]}
+        for status in VPA_TASK_STATUS_ORDER
+        if tasks_by_status[status]
+    ]
+
+    return {
+        "unit": unit,
+        "total_requests": len(raw_requests),
+        "total_tasks": len(raw_tasks),
+        "request_status_counts": request_status_counts,
+        "task_status_counts": task_status_counts,
+        "request_groups": request_groups,
+        "task_groups": task_groups,
+    }
 
 
 def _is_eligible_unit_staff(account: UserAccount | None) -> bool:

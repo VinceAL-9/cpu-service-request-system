@@ -33,6 +33,7 @@ from vpa.services import (
     approve_requester_registration,
     authenticate_vpa_passcode,
     decline_over_budget_request,
+    get_vpa_unit_view_data,
     handle_overtime_decision,
     list_held_requests,
     list_overtime_tasks_for_vpa,
@@ -133,6 +134,30 @@ def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-001: VPA role landing screen showing registered units and pending requester registrations."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return _render_vpa_dashboard(request, user=user)
+
+
+@require_GET
+@role_required(UserAccount.Role.VPA)
+def vpa_unit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
+    """IF-001 / FR-007 / UC-07 / BR-002: VPA Unit View listing requests and tasks by status and priority without PII."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    unit_view_data = get_vpa_unit_view_data(unit_id)
+    if unit_view_data is None:
+        return plain_text_response("Service unit not found.", status=404, never_cache=True)
+
+    response = render(
+        request,
+        "vpa/unit_view.html",
+        {
+            "interface_id": "IF-001",
+            "user_account": user,
+            "units": list_registered_units(),
+            **unit_view_data,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
 
 
 def _render_vpa_approvals(

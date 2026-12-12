@@ -43,6 +43,7 @@ from vpa.services import (
     OverBudgetDeclineError,
     approve_over_budget_request,
     decline_over_budget_request,
+    get_vpa_unit_view_data,
 )
 
 
@@ -1923,3 +1924,311 @@ class VPAOverBudgetApprovalTC005Tests(TestCase):
 
         # Re-approving an already-processed request returns 409 Conflict
         self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAUnitViewTC007Tests(TestCase):
+    """TC-007: VPA Unit View grouped by status and priority without requester or crew PII (FR-007, UC-07, BR-002, NFR-008)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!UnitView007"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Arts and Sciences")
+        self.building = Building.objects.create(name="Franklin Hall")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc007",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc007",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="sec_tc007",
+            full_name="Liza Villanueva",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.empty_unit = Unit.objects.create(
+            name="Campus Grounds Unit",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Grounds form.",
+            supervisor=self.supervisor,
+        )
+        self.other_unit = Unit.objects.create(
+            name="Campus Security Unit",
+            budget_limit=Decimal("75000.00"),
+            request_form_details="Security form.",
+            supervisor=self.supervisor,
+        )
+
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-PRIV-007",
+            full_name="Prof. Confidential Requester",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Private Affiliation Text",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew_member = CrewMember.objects.create(
+            full_name="Confidential Crew Worker",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            unit=self.unit,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.vpa_dashboard_url = reverse("vpa:dashboard")
+        self.unit_view_url = reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id})
+        self.empty_unit_view_url = reverse(
+            "vpa:unit_view",
+            kwargs={"unit_id": self.empty_unit.unit_id},
+        )
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc007_vpa_unit_view_lists_requests_and_tasks_by_status_and_priority_without_pii(self) -> None:
+        req_low = ServiceRequest.objects.create(
+            request_number="SR-2026-00701",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Tighten loose wooden cabinet latch in room 101.",
+            room_number="101",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        task_low = Task.objects.create(
+            description="Low priority cabinet latch fix",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 14),
+            status=Task.Status.PENDING,
+            request=req_low,
+        )
+        TaskAssignment.objects.create(task=task_low, crew=self.crew_member)
+
+        req_high = ServiceRequest.objects.create(
+            request_number="SR-2026-00702",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Emergency burst water pipe in ground floor hallway.",
+            room_number="102",
+            source=ServiceRequest.Source.PHONE,
+            is_emergency=True,
+            caller_name="Confidential Phone Caller",
+            caller_department="Chemistry Dept",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="High priority burst pipe replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("45000.00"),
+            planned_start=date(2026, 12, 15),
+            planned_end=date(2026, 12, 16),
+            status=Task.Status.PENDING,
+            request=req_high,
+        )
+
+        req_declined = ServiceRequest.objects.create(
+            request_number="SR-2026-00703",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.OTHERS,
+            other_category_text="Full wall reconfiguration",
+            details="Reconfigure office walls across second floor.",
+            room_number="201",
+            status=ServiceRequest.Status.DECLINED,
+            decline_reason="Deferred to next budget cycle.",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Discarded wall reconfiguration",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=2,
+            estimated_total_cost=Decimal("220000.00"),
+            planned_start=date(2026, 12, 18),
+            planned_end=date(2026, 12, 20),
+            status=Task.Status.DISCARDED,
+            request=req_declined,
+        )
+
+        # Record belonging to another unit must not appear in self.unit's view
+        other_req = ServiceRequest.objects.create(
+            request_number="SR-2026-00799",
+            job_type=ServiceRequest.JobType.REPAINTING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Unrelated security unit request.",
+            room_number="G1",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.other_unit,
+        )
+        Task.objects.create(
+            description="Other unit repainting task",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("3000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.PENDING,
+            request=other_req,
+        )
+
+        # Service-level projection check: no requester/crew PII keys or values
+        data = get_vpa_unit_view_data(self.unit.unit_id)
+        self.assertIsNotNone(data)
+        assert data is not None
+        self.assertEqual(data["total_requests"], 3)
+        self.assertEqual(data["total_tasks"], 3)
+        pending_group = next(g for g in data["task_groups"] if g["status"] == Task.Status.PENDING)
+        self.assertEqual(
+            [t["priority_level"] for t in pending_group["tasks"]],
+            [4, 1],
+        )
+        for group in data["request_groups"]:
+            for row in group["requests"]:
+                self.assertNotIn("requester", row)
+                self.assertNotIn("requester_id", row)
+                self.assertNotIn("caller_name", row)
+        for group in data["task_groups"]:
+            for row in group["tasks"]:
+                self.assertNotIn("crew", row)
+                self.assertNotIn("assignments", row)
+
+        self._login_as_vpa()
+        dash_resp = self.client.get(self.vpa_dashboard_url, secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertContains(dash_resp, self.unit_view_url)
+
+        resp = self.client.get(self.unit_view_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+
+        # All records for self.unit appear and higher priority precedes lower priority
+        for expected in (
+            "SR-2026-00701",
+            "SR-2026-00702",
+            "SR-2026-00703",
+            "High priority burst pipe replacement",
+            "Low priority cabinet latch fix",
+            "Discarded wall reconfiguration",
+            "Deferred to next budget cycle.",
+        ):
+            self.assertIn(expected, body)
+        self.assertLess(
+            body.index("High priority burst pipe replacement"),
+            body.index("Low priority cabinet latch fix"),
+        )
+
+        # Other unit's records are excluded
+        self.assertNotIn("SR-2026-00799", body)
+        self.assertNotIn("Other unit repainting task", body)
+
+        # Zero requester or crew PII exposed (FR-007, NFR-008)
+        for pii in (
+            self.requester.full_name,
+            self.requester.login_id,
+            self.requester.affiliation,
+            "Confidential Phone Caller",
+            self.crew_member.full_name,
+        ):
+            self.assertNotIn(pii, body)
+
+    def test_tc007_empty_unit_renders_empty_state_without_errors(self) -> None:
+        self._login_as_vpa()
+        resp = self.client.get(self.empty_unit_view_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, self.empty_unit.name)
+        self.assertContains(resp, "No service requests for this unit")
+        self.assertContains(resp, "No tasks for this unit")
+
+    def test_tc007_br002_role_guards_method_guard_and_not_found(self) -> None:
+        # Unauthenticated redirects to login
+        anon_resp = self.client.get(self.unit_view_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        # Non-VPA roles (even Unit Staff of the same unit) receive 403 "Access denied." (BR-002)
+        for actor in (self.requester, self.secretary):
+            with self.subTest(role=actor.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.login_url,
+                    data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+                    secure=True,
+                )
+                forbidden = self.client.get(self.unit_view_url, secure=True)
+                self.assertEqual(forbidden.status_code, 403)
+                self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                        user=actor,
+                    ).exists()
+                )
+
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+
+        # Non-existent unit returns 404
+        missing_url = reverse("vpa:unit_view", kwargs={"unit_id": 999999})
+        self.assertEqual(self.client.get(missing_url, secure=True).status_code, 404)
+
+        # POST not allowed (405)
+        self.assertEqual(self.client.post(self.unit_view_url, secure=True).status_code, 405)

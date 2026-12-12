@@ -1,0 +1,171 @@
+{% extends "vpa/base.html" %}
+
+{% block title %}{{ unit.name }} — Unit View — {{ interface_id }}{% endblock %}
+
+{% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}{{ unit.name }}{% endblock %}
+{% block subheading %}<p>Unit View — requests and tasks grouped by status and priority. Budget limit: ₱{{ unit.budget_limit|floatformat:"2g" }}.</p>{% endblock %}
+{% block actions %}
+<a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+<nav class="tally" aria-label="Unit summary">
+    <a class="tally-item" href="#unit-requests">
+        <span class="tally-k">Service requests</span>
+        <span class="tally-v">{{ total_requests }}</span>
+    </a>
+    <a class="tally-item" href="#unit-tasks">
+        <span class="tally-k">Tasks</span>
+        <span class="tally-v">{{ total_tasks }}</span>
+    </a>
+    <div class="tally-item">
+        <span class="tally-k">Budget limit</span>
+        <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+    </div>
+</nav>
+
+<section class="panel glass" aria-labelledby="status-counts-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="status-counts-heading">Status breakdown</h2>
+            <p>Counts by request and task status for {{ unit.name }}.</p>
+        </div>
+    </div>
+    <dl class="facts">
+        {% for item in request_status_counts %}
+        <div>
+            <dt>Requests · {{ item.status }}</dt>
+            <dd><span class="status st-{{ item.status|slugify }}">{{ item.count }}</span></dd>
+        </div>
+        {% endfor %}
+        {% for item in task_status_counts %}
+        <div>
+            <dt>Tasks · {{ item.status }}</dt>
+            <dd><span class="status st-{{ item.status|slugify }}">{{ item.count }}</span></dd>
+        </div>
+        {% endfor %}
+    </dl>
+</section>
+
+<section class="panel glass" id="unit-requests" aria-labelledby="unit-requests-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="unit-requests-heading">Service requests</h2>
+            <p>Grouped by status and ordered by linked task priority and submission date.</p>
+        </div>
+        <span class="muted">{{ total_requests }} request{{ total_requests|pluralize }}</span>
+    </div>
+    {% if request_groups %}
+    {% for group in request_groups %}
+    <div class="panel-head">
+        <h3 id="vpa-request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
+    </div>
+    <div class="table-scroll">
+        <table class="data stack" aria-labelledby="vpa-request-group-{{ forloop.counter }}">
+            <thead>
+                <tr>
+                    <th scope="col">Request</th>
+                    <th scope="col">Priority</th>
+                    <th scope="col">Job &amp; category</th>
+                    <th scope="col">Location</th>
+                    <th scope="col">Details</th>
+                    <th scope="col">Submitted</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for req in group.requests %}
+                <tr>
+                    <td>
+                        <div class="cell-main">{{ req.request_number }}</div>
+                        {% if req.is_emergency %}<div class="cell-sub"><span class="flag-emergency">Emergency</span></div>{% endif %}
+                    </td>
+                    <td data-label="Priority">
+                        {% if req.task_priority_level %}
+                        <span class="status {% if req.task_priority_level == 4 %}st-declined{% elif req.task_priority_level == 3 %}st-pending{% else %}st-submitted{% endif %}">Priority {{ req.task_priority_level }}</span>
+                        {% else %}
+                        <span class="muted">—</span>
+                        {% endif %}
+                    </td>
+                    <td data-label="Job &amp; category">
+                        <div class="cell-main">{{ req.job_type }}</div>
+                        <div class="cell-sub">{% if req.work_category == "Others" and req.other_category_text %}{{ req.other_category_text }}{% else %}{{ req.work_category }}{% endif %}</div>
+                    </td>
+                    <td class="wrap" data-label="Location">
+                        <div class="cell-main">{{ req.building_name }}, Room {{ req.room_number }}</div>
+                        <div class="cell-sub">{{ req.office_name }}</div>
+                    </td>
+                    <td class="wrap" data-label="Details">
+                        <div>{{ req.details }}</div>
+                        {% if req.decline_reason %}<div class="cell-sub">Decline reason: {{ req.decline_reason }}</div>{% endif %}
+                    </td>
+                    <td class="muted" data-label="Submitted">{{ req.submitted_at|date:"Y-m-d" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="empty">
+        <strong>No service requests for this unit</strong>
+        <p>This unit currently has no service request records.</p>
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel glass" id="unit-tasks" aria-labelledby="unit-tasks-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="unit-tasks-heading">Tasks</h2>
+            <p>Grouped by status and ordered by priority level and planned start date.</p>
+        </div>
+        <span class="muted">{{ total_tasks }} task{{ total_tasks|pluralize }}</span>
+    </div>
+    {% if task_groups %}
+    {% for group in task_groups %}
+    <div class="panel-head">
+        <h3 id="vpa-task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
+    </div>
+    <div class="table-scroll">
+        <table class="data stack" aria-labelledby="vpa-task-group-{{ forloop.counter }}">
+            <thead>
+                <tr>
+                    <th scope="col">Priority</th>
+                    <th scope="col">Task</th>
+                    <th scope="col">Request</th>
+                    <th scope="col">Urgency &amp; cost</th>
+                    <th scope="col" class="num">Estimated cost (PHP)</th>
+                    <th scope="col">Planned dates</th>
+                    <th scope="col">Overtime</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in group.tasks %}
+                <tr>
+                    <td data-label="Priority">
+                        <span class="status {% if task.priority_level == 4 %}st-declined{% elif task.priority_level == 3 %}st-pending{% else %}st-submitted{% endif %}">Priority {{ task.priority_level }}</span>
+                    </td>
+                    <td class="wrap" data-label="Task">
+                        <div class="cell-main">Task #{{ task.task_id }}</div>
+                        <div class="cell-sub">{{ task.description }}</div>
+                    </td>
+                    <td data-label="Request">{{ task.request_number }}</td>
+                    <td data-label="Urgency &amp; cost">{{ task.urgency }} · {{ task.cost_class }}</td>
+                    <td class="num" data-label="Estimated cost (PHP)">{{ task.estimated_total_cost|floatformat:"2g" }}</td>
+                    <td class="muted" data-label="Planned dates">{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</td>
+                    <td data-label="Overtime"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="empty">
+        <strong>No tasks for this unit</strong>
+        <p>This unit currently has no task records.</p>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
