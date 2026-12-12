@@ -2250,3 +2250,248 @@ class LoginCooldownSecurityNFR010TC169Tests(TestCase):
                 secure=True,
             )
         self.assertEqual(other_ok.status_code, 302)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RBACAndIDORSecurityNFR011TC170Tests(TestCase):
+    """TC-170 / NFR-011: 100% blocking of cross-role URL tampering (FR-001), cross-requester IDOR (FR-018), and cross-unit IDOR, with Denied access audit logging (DR-051)."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!RbacIdor20!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc170",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_a_staff = UserAccount.objects.create(
+            login_id="sup_a_tc170",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_b_staff = UserAccount.objects.create(
+            login_id="sup_b_tc170",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_a = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS form.",
+            supervisor=self.unit_a_staff,
+        )
+        self.unit_a_staff.unit = self.unit_a
+        self.unit_a_staff.save(update_fields=["unit"])
+
+        self.unit_b = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.unit_b_staff,
+        )
+        self.unit_b_staff.unit = self.unit_b
+        self.unit_b_staff.save(update_fields=["unit"])
+
+        self.requester_a = UserAccount.objects.create(
+            login_id="req_a_tc170",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.requester_b = UserAccount.objects.create(
+            login_id="req_b_tc170",
+            full_name="Prof. Luisa Torres",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.pending_requester = UserAccount.objects.create(
+            login_id="req_pend_tc170",
+            full_name="Prof. Pending User",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew_a = CrewMember.objects.create(
+            full_name="Lito Navarro",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit_a,
+        )
+        self.req_a = ServiceRequest.objects.create(
+            request_number="SR-2026-17001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair laboratory main sink valve.",
+            room_number="EB401",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester_a,
+            office=self.office,
+            building=self.building,
+            unit=self.unit_a,
+        )
+        self.task_a = Task.objects.create(
+            description="Repair laboratory main sink valve",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.FINISHED,
+            actual_finish=date(2026, 12, 15),
+            request=self.req_a,
+        )
+        self.login_url = reverse("core:login")
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def _assert_blocked_and_audited(
+        self,
+        *,
+        actor: UserAccount,
+        method: str,
+        url: str,
+    ) -> None:
+        before = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+            user=actor,
+        ).count()
+        if method == "GET":
+            resp = self.client.get(url, secure=True)
+        else:
+            resp = self.client.post(url, data={}, secure=True)
+        self.assertEqual(resp.status_code, 403, f"Expected 403 for {actor.role} {method} {url}")
+        after = AuditLogEntry.objects.filter(
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+            user=actor,
+        ).count()
+        self.assertEqual(
+            after,
+            before + 1,
+            f"Expected Denied access audit log for {actor.role} {method} {url}",
+        )
+
+    def test_tc170_cross_role_url_tampering_100_percent_blocked_and_audited(self) -> None:
+        vpa_endpoints = (
+            ("GET", reverse("vpa:dashboard")),
+            ("GET", reverse("vpa:approvals")),
+            ("GET", reverse("vpa:unit_view", kwargs={"unit_id": self.unit_a.unit_id})),
+            ("GET", reverse("vpa:unit_register")),
+            ("POST", reverse("vpa:over_budget_approve", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("vpa:over_budget_decline", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("vpa:overtime_approve", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("vpa:overtime_decline", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("vpa:requester_approve", kwargs={"user_id": self.pending_requester.user_id})),
+            ("POST", reverse("vpa:requester_reject", kwargs={"user_id": self.pending_requester.user_id})),
+        )
+        unit_endpoints = (
+            ("GET", reverse("unit:dashboard")),
+            ("GET", reverse("unit:phone_request_encode")),
+            ("GET", reverse("unit:task_convert", kwargs={"request_id": self.req_a.request_id})),
+            ("GET", reverse("unit:task_reschedule", kwargs={"task_id": self.task_a.task_id})),
+            ("GET", reverse("unit:task_assign_crew", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("unit:task_start", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("unit:task_finish", kwargs={"task_id": self.task_a.task_id})),
+            ("GET", reverse("unit:task_priority_override", kwargs={"task_id": self.task_a.task_id})),
+        )
+        crew_crud_endpoints = (
+            ("GET", reverse("crew:create")),
+            ("GET", reverse("crew:edit", kwargs={"crew_id": self.crew_a.crew_id})),
+            ("POST", reverse("crew:remove", kwargs={"crew_id": self.crew_a.crew_id})),
+        )
+        requester_endpoints = (
+            ("GET", reverse("requester:dashboard")),
+            ("GET", reverse("requester:request_create")),
+            ("GET", reverse("requester:request_detail", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("requester:task_confirm", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("requester:task_deny", kwargs={"request_id": self.req_a.request_id})),
+        )
+
+        # Requester cannot access VPA, Unit, or Crew screens
+        self._login(self.requester_a, self.req_passcode)
+        for method, url in (
+            *vpa_endpoints,
+            *unit_endpoints,
+            *crew_crud_endpoints,
+            ("GET", reverse("crew:dashboard")),
+            ("GET", reverse("crew:detail", kwargs={"crew_id": self.crew_a.crew_id})),
+        ):
+            self._assert_blocked_and_audited(actor=self.requester_a, method=method, url=url)
+
+        # Unit Staff cannot access VPA or Requester screens
+        self._login(self.unit_a_staff, self.staff_passcode)
+        for method, url in (*vpa_endpoints, *requester_endpoints):
+            self._assert_blocked_and_audited(actor=self.unit_a_staff, method=method, url=url)
+
+        # VPA cannot access Unit, Requester, or Crew CRUD screens
+        self._login(self.vpa, self.vpa_passcode)
+        for method, url in (*unit_endpoints, *requester_endpoints, *crew_crud_endpoints):
+            self._assert_blocked_and_audited(actor=self.vpa, method=method, url=url)
+
+    def test_tc170_cross_requester_and_cross_unit_idor_100_percent_blocked_and_audited(self) -> None:
+        # Cross-requester IDOR: Requester B cannot inspect, confirm, or deny Requester A's request
+        self._login(self.requester_b, self.req_passcode)
+        for method, url in (
+            ("GET", reverse("requester:request_detail", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("requester:task_confirm", kwargs={"request_id": self.req_a.request_id})),
+            ("POST", reverse("requester:task_deny", kwargs={"request_id": self.req_a.request_id})),
+        ):
+            self._assert_blocked_and_audited(actor=self.requester_b, method=method, url=url)
+
+        self.task_a.refresh_from_db()
+        self.assertEqual(self.task_a.status, Task.Status.FINISHED)
+
+        # Cross-unit IDOR: Unit B Staff cannot access or mutate Unit A's requests, tasks, or crew
+        self._login(self.unit_b_staff, self.staff_passcode)
+        for method, url in (
+            ("GET", reverse("unit:task_convert", kwargs={"request_id": self.req_a.request_id})),
+            ("GET", reverse("unit:task_reschedule", kwargs={"task_id": self.task_a.task_id})),
+            ("GET", reverse("unit:task_assign_crew", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("unit:task_start", kwargs={"task_id": self.task_a.task_id})),
+            ("POST", reverse("unit:task_finish", kwargs={"task_id": self.task_a.task_id})),
+            ("GET", reverse("unit:task_priority_override", kwargs={"task_id": self.task_a.task_id})),
+            ("GET", reverse("crew:detail", kwargs={"crew_id": self.crew_a.crew_id})),
+            ("GET", reverse("crew:edit", kwargs={"crew_id": self.crew_a.crew_id})),
+            ("POST", reverse("crew:remove", kwargs={"crew_id": self.crew_a.crew_id})),
+        ):
+            self._assert_blocked_and_audited(actor=self.unit_b_staff, method=method, url=url)
+
+        self.assertTrue(CrewMember.objects.filter(crew_id=self.crew_a.crew_id).exists())

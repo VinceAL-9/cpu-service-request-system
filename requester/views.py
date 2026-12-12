@@ -198,11 +198,16 @@ def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
 
         for field_name, msg in exc.field_errors.items():
             form.add_error(field_name if field_name in form.fields else None, msg)
-        service_request = get_requester_service_request(
-            user,
-            request_id=request_id,
-            path=request.path,
-        )
+        try:
+            service_request = get_requester_service_request(
+                user,
+                request_id=request_id,
+                path=request.path,
+            )
+        except ServiceRequestAccessError as access_exc:
+            if access_exc.error_code == "forbidden":
+                return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+            return plain_text_response(access_exc.message, status=404, never_cache=True)
         status_map = {
             "invalid_rating": 400,
             "feedback_too_long": 400,
@@ -249,11 +254,16 @@ def task_deny_view(request: HttpRequest, request_id: int) -> HttpResponse:
 
         for field_name, msg in exc.field_errors.items():
             form.add_error(field_name if field_name in form.fields else None, msg)
-        service_request = get_requester_service_request(
-            user,
-            request_id=request_id,
-            path=request.path,
-        )
+        try:
+            service_request = get_requester_service_request(
+                user,
+                request_id=request_id,
+                path=request.path,
+            )
+        except ServiceRequestAccessError as access_exc:
+            if access_exc.error_code == "forbidden":
+                return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+            return plain_text_response(access_exc.message, status=404, never_cache=True)
         status_map = {
             "reason_required": 400,
             "reason_too_long": 400,
