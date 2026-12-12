@@ -58,7 +58,7 @@
                     <td class="num" data-label="Budget limit (PHP)">{% if req.unit %}{{ req.unit.budget_limit|floatformat:"2g" }}{% else %}—{% endif %}</td>
                     <td data-label="Status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span></td>
                     <td data-label="Decision">
-                        <div class="decision is-single">
+                        <div class="decision">
                             <form method="post" action="{% url 'vpa:over_budget_decline' req.request_id %}">
                                 {% csrf_token %}
                                 <label class="reason">
@@ -78,6 +78,10 @@
                                 {% if decline_error_request_id == req.request_id and error_message %}
                                 <p class="field-error" id="decline-error-{{ req.request_id }}" role="alert">{{ error_message }}</p>
                                 {% endif %}
+                            </form>
+                            <form method="post" action="{% url 'vpa:over_budget_approve' req.request_id %}">
+                                {% csrf_token %}
+                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
                             </form>
                         </div>
                     </td>

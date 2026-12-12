@@ -23,11 +23,13 @@ from vpa.forms import (
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
     UNIT_ALREADY_EXISTS_MESSAGE,
+    OverBudgetApprovalError,
     OverBudgetDeclineError,
     OvertimeDecisionError,
     RequesterApprovalError,
     RequesterRejectionError,
     UnitRegistrationError,
+    approve_over_budget_request,
     approve_requester_registration,
     authenticate_vpa_passcode,
     decline_over_budget_request,
@@ -168,6 +170,37 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
     """IF-001 / FR-008: VPA Approvals Screen listing FOR VPA APPROVAL items and overtime tasks."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return _render_vpa_approvals(request, user=user)
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def over_budget_approve_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-001 / FR-005 / UC-04: Approve a forwarded over-budget request-task and release it to Pending."""
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        service_request, task = approve_over_budget_request(
+            vpa_user=vpa_user,
+            request_id=request_id,
+        )
+    except OverBudgetApprovalError as exc:
+        status_map = {
+            "invalid_actor": 403,
+            "not_found": 404,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        return _render_vpa_approvals(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
+        request,
+        f"{service_request.request_number} (Task #{task.task_id}) approved and released to Pending.",
+    )
+    return redirect("vpa:approvals")
 
 
 @require_POST

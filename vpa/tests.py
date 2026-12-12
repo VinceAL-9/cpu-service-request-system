@@ -39,7 +39,9 @@ from vpa.services import (
     UNIT_BUDGET_DEFAULT,
     VPA_COOLDOWN_SECONDS,
     VPA_PASSCODE_LENGTH,
+    OverBudgetApprovalError,
     OverBudgetDeclineError,
+    approve_over_budget_request,
     decline_over_budget_request,
 )
 
@@ -1629,3 +1631,295 @@ class VPAOverBudgetDeclineTC003Tests(TestCase):
             ).status_code,
             409,
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAOverBudgetApprovalTC005Tests(TestCase):
+    """TC-005: VPA approves forwarded over-budget request-task (FR-005, UC-04, Figure 8.3, FR-042, IF-010)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Approve0005"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Education")
+        self.building = Building.objects.create(name="Weston Hall")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc005",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc005",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="sec_tc005",
+            full_name="Liza Villanueva",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+            secretary=self.secretary,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc005",
+            full_name="Prof. Private Requester Name",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-00501",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.REPLACEMENT,
+            details="Full roof waterproof replacement for Weston Hall wing.",
+            room_number="205",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Roof waterproof replacement",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("195000.00"),
+            planned_start=date(2026, 12, 15),
+            planned_end=date(2026, 12, 19),
+            status=Task.Status.AWAITING_APPROVAL,
+            overtime_status=Task.OvertimeStatus.NOT_NEEDED,
+            request=self.service_request,
+        )
+
+        self.vpa_login_url = reverse("vpa:login")
+        self.approvals_url = reverse("vpa:approvals")
+        self.approve_url = reverse(
+            "vpa:over_budget_approve",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.unit_dashboard_url = reverse("unit:dashboard")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as_vpa(self) -> None:
+        resp = self.client.post(
+            self.vpa_login_url,
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc005_vpa_approves_forwarded_request_task_audits_and_notifies_secretary(self) -> None:
+        self._login_as_vpa()
+
+        approvals_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(approvals_resp.status_code, 200)
+        self.assertContains(approvals_resp, self.approve_url)
+        self.assertNotIn(self.requester.full_name, approvals_resp.content.decode("utf-8"))
+
+        resp = self.client.post(
+            self.approve_url,
+            secure=True,
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.approvals_url)
+
+        self.service_request.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.service_request.status, ServiceRequest.Status.PROCESSED)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=self.service_request,
+            user=self.vpa,
+        )
+        self.assertEqual(
+            audit.old_value,
+            f"Request: {ServiceRequest.Status.FOR_VPA_APPROVAL}; Task: {Task.Status.AWAITING_APPROVAL}",
+        )
+        self.assertEqual(
+            audit.new_value,
+            f"Request: {ServiceRequest.Status.PROCESSED}; Task: {Task.Status.PENDING}",
+        )
+
+        notification = Notification.objects.get(
+            user=self.secretary,
+            request=self.service_request,
+        )
+        self.assertLessEqual(len(notification.message), 200)
+        self.assertIn(self.service_request.request_number, notification.message)
+        self.assertIn("Processed", notification.message)
+        self.assertIn("Pending", notification.message)
+
+        after_resp = self.client.get(self.approvals_url, secure=True)
+        self.assertEqual(after_resp.status_code, 200)
+        after_body = after_resp.content.decode("utf-8")
+        self.assertIn("No over-budget requests", after_body)
+        self.assertNotIn(self.approve_url, after_body)
+        self.assertNotIn(self.task.description, after_body)
+
+        # Unit Secretary sees the approval notification on IF-002 dashboard
+        self.client.post(self.logout_url, secure=True)
+        sec_login = self.client.post(
+            self.login_url,
+            data={"login_id": self.secretary.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(sec_login.status_code, 302)
+        unit_resp = self.client.get(self.unit_dashboard_url, secure=True)
+        self.assertEqual(unit_resp.status_code, 200)
+        self.assertContains(unit_resp, notification.message)
+
+    def test_tc005_save_failure_rolls_back_atomically_and_shows_exact_message(self) -> None:
+        self._login_as_vpa()
+
+        failure_targets = [
+            "vpa.services.Task.save",
+            "vpa.services.AuditLogEntry.objects.create",
+            "vpa.services.Notification.objects.create",
+        ]
+        for target in failure_targets:
+            with self.subTest(failure_target=target):
+                with patch(target, side_effect=DatabaseError("simulated DB failure")):
+                    resp = self.client.post(self.approve_url, secure=True)
+
+                self.assertEqual(resp.status_code, 500)
+                self.assertIn(APPROVAL_NOT_SAVED_MESSAGE, resp.content.decode("utf-8"))
+
+                self.service_request.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.FOR_VPA_APPROVAL,
+                )
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+                self.assertEqual(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.VPA_DECISION,
+                        request=self.service_request,
+                    ).count(),
+                    0,
+                )
+                self.assertEqual(Notification.objects.count(), 0)
+
+    def test_tc005_invalid_states_not_found_fallback_supervisor_and_role_guards(self) -> None:
+        # Unauthenticated POST redirects to login
+        anon_resp = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(anon_resp["Location"], self.login_url)
+
+        # Non-VPA roles receive 403 "Access denied." and records stay unchanged
+        for actor in (self.requester, self.secretary):
+            with self.subTest(role=actor.role):
+                self.client.post(self.logout_url, secure=True)
+                self.client.post(
+                    self.login_url,
+                    data={"login_id": actor.login_id, "passcode": self.staff_passcode},
+                    secure=True,
+                )
+                forbidden = self.client.post(self.approve_url, secure=True)
+                self.assertEqual(forbidden.status_code, 403)
+                self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                self.service_request.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(
+                    self.service_request.status,
+                    ServiceRequest.Status.FOR_VPA_APPROVAL,
+                )
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+
+        # Direct service guard for non-VPA actor
+        with self.assertRaises(OverBudgetApprovalError) as ctx:
+            approve_over_budget_request(
+                vpa_user=self.secretary,
+                request_id=self.service_request.request_id,
+            )
+        self.assertEqual(ctx.exception.error_code, "invalid_actor")
+
+        self.client.post(self.logout_url, secure=True)
+        self._login_as_vpa()
+
+        # GET not allowed (405)
+        self.assertEqual(self.client.get(self.approve_url, secure=True).status_code, 405)
+
+        # Missing request_id (404)
+        missing_url = reverse("vpa:over_budget_approve", kwargs={"request_id": 999999})
+        self.assertEqual(self.client.post(missing_url, secure=True).status_code, 404)
+
+        # Request without linked task (404)
+        no_task_req = ServiceRequest.objects.create(
+            request_number="SR-2026-00502",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Request without a converted task yet.",
+            room_number="105",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        no_task_url = reverse(
+            "vpa:over_budget_approve",
+            kwargs={"request_id": no_task_req.request_id},
+        )
+        self.assertEqual(self.client.post(no_task_url, secure=True).status_code, 404)
+
+        # Invalid task status -> 409 Conflict
+        self.task.status = Task.Status.PENDING
+        self.task.save(update_fields=["status"])
+        self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)
+
+        # Invalid request status -> 409 Conflict
+        self.task.status = Task.Status.AWAITING_APPROVAL
+        self.task.save(update_fields=["status"])
+        self.service_request.status = ServiceRequest.Status.SUBMITTED
+        self.service_request.save(update_fields=["status"])
+        self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)
+
+        # Unit with no secretary falls back to notifying active supervisor
+        self.service_request.status = ServiceRequest.Status.FOR_VPA_APPROVAL
+        self.service_request.save(update_fields=["status"])
+        self.unit.secretary = None
+        self.unit.save(update_fields=["secretary"])
+
+        ok_resp = self.client.post(self.approve_url, secure=True)
+        self.assertEqual(ok_resp.status_code, 302)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.supervisor,
+                request=self.service_request,
+            ).exists()
+        )
+
+        # Re-approving an already-processed request returns 409 Conflict
+        self.assertEqual(self.client.post(self.approve_url, secure=True).status_code, 409)

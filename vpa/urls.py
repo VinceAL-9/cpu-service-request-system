@@ -11,6 +11,11 @@ urlpatterns = [
     path("login/", views.vpa_login_view, name="login"),
     path("approvals/", views.vpa_approvals_view, name="approvals"),
     path(
+        "requests/<int:request_id>/approve/",
+        views.over_budget_approve_view,
+        name="over_budget_approve",
+    ),
+    path(
         "requests/<int:request_id>/decline/",
         views.over_budget_decline_view,
         name="over_budget_decline",

@@ -99,6 +99,15 @@ class OverBudgetDeclineError(Exception):
         self.message = message
 
 
+class OverBudgetApprovalError(Exception):
+    """Domain or persistence error raised when approving an over-budget request-task fails (FR-005)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
 @dataclass(frozen=True, slots=True)
 class VPAAuthResult:
     """Outcome of a VPA 20-character passcode authentication attempt."""
@@ -621,6 +630,137 @@ def decline_over_budget_request(
 
     logger.info(
         "Over-budget request declined by VPA",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "request_id": service_request.request_id,
+            "request_number": service_request.request_number,
+            "task_id": task.task_id,
+        },
+    )
+    return service_request, task
+
+
+def _format_over_budget_approval_notification(
+    *,
+    request_number: str,
+    task_id: int,
+) -> str:
+    """Format an over-budget approval notification within the 200-character DR-056 limit."""
+    return (
+        f"{request_number} (Task #{task_id}) Approved by VPA: "
+        f"Request Processed, Task Pending for crew assignment."
+    )[:200]
+
+
+def approve_over_budget_request(
+    *,
+    vpa_user: UserAccount,
+    request_id: int,
+) -> tuple[ServiceRequest, Task]:
+    """Atomically approve a forwarded over-budget request-task, audit, and notify Unit staff (FR-005, FR-042, IF-010)."""
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OverBudgetApprovalError(
+            "invalid_actor",
+            "Only an active VPA may approve an over-budget request.",
+        )
+
+    try:
+        with transaction.atomic():
+            # Lock ServiceRequest and Task separately without nullable outer joins for PostgreSQL compatibility.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise OverBudgetApprovalError(
+                    "not_found",
+                    "Forwarded over-budget request not found.",
+                )
+
+            task = (
+                Task.objects.select_for_update()
+                .filter(request_id=service_request.request_id)
+                .first()
+            )
+            if task is None:
+                raise OverBudgetApprovalError(
+                    "not_found",
+                    "Linked task for this request was not found.",
+                )
+
+            if (
+                service_request.status != ServiceRequest.Status.FOR_VPA_APPROVAL
+                or task.status != Task.Status.AWAITING_APPROVAL
+            ):
+                raise OverBudgetApprovalError(
+                    "invalid_state",
+                    "Request and linked task are not awaiting VPA approval.",
+                )
+
+            previous_request_status = service_request.status
+            previous_task_status = task.status
+
+            service_request.status = ServiceRequest.Status.PROCESSED
+            service_request.save(update_fields=["status"])
+
+            task.status = Task.Status.PENDING
+            task.save(update_fields=["status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=(
+                    f"Request: {previous_request_status}; "
+                    f"Task: {previous_task_status}"
+                ),
+                new_value=(
+                    f"Request: {ServiceRequest.Status.PROCESSED}; "
+                    f"Task: {Task.Status.PENDING}"
+                ),
+                reason=(
+                    f"VPA approved over-budget request {service_request.request_number} "
+                    f"(Task #{task.task_id})"
+                )[:300],
+                user=vpa_user,
+                request=service_request,
+            )
+
+            unit = (
+                Unit.objects.select_related("secretary", "supervisor")
+                .filter(unit_id=service_request.unit_id)
+                .first()
+                if service_request.unit_id is not None
+                else None
+            )
+            recipient = (
+                (unit.secretary if unit.secretary is not None else unit.supervisor)
+                if unit is not None
+                else None
+            )
+            if _is_eligible_unit_staff(recipient) and recipient is not None:
+                Notification.objects.create(
+                    message=_format_over_budget_approval_notification(
+                        request_number=service_request.request_number,
+                        task_id=task.task_id,
+                    ),
+                    user=recipient,
+                    request=service_request,
+                )
+    except OverBudgetApprovalError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to approve over-budget request",
+            extra={"vpa_user_id": vpa_user.user_id, "request_id": request_id},
+        )
+        raise OverBudgetApprovalError("save_failed", APPROVAL_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Over-budget request approved by VPA",
         extra={
             "vpa_user_id": vpa_user.user_id,
             "request_id": service_request.request_id,
