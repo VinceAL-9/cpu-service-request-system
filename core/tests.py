@@ -1009,3 +1009,362 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
                 request_id=self.service_request.request_id
             ).exists()
         )
+
+
+class TransactionalAuditLogTC042Tests(TestCase):
+    """TC-042: Atomic AuditLogEntry creation across all 5 operational actions and rollback on DB write failure (FR-042, BR-017, DR-051..DR-055, DR-073, DR-074, Figure 8.2)."""
+
+    def setUp(self) -> None:
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc042",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode("Vpa#2026!AuditTest20"),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc042",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode("UnitStaff#2026!"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc042",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode("Requester#2026!"),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew = CrewMember.objects.create(
+            full_name="Lito Navarro",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+        self._req_counter = 1
+
+    def _create_request_and_task(
+        self,
+        *,
+        req_status: str = ServiceRequest.Status.PROCESSED,
+        task_status: str = Task.Status.PENDING,
+        priority_level: int = 2,
+    ) -> tuple[ServiceRequest, Task]:
+        req = ServiceRequest.objects.create(
+            request_number=f"SR-2026-042{self._req_counter:02d}",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair laboratory main pipe connection.",
+            room_number="EB110",
+            status=req_status,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self._req_counter += 1
+        task = Task.objects.create(
+            description="Repair laboratory main pipe",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=priority_level,
+            estimated_total_cost=Decimal("5000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=task_status,
+            request=req,
+        )
+        return req, task
+
+    def _assert_audit_fields(
+        self,
+        entry: AuditLogEntry,
+        *,
+        actor: UserAccount,
+        action: str,
+        service_request: ServiceRequest,
+    ) -> None:
+        from core.audit import format_audit_timestamp
+
+        self.assertEqual(entry.user_id, actor.user_id)
+        self.assertEqual(entry.action, action)
+        self.assertEqual(entry.request_id, service_request.request_id)
+        self.assertTrue(entry.old_value)
+        self.assertTrue(entry.new_value)
+        self.assertIsNotNone(entry.logged_at)
+        self.assertRegex(
+            format_audit_timestamp(entry.logged_at),
+            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+        )
+
+    def test_tc042_all_five_audited_actions_record_complete_audit_entries(self) -> None:
+        from core.audit import run_audited_transaction
+        from unit.services import (
+            assign_available_crew_to_task,
+            mark_task_started,
+            reschedule_task_dates,
+        )
+        from vpa.services import approve_over_budget_request
+
+        # 1. STATUS_CHANGE
+        req_status, task_status = self._create_request_and_task()
+        mark_task_started(actor=self.unit_staff, task=task_status)
+        status_entry = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=req_status,
+        )
+        self._assert_audit_fields(
+            status_entry,
+            actor=self.unit_staff,
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            service_request=req_status,
+        )
+
+        # 2. CREW_ASSIGNMENT
+        req_crew, task_crew = self._create_request_and_task()
+        assign_available_crew_to_task(
+            actor=self.unit_staff,
+            task=task_crew,
+            crew_id=self.crew.crew_id,
+        )
+        crew_entry = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+            request=req_crew,
+        )
+        self._assert_audit_fields(
+            crew_entry,
+            actor=self.unit_staff,
+            action=AuditLogEntry.Action.CREW_ASSIGNMENT,
+            service_request=req_crew,
+        )
+
+        # 3. DATE_CHANGE
+        req_date, task_date = self._create_request_and_task()
+        date_reason = "Parts delivery shifted by one day."
+        reschedule_task_dates(
+            actor=self.unit_staff,
+            task=task_date,
+            planned_start=date(2026, 12, 16),
+            planned_end=date(2026, 12, 17),
+            reason=date_reason,
+        )
+        date_entry = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.DATE_CHANGE,
+            request=req_date,
+        )
+        self._assert_audit_fields(
+            date_entry,
+            actor=self.unit_staff,
+            action=AuditLogEntry.Action.DATE_CHANGE,
+            service_request=req_date,
+        )
+        self.assertEqual(date_entry.reason, date_reason)
+
+        # 4. PRIORITY_OVERRIDE
+        req_prio, task_prio = self._create_request_and_task(priority_level=2)
+        override_reason = "Safety hazard escalated by campus administration."
+
+        def _override() -> tuple[Task, str, str, ServiceRequest]:
+            old_val = f"Priority {task_prio.priority_level}"
+            task_prio.priority_level = 4
+            task_prio.save(update_fields=["priority_level"])
+            return task_prio, old_val, "Priority 4", req_prio
+
+        _, prio_entry = run_audited_transaction(
+            actor=self.unit_staff,
+            action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+            operation=_override,
+            reason=override_reason,
+        )
+        self._assert_audit_fields(
+            prio_entry,
+            actor=self.unit_staff,
+            action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+            service_request=req_prio,
+        )
+        self.assertEqual(prio_entry.reason, override_reason)
+
+        # 5. VPA_DECISION
+        req_vpa, task_vpa = self._create_request_and_task(
+            req_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+        )
+        approve_over_budget_request(
+            vpa_user=self.vpa,
+            request_id=req_vpa.request_id,
+        )
+        vpa_entry = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.VPA_DECISION,
+            request=req_vpa,
+        )
+        self._assert_audit_fields(
+            vpa_entry,
+            actor=self.vpa,
+            action=AuditLogEntry.Action.VPA_DECISION,
+            service_request=req_vpa,
+        )
+
+    def test_tc042_audit_db_write_failure_rolls_back_underlying_change_and_logs_error(self) -> None:
+        from core.audit import AuditWriteError, run_audited_transaction
+        from unit.services import (
+            CrewAssignmentError,
+            TaskRescheduleError,
+            TaskStartError,
+            assign_available_crew_to_task,
+            mark_task_started,
+            reschedule_task_dates,
+        )
+        from vpa.services import (
+            OverBudgetApprovalError,
+            approve_over_budget_request,
+        )
+
+        # 1. run_audited_transaction (PRIORITY_OVERRIDE) rolls back and logs error
+        req_p, task_p = self._create_request_and_task(priority_level=2)
+
+        def _override_fail() -> tuple[Task, str, str, ServiceRequest]:
+            task_p.priority_level = 4
+            task_p.save(update_fields=["priority_level"])
+            return task_p, "Priority 2", "Priority 4", req_p
+
+        with self.assertLogs("core.audit", level="ERROR"):
+            with patch(
+                "core.audit.AuditLogEntry.objects.create",
+                side_effect=DatabaseError("simulated audit write failure"),
+            ):
+                with self.assertRaises(AuditWriteError):
+                    run_audited_transaction(
+                        actor=self.unit_staff,
+                        action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+                        operation=_override_fail,
+                        reason="Emergency safety escalation",
+                    )
+        task_p.refresh_from_db()
+        self.assertEqual(task_p.priority_level, 2)
+        self.assertFalse(AuditLogEntry.objects.filter(request=req_p).exists())
+
+        # 2. STATUS_CHANGE rollback
+        req_s, task_s = self._create_request_and_task()
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            with self.assertRaises(TaskStartError):
+                mark_task_started(actor=self.unit_staff, task=task_s)
+        task_s.refresh_from_db()
+        self.assertEqual(task_s.status, Task.Status.PENDING)
+        self.assertIsNone(task_s.actual_start)
+
+        # 3. CREW_ASSIGNMENT rollback
+        req_c, task_c = self._create_request_and_task()
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            with self.assertRaises(CrewAssignmentError):
+                assign_available_crew_to_task(
+                    actor=self.unit_staff,
+                    task=task_c,
+                    crew_id=self.crew.crew_id,
+                )
+        self.crew.refresh_from_db()
+        self.assertEqual(self.crew.status, CrewMember.Status.AVAILABLE)
+        self.assertFalse(TaskAssignment.objects.filter(task=task_c).exists())
+
+        # 4. DATE_CHANGE rollback
+        req_d, task_d = self._create_request_and_task()
+        orig_start, orig_end = task_d.planned_start, task_d.planned_end
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            with self.assertRaises(TaskRescheduleError):
+                reschedule_task_dates(
+                    actor=self.unit_staff,
+                    task=task_d,
+                    planned_start=date(2026, 12, 16),
+                    planned_end=date(2026, 12, 17),
+                    reason="Material delay",
+                )
+        task_d.refresh_from_db()
+        self.assertEqual(task_d.planned_start, orig_start)
+        self.assertEqual(task_d.planned_end, orig_end)
+
+        # 5. VPA_DECISION rollback
+        req_v, task_v = self._create_request_and_task(
+            req_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            task_status=Task.Status.AWAITING_APPROVAL,
+        )
+        with patch(
+            "vpa.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            with self.assertRaises(OverBudgetApprovalError):
+                approve_over_budget_request(
+                    vpa_user=self.vpa,
+                    request_id=req_v.request_id,
+                )
+        req_v.refresh_from_db()
+        task_v.refresh_from_db()
+        self.assertEqual(req_v.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
+        self.assertEqual(task_v.status, Task.Status.AWAITING_APPROVAL)
+
+    def test_tc042_audit_entry_validation_enforces_required_reason_and_fields(self) -> None:
+        from core.audit import record_audit_entry
+
+        req, _ = self._create_request_and_task()
+
+        with self.assertRaises(ValueError):
+            record_audit_entry(
+                actor=self.unit_staff,
+                action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
+                old_value="Priority 2",
+                new_value="Priority 4",
+                reason="   ",
+                service_request=req,
+            )
+
+        with self.assertRaises(ValueError):
+            record_audit_entry(
+                actor=self.unit_staff,
+                action=AuditLogEntry.Action.DATE_CHANGE,
+                old_value="Start: 2026-12-14",
+                new_value="Start: 2026-12-16",
+                reason="",
+                service_request=req,
+            )
+
+        with self.assertRaises(ValueError):
+            record_audit_entry(
+                actor=self.unit_staff,
+                action="UnknownAction",
+                old_value="A",
+                new_value="B",
+                service_request=req,
+            )
+
+        with self.assertRaises(ValueError):
+            record_audit_entry(
+                actor=self.unit_staff,
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value="Pending",
+                new_value="   ",
+                service_request=req,
+            )
