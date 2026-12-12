@@ -25,6 +25,7 @@ from core.models import (
     Unit,
     UserAccount,
 )
+from core.notifications import notify_requester_task_finished
 
 logger = logging.getLogger(__name__)
 
@@ -1204,3 +1205,153 @@ def assign_available_crew_to_task(
         },
     )
     return assignment
+
+
+FINISHABLE_TASK_STATUSES: tuple[str, ...] = (
+    Task.Status.IN_PROGRESS,
+    Task.Status.PENDING,
+)
+TASK_CANNOT_BE_FINISHED_MESSAGE = "Only Pending or In Progress tasks can be marked Finished."
+TASK_FINISH_NOT_SAVED_MESSAGE = "Task completion could not be saved. Try again."
+
+
+class TaskFinishError(Exception):
+    """Domain or persistence error raised when marking a task Finished fails (FR-035, FR-033)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class TaskFinishResult(TypedDict):
+    """Outcome summary returned after marking a task Finished (FR-035, FR-033, DR-088)."""
+
+    task: Task
+    released_assignment_ids: list[int]
+    released_crew_ids: list[int]
+    retained_unavailable_crew_ids: list[int]
+
+
+def mark_task_finished(
+    *,
+    actor: UserAccount,
+    task: Task,
+) -> TaskFinishResult:
+    """Atomically mark a task Finished, set releasedAt on active assignments, and return OCCUPIED crew to AVAILABLE while preserving manual UNAVAILABLE overrides (FR-035, FR-033, DR-088, FR-019, FR-042)."""
+    unit = _require_active_unit_staff_for_request(actor, task.request)
+
+    released_assignment_ids: list[int] = []
+    released_crew_ids: list[int] = []
+    retained_unavailable_crew_ids: list[int] = []
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .filter(task_id=task.task_id)
+                .first()
+            )
+            if locked_task is None:
+                raise TaskFinishError("task_not_found", "Task not found.")
+            if locked_task.request.unit_id != unit.unit_id:
+                raise PermissionError(
+                    "Unit staff may only mark tasks belonging to their own unit as Finished."
+                )
+            if locked_task.status not in FINISHABLE_TASK_STATUSES:
+                raise TaskFinishError(
+                    "invalid_task_status",
+                    TASK_CANNOT_BE_FINISHED_MESSAGE,
+                )
+
+            now = timezone.now()
+            finish_date = timezone.localdate(now)
+            if locked_task.actual_start is not None:
+                start_date = timezone.localdate(locked_task.actual_start)
+                if finish_date < start_date:
+                    finish_date = start_date
+
+            previous_status = locked_task.status
+            locked_task.status = Task.Status.FINISHED
+            locked_task.actual_finish = finish_date
+            locked_task.save(update_fields=["status", "actual_finish"])
+
+            active_assignments = list(
+                TaskAssignment.objects.select_for_update()
+                .filter(task=locked_task, released_at__isnull=True)
+                .order_by("assignment_id")
+            )
+            crew_ids: list[int] = []
+            for assignment in active_assignments:
+                assignment.released_at = max(now, assignment.assigned_at)
+                assignment.save(update_fields=["released_at"])
+                released_assignment_ids.append(assignment.assignment_id)
+                if assignment.crew_id not in crew_ids:
+                    crew_ids.append(assignment.crew_id)
+
+            if crew_ids:
+                locked_crew_members = list(
+                    CrewMember.objects.select_for_update()
+                    .filter(crew_id__in=crew_ids)
+                    .order_by("crew_id")
+                )
+                for member in locked_crew_members:
+                    if member.status == CrewMember.Status.UNAVAILABLE:
+                        retained_unavailable_crew_ids.append(member.crew_id)
+                        continue
+
+                    has_other_active_assignment = TaskAssignment.objects.filter(
+                        crew=member,
+                        released_at__isnull=True,
+                        task__status__in=ACTIVE_ASSIGNMENT_OPEN_TASK_STATUSES,
+                    ).exists()
+                    if (
+                        not has_other_active_assignment
+                        and member.status == CrewMember.Status.OCCUPIED
+                    ):
+                        member.status = CrewMember.Status.AVAILABLE
+                        member.save(update_fields=["status"])
+                        released_crew_ids.append(member.crew_id)
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value=previous_status,
+                new_value=Task.Status.FINISHED,
+                reason=(
+                    f"Task #{locked_task.task_id} marked Finished; "
+                    f"released {len(released_assignment_ids)} assignment(s)"
+                )[:300],
+                user=actor,
+                request=locked_task.request,
+            )
+    except (TaskFinishError, PermissionError):
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to mark task Finished",
+            extra={
+                "actor_id": actor.user_id,
+                "task_id": task.task_id,
+            },
+        )
+        raise TaskFinishError("save_failed", TASK_FINISH_NOT_SAVED_MESSAGE) from exc
+
+    notify_requester_task_finished(task=locked_task, actor=actor)
+
+    logger.info(
+        "Task marked Finished and assigned crew released",
+        extra={
+            "actor_id": actor.user_id,
+            "task_id": locked_task.task_id,
+            "released_assignment_ids": released_assignment_ids,
+            "released_crew_ids": released_crew_ids,
+            "retained_unavailable_crew_ids": retained_unavailable_crew_ids,
+        },
+    )
+    return TaskFinishResult(
+        task=locked_task,
+        released_assignment_ids=released_assignment_ids,
+        released_crew_ids=released_crew_ids,
+        retained_unavailable_crew_ids=retained_unavailable_crew_ids,
+    )

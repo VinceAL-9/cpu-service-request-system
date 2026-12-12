@@ -4,7 +4,7 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.cache import add_never_cache_headers
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -18,6 +18,7 @@ from core.responses import plain_text_response
 from unit.services import (
     CrewAssignmentError,
     TaskBudgetForwardingError,
+    TaskFinishError,
     TaskOvertimeEscalationError,
     TaskPriorityError,
     TaskRecordingError,
@@ -37,6 +38,7 @@ from unit.services import (
     list_unit_incoming_requests,
     list_unit_service_requests,
     list_unit_tasks,
+    mark_task_finished,
     record_task_for_request,
     reschedule_task_dates,
 )
@@ -484,3 +486,47 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
         f"Assigned {assignment.crew.full_name} to Task #{task.task_id}.",
     )
     return redirect("unit:task_assign_crew", task_id=task.task_id)
+
+
+@require_POST
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-002 / FR-035 / FR-033: Mark a task Finished and release assigned OCCUPIED crew to AVAILABLE."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit task finish access denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    try:
+        mark_task_finished(actor=user, task=task)
+    except PermissionError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit task finish denied for task_id={task_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except TaskFinishError as exc:
+        status_map = {
+            "task_not_found": 404,
+            "invalid_task_status": 409,
+            "save_failed": 500,
+        }
+        return plain_text_response(
+            exc.message,
+            status=status_map.get(exc.error_code, 500),
+            never_cache=True,
+        )
+
+    messages.success(request, f"Task #{task.task_id} marked as Finished.")
+    return redirect("unit:dashboard")

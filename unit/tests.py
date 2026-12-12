@@ -2767,3 +2767,246 @@ class UnitCrewBlockedAssignmentTC032Tests(TestCase):
                 self.current_assignment.refresh_from_db()
                 self.assertIsNone(self.current_assignment.released_at)
                 self.assertEqual(AuditLogEntry.objects.count(), 0)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitTaskFinishCrewReleaseTC033Tests(TestCase):
+    """TC-033: Marking a task Finished sets releasedAt and returns OCCUPIED crew to AVAILABLE while preserving manual UNAVAILABLE (FR-035, FR-033, DR-088)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc033",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.other_staff = UserAccount.objects.create(
+            login_id="sup_other_tc033",
+            full_name="Engr. Clara Reyes",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard request form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.other_unit = Unit.objects.create(
+            name="Campus Security",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="Security form.",
+            supervisor=self.other_staff,
+        )
+        self.other_staff.unit = self.other_unit
+        self.other_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc033",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+
+        self.req = ServiceRequest.objects.create(
+            request_number="SR-2026-03301",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Replace main laboratory sink valves.",
+            room_number="EB105",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace laboratory sink valves",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("4500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.IN_PROGRESS,
+            request=self.req,
+        )
+
+        self.crew_occupied_1 = CrewMember.objects.create(
+            full_name="Lito Navarro",
+            trade="Plumbing",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        self.crew_occupied_2 = CrewMember.objects.create(
+            full_name="Dante Cruz",
+            trade="Plumbing",
+            maintenance_level=2,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        self.crew_unavailable = CrewMember.objects.create(
+            full_name="Rico Dela Cruz",
+            trade="Plumbing",
+            maintenance_level=2,
+            status=CrewMember.Status.UNAVAILABLE,
+            unit=self.unit,
+        )
+
+        self.assignment_1 = TaskAssignment.objects.create(
+            task=self.task,
+            crew=self.crew_occupied_1,
+        )
+        self.assignment_2 = TaskAssignment.objects.create(
+            task=self.task,
+            crew=self.crew_occupied_2,
+        )
+
+        self.login_url = reverse("core:login")
+        self.dashboard_url = reverse("unit:dashboard")
+        self.finish_url = reverse(
+            "unit:task_finish",
+            kwargs={"task_id": self.task.task_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc033_marking_task_finished_releases_occupied_crew_to_available_with_released_at(self) -> None:
+        from unit.services import list_available_unit_crew
+
+        self._login(self.unit_staff)
+
+        resp = self.client.post(self.finish_url, secure=True)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.dashboard_url)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self.assertIsNotNone(self.task.actual_finish)
+
+        for assignment in (self.assignment_1, self.assignment_2):
+            assignment.refresh_from_db()
+            self.assertIsNotNone(assignment.released_at)
+            assert assignment.released_at is not None
+            self.assertGreaterEqual(assignment.released_at, assignment.assigned_at)
+
+        self.crew_occupied_1.refresh_from_db()
+        self.crew_occupied_2.refresh_from_db()
+        self.assertEqual(self.crew_occupied_1.status, CrewMember.Status.AVAILABLE)
+        self.assertEqual(self.crew_occupied_2.status, CrewMember.Status.AVAILABLE)
+
+        available_ids = set(
+            list_available_unit_crew(self.unit_staff).values_list("crew_id", flat=True)
+        )
+        self.assertIn(self.crew_occupied_1.crew_id, available_ids)
+        self.assertIn(self.crew_occupied_2.crew_id, available_ids)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=self.req,
+            user=self.unit_staff,
+        )
+        self.assertEqual(audit.old_value, Task.Status.IN_PROGRESS)
+        self.assertEqual(audit.new_value, Task.Status.FINISHED)
+
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.requester,
+                request=self.req,
+                message__icontains="Finished",
+            ).exists()
+        )
+
+    def test_tc033_manually_unavailable_crew_retains_unavailable_when_task_finished(self) -> None:
+        from unit.services import list_available_unit_crew
+
+        assignment_unavailable = TaskAssignment.objects.create(
+            task=self.task,
+            crew=self.crew_unavailable,
+        )
+
+        self._login(self.unit_staff)
+        resp = self.client.post(self.finish_url, secure=True)
+        self.assertEqual(resp.status_code, 302)
+
+        assignment_unavailable.refresh_from_db()
+        self.assertIsNotNone(assignment_unavailable.released_at)
+
+        self.crew_occupied_1.refresh_from_db()
+        self.crew_unavailable.refresh_from_db()
+        self.assertEqual(self.crew_occupied_1.status, CrewMember.Status.AVAILABLE)
+        self.assertEqual(self.crew_unavailable.status, CrewMember.Status.UNAVAILABLE)
+
+        available_ids = set(
+            list_available_unit_crew(self.unit_staff).values_list("crew_id", flat=True)
+        )
+        self.assertIn(self.crew_occupied_1.crew_id, available_ids)
+        self.assertNotIn(self.crew_unavailable.crew_id, available_ids)
+
+    def test_tc033_invalid_status_cross_unit_and_db_failure_rollback(self) -> None:
+        from unit.services import TASK_FINISH_NOT_SAVED_MESSAGE
+
+        # Cross-unit staff denied 403 + DENIED_ACCESS audit
+        self._login(self.other_staff)
+        cross_resp = self.client.post(self.finish_url, secure=True)
+        self.assertEqual(cross_resp.status_code, 403)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.other_staff,
+            ).exists()
+        )
+
+        # Atomic rollback when audit write fails
+        self.client.logout()
+        self._login(self.unit_staff)
+        with patch(
+            "unit.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(self.finish_url, secure=True)
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(TASK_FINISH_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+
+        self.task.refresh_from_db()
+        self.assignment_1.refresh_from_db()
+        self.crew_occupied_1.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.IN_PROGRESS)
+        self.assertIsNone(self.assignment_1.released_at)
+        self.assertEqual(self.crew_occupied_1.status, CrewMember.Status.OCCUPIED)
+
+        # Non-finishable statuses rejected with 409
+        for non_finishable in (
+            Task.Status.AWAITING_APPROVAL,
+            Task.Status.FINISHED,
+            Task.Status.CONFIRMED,
+            Task.Status.DISCARDED,
+        ):
+            with self.subTest(status=non_finishable):
+                self.task.status = non_finishable
+                self.task.save(update_fields=["status"])
+                resp = self.client.post(self.finish_url, secure=True)
+                self.assertEqual(resp.status_code, 409)

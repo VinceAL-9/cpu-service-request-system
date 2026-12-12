@@ -24,4 +24,9 @@ urlpatterns = [
         views.task_assign_crew_view,
         name="task_assign_crew",
     ),
+    path(
+        "tasks/<int:task_id>/finish/",
+        views.task_finish_view,
+        name="task_finish",
+    ),
 ]

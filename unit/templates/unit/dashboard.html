@@ -188,6 +188,10 @@
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
                         {% elif task.status == "In Progress" %}
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
+                        <form class="inline-form" method="post" action="{% url 'unit:task_finish' task.task_id %}">
+                            {% csrf_token %}
+                            <button class="btn btn-gold btn-sm" type="submit">Mark Finished</button>
+                        </form>
                         {% elif task.status == "Awaiting Approval" %}
                         <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
                         {% else %}
