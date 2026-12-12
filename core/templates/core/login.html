@@ -13,8 +13,6 @@
             autocomplete="username" placeholder="e.g. 2019-00418" value="{{ form.login_id.value|default_if_none:'' }}"
             {% if error_message %} aria-invalid="true" aria-describedby="login-error" {% endif %} required>
     </div>
-    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name
-    label="Passcode" describedby=error_message|yesno:"login-error," invalid=error_message %}
     {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
     <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
 </form>
