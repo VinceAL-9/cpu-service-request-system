@@ -12,9 +12,15 @@ from core.auth import (
     get_role_home_url,
     login_user,
     logout_user,
+    record_denied_deletion,
 )
 from core.forms import LoginForm
-from core.models import UserAccount
+from core.models import (
+    SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
+    ServiceRequest,
+    UserAccount,
+)
+from core.responses import plain_text_response
 
 
 @require_GET
@@ -98,3 +104,27 @@ def logout_view(request: HttpRequest) -> HttpResponse:
     """Invalidate the current session and redirect to login."""
     logout_user(request)
     return redirect("core:login")
+
+
+@require_http_methods(["GET", "POST", "DELETE"])
+def service_request_delete_blocked_view(
+    request: HttpRequest,
+    request_id: int,
+) -> HttpResponse:
+    """FR-041 / BR-017 / DR-051: Block any user regardless of role from deleting a ServiceRequest and log Denied deletion."""
+    user: UserAccount | None = getattr(request, "user_account", None)
+    if user is None:
+        return redirect("core:login")
+
+    service_request = ServiceRequest.objects.filter(request_id=request_id).first()
+    record_denied_deletion(
+        user=user,
+        service_request=service_request,
+        path=request.path,
+        method=request.method or "DELETE",
+    )
+    return plain_text_response(
+        SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
+        status=403,
+        never_cache=True,
+    )

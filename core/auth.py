@@ -16,7 +16,7 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
 
-from core.models import AuditLogEntry, UserAccount
+from core.models import AuditLogEntry, ServiceRequest, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -382,6 +382,50 @@ def record_denied_access(
         extra={
             "user_id": user.user_id,
             "role": user.role,
+            "path": path,
+            "method": method,
+            "audit_log_id": entry.log_id,
+        },
+    )
+    return entry
+
+
+def record_denied_deletion(
+    *,
+    user: UserAccount,
+    service_request: ServiceRequest | None,
+    path: str = "",
+    method: str = "DELETE",
+    reason: str | None = None,
+) -> AuditLogEntry:
+    """Persist an immutable DENIED_DELETION audit entry whenever any user attempts to delete a ServiceRequest (FR-041, BR-017, DR-051)."""
+    resolved_reason = (
+        reason
+        or (
+            f"Blocked {method} deletion attempt on {service_request.request_number} by {user.role}"
+            if service_request is not None
+            else f"Blocked {method} deletion attempt on {path} by {user.role}"
+        )
+    )
+    old_val = (
+        f"{service_request.request_number} ({service_request.status})"
+        if service_request is not None
+        else user.role
+    )
+    entry = AuditLogEntry.objects.create(
+        action=AuditLogEntry.Action.DENIED_DELETION,
+        old_value=old_val[:500],
+        new_value="Deletion blocked",
+        reason=resolved_reason[:300],
+        user=user,
+        request=service_request,
+    )
+    logger.warning(
+        "ServiceRequest deletion blocked",
+        extra={
+            "user_id": user.user_id,
+            "role": user.role,
+            "request_id": service_request.request_id if service_request is not None else None,
             "path": path,
             "method": method,
             "audit_log_id": entry.log_id,

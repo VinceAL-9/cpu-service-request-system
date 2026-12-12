@@ -223,6 +223,20 @@ class CrewMember(models.Model):
         return f"{self.full_name} ({self.trade})"
 
 
+SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE = "Service requests cannot be deleted."
+
+
+class ServiceRequestDeletionError(PermissionError):
+    """Raised whenever application code attempts to delete a ServiceRequest (FR-041, BR-017)."""
+
+
+class ServiceRequestQuerySet(models.QuerySet["ServiceRequest"]):
+    """Prevent bulk ORM deletion of ServiceRequest records (FR-041, BR-017)."""
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        raise ServiceRequestDeletionError(SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
+
+
 class ServiceRequest(models.Model):
     """Submitted service request for facility maintenance (DR-019 to DR-031, DR-065 to DR-068, DR-084)."""
 
@@ -304,6 +318,16 @@ class ServiceRequest(models.Model):
         blank=True,
         related_name="service_requests",
     )  # DR-084 / FR-017: nullable when held pending VPA unit routing
+
+    objects = ServiceRequestQuerySet.as_manager()
+
+    def delete(
+        self,
+        using: str | None = None,
+        keep_parents: bool = False,
+    ) -> tuple[int, dict[str, int]]:
+        """Block deletion of ServiceRequest records at the ORM layer (FR-041, BR-017)."""
+        raise ServiceRequestDeletionError(SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
 
     class Meta:
         db_table = "service_request"

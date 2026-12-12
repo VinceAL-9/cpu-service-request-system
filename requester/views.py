@@ -14,6 +14,7 @@ from core.auth import (
 )
 from core.models import ServiceRequest, Task, UserAccount
 from core.routing import resolve_responsible_unit
+from core.views import service_request_delete_blocked_view
 from core.responses import plain_text_response
 from requester.forms import (
     RequesterLoginForm,
@@ -150,10 +151,12 @@ def _render_request_detail(
     return response
 
 
-@require_GET
+@require_http_methods(["GET", "DELETE"])
 @role_required(UserAccount.Role.REQUESTER)
 def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-003 / FR-018 / BR-018: View details of a single ServiceRequest strictly owned by the logged-in requester."""
+    if request.method == "DELETE":
+        return service_request_delete_blocked_view(request, request_id)
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     try:
         service_request = get_requester_service_request(

@@ -819,3 +819,193 @@ class WeekendOvertimeApprovalQueueTests(TestCase):
                 escalate_overtime(task=task)
 
         self.assertFalse(Notification.objects.filter(request=req).exists())  # type: ignore[arg-type]
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class ServiceRequestDeletionBlockTC041Tests(TestCase):
+    """TC-041: Block ServiceRequest deletion across HTTP/API, ORM, Admin, and DB layers and log Denied deletion (FR-041, BR-017, DR-051, IF-007, NFR-008)."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!NoDelete20!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_tc041",
+            full_name="Dr. Elena Mendoza",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_tc041",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc041",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-04101",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair main drainage pipe in laboratory.",
+            room_number="EB109",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+        self.login_url = reverse("core:login")
+        self.core_delete_url = reverse(
+            "core:service_request_delete",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        self.requester_delete_url = reverse(
+            "requester:request_delete",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        self.requester_detail_url = reverse(
+            "requester:request_detail",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _login(self, user: UserAccount, passcode: str) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc041_http_deletion_blocked_for_all_roles_and_logged(self) -> None:
+        from core.models import SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE
+
+        role_cases = (
+            (self.vpa, self.vpa_passcode),
+            (self.unit_staff, self.staff_passcode),
+            (self.requester, self.req_passcode),
+        )
+        for actor, passcode in role_cases:
+            with self.subTest(role=actor.role):
+                self._login(actor, passcode)
+
+                for url in (self.core_delete_url, self.requester_delete_url):
+                    resp_post = self.client.post(url, secure=True)
+                    self.assertEqual(resp_post.status_code, 403)
+                    self.assertEqual(
+                        resp_post.content.decode("utf-8"),
+                        SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
+                    )
+
+                    resp_delete = self.client.delete(url, secure=True)
+                    self.assertEqual(resp_delete.status_code, 403)
+                    self.assertEqual(
+                        resp_delete.content.decode("utf-8"),
+                        SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
+                    )
+
+                self.assertEqual(
+                    AuditLogEntry.objects.filter(
+                        action=AuditLogEntry.Action.DENIED_DELETION,
+                        user=actor,
+                        request=self.service_request,
+                    ).count(),
+                    4,
+                )
+
+        # Requester sending HTTP DELETE directly to request detail is also blocked and audited
+        self._login(self.requester, self.req_passcode)
+        detail_delete = self.client.delete(self.requester_detail_url, secure=True)
+        self.assertEqual(detail_delete.status_code, 403)
+        self.assertEqual(
+            detail_delete.content.decode("utf-8"),
+            SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
+        )
+        self.assertEqual(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_DELETION,
+                user=self.requester,
+                request=self.service_request,
+            ).count(),
+            5,
+        )
+        self.assertTrue(
+            ServiceRequest.objects.filter(
+                request_id=self.service_request.request_id
+            ).exists()
+        )
+
+    def test_tc041_orm_model_queryset_and_admin_delete_blocked(self) -> None:
+        from django.contrib import admin
+        from django.test import RequestFactory
+
+        from core.models import ServiceRequestDeletionError
+
+        with self.assertRaises(ServiceRequestDeletionError):
+            self.service_request.delete()
+
+        with self.assertRaises(ServiceRequestDeletionError):
+            ServiceRequest.objects.filter(
+                request_id=self.service_request.request_id
+            ).delete()
+
+        model_admin = admin.site._registry[ServiceRequest]
+        fake_req = RequestFactory().get("/admin/core/servicerequest/")
+        self.assertFalse(model_admin.has_delete_permission(fake_req, self.service_request))
+        self.assertTrue(
+            ServiceRequest.objects.filter(
+                request_id=self.service_request.request_id
+            ).exists()
+        )
+
+    def test_tc041_database_trigger_blocks_raw_sql_delete(self) -> None:
+        from django.db import connection
+
+        with self.assertRaises((DatabaseError, IntegrityError)):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "DELETE FROM service_request WHERE request_id = %s",
+                        [self.service_request.request_id],
+                    )
+
+        self.assertTrue(
+            ServiceRequest.objects.filter(
+                request_id=self.service_request.request_id
+            ).exists()
+        )
