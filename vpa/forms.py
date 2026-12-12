@@ -109,7 +109,9 @@ class UnitRegistrationForm(forms.Form):
             parsed = Decimal(normalized)
         except InvalidOperation as exc:
             self.error_code = self.error_code or "invalid_values"
-            raise ValidationError(INVALID_VALUES_MESSAGE, code="invalid_values") from exc
+            raise ValidationError(
+                INVALID_VALUES_MESSAGE, code="invalid_values"
+            ) from exc
 
         exponent = parsed.as_tuple().exponent
         if (
@@ -136,6 +138,15 @@ class RequesterRejectionForm(forms.Form):
     """Validate VPA requester rejection reason input (FR-010, DR-083)."""
 
     rejection_reason = forms.CharField(
+        required=False,
+        strip=True,
+    )
+
+
+class OverBudgetDeclineForm(forms.Form):
+    """Validate VPA over-budget decline reason input (FR-003, DR-031)."""
+
+    decline_reason = forms.CharField(
         required=False,
         strip=True,
     )

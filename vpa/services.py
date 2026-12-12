@@ -18,7 +18,14 @@ from core.approvals import (
     list_pending_requester_registrations,
 )
 from core.auth import record_denied_access, verify_dummy_passcode, verify_passcode
-from core.models import AuditLogEntry, Notification, ServiceRequest, Task, Unit, UserAccount
+from core.models import (
+    AuditLogEntry,
+    Notification,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
 from core.routing import list_held_unrouted_requests
 
 logger = logging.getLogger(__name__)
@@ -44,6 +51,10 @@ REJECTION_NOT_SAVED_MESSAGE = "Rejection not saved. Try again."
 OVERTIME_DECISION_NOT_SAVED_MESSAGE = "Decision not saved. Try again."
 DECISION_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
 OVERTIME_NOT_SAVED_MESSAGE = OVERTIME_DECISION_NOT_SAVED_MESSAGE
+DECLINE_REASON_MAX_LENGTH = 500
+DECLINE_REASON_REQUIRED_MESSAGE = "Please enter a decline reason."
+DECLINE_REASON_TOO_LONG_MESSAGE = "Decline reason must be at most 500 characters."
+DECLINE_NOT_SAVED_MESSAGE = "Decline not saved. Try again."
 
 
 class UnitRegistrationError(Exception):
@@ -66,6 +77,24 @@ class RequesterApprovalError(Exception):
 
 class RequesterRejectionError(Exception):
     """Domain or persistence error raised when rejecting a pending requester fails (FR-010, DR-083)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class OverBudgetApprovalError(Exception):
+    """Domain or persistence error raised when approving an over-budget request-task fails (FR-005)."""
+
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+
+
+class OverBudgetDeclineError(Exception):
+    """Domain or persistence error raised when declining an over-budget request-task fails (FR-003, DR-031)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -252,7 +281,9 @@ def get_eligible_unit_staff() -> QuerySet[UserAccount]:
 
 def list_registered_units() -> QuerySet[Unit]:
     """Return all registered service units with related supervisor and secretary loaded."""
-    return Unit.objects.select_related("supervisor", "secretary").order_by("name", "unit_id")
+    return Unit.objects.select_related("supervisor", "secretary").order_by(
+        "name", "unit_id"
+    )
 
 
 def _is_eligible_unit_staff(account: UserAccount | None) -> bool:
@@ -286,7 +317,10 @@ def register_unit(
     if not normalized_name or len(normalized_name) > UNIT_NAME_MAX_LENGTH:
         raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
 
-    if not normalized_details or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH:
+    if (
+        not normalized_details
+        or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH
+    ):
         raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
 
     if not _is_eligible_unit_staff(supervisor):
@@ -325,7 +359,9 @@ def register_unit(
                 secretary.unit = unit
                 secretary.save(update_fields=["unit"])
     except IntegrityError as exc:
-        raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE) from exc
+        raise UnitRegistrationError(
+            "duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE
+        ) from exc
 
     logger.info(
         "Service unit registered",
@@ -337,6 +373,11 @@ def register_unit(
         },
     )
     return unit
+
+
+def list_over_budget_requests() -> QuerySet[ServiceRequest]:
+    """Return over-budget service requests and tasks awaiting VPA approval (FR-005, FR-008)."""
+    return list_over_budget_requests_for_vpa()
 
 
 def list_pending_requesters() -> QuerySet[UserAccount]:
@@ -409,13 +450,17 @@ def handle_overtime_decision(
     }.get(normalized_decision)
 
     if decision_status is None:
-        raise OvertimeDecisionError("invalid_decision", "Please select Approve or Decline.")
+        raise OvertimeDecisionError(
+            "invalid_decision", "Please select Approve or Decline."
+        )
     if (
         vpa_user.role != UserAccount.Role.VPA
         or not vpa_user.is_active
         or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
     ):
-        raise OvertimeDecisionError("invalid_actor", "Only an active VPA may decide overtime.")
+        raise OvertimeDecisionError(
+            "invalid_actor", "Only an active VPA may decide overtime."
+        )
 
     try:
         with transaction.atomic():
@@ -450,7 +495,11 @@ def handle_overtime_decision(
                 request=task.request,
             )
 
-            secretary = task.request.unit.secretary if task.request.unit_id is not None else None
+            secretary = (
+                task.request.unit.secretary
+                if task.request.unit_id is not None
+                else None
+            )
             if (
                 secretary is not None
                 and secretary.role == UserAccount.Role.UNIT_STAFF
@@ -532,7 +581,9 @@ def approve_requester_registration(
                 action=AuditLogEntry.Action.VPA_DECISION,
                 old_value=previous_status,
                 new_value=UserAccount.AccountStatus.ACTIVE,
-                reason=f"Approved requester registration for {requester.login_id}"[:300],
+                reason=f"Approved requester registration for {requester.login_id}"[
+                    :300
+                ],
                 user=vpa_user,
             )
     except RequesterApprovalError:
@@ -567,9 +618,13 @@ def reject_requester_registration(
     """Atomically reject a PENDING requester with a mandatory reason and VPA_DECISION audit (FR-010, DR-013, DR-083, FR-042)."""
     normalized_reason = rejection_reason.strip()
     if not normalized_reason:
-        raise RequesterRejectionError("reason_required", REJECTION_REASON_REQUIRED_MESSAGE)
+        raise RequesterRejectionError(
+            "reason_required", REJECTION_REASON_REQUIRED_MESSAGE
+        )
     if len(normalized_reason) > REJECTION_REASON_MAX_LENGTH:
-        raise RequesterRejectionError("reason_too_long", REJECTION_REASON_TOO_LONG_MESSAGE)
+        raise RequesterRejectionError(
+            "reason_too_long", REJECTION_REASON_TOO_LONG_MESSAGE
+        )
 
     try:
         with transaction.atomic():
@@ -616,7 +671,9 @@ def reject_requester_registration(
                 "requester_id": requester_id,
             },
         )
-        raise RequesterRejectionError("save_failed", REJECTION_NOT_SAVED_MESSAGE) from exc
+        raise RequesterRejectionError(
+            "save_failed", REJECTION_NOT_SAVED_MESSAGE
+        ) from exc
 
     logger.info(
         "Requester registration rejected",
@@ -627,3 +684,252 @@ def reject_requester_registration(
         },
     )
     return requester
+
+
+def approve_over_budget_request(
+    *,
+    vpa_user: UserAccount,
+    request_id: int,
+) -> tuple[ServiceRequest, Task]:
+    """Atomically approve an over-budget request-task and notify the Unit Secretary (FR-005, FR-042)."""
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OverBudgetApprovalError(
+            "invalid_actor",
+            "Only an active VPA may approve over-budget requests.",
+        )
+
+    try:
+        with transaction.atomic():
+            # Lock rows without nullable outer joins so PostgreSQL FOR UPDATE succeeds.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise OverBudgetApprovalError(
+                    "not_found",
+                    "Over-budget service request not found.",
+                )
+
+            task = (
+                Task.objects.select_for_update()
+                .filter(request_id=service_request.request_id)
+                .first()
+            )
+            if task is None:
+                raise OverBudgetApprovalError(
+                    "not_found",
+                    "Linked task not found",
+                )
+
+            if (
+                service_request.status != ServiceRequest.Status.FOR_VPA_APPROVAL
+                or task.status != Task.Status.AWAITING_APPROVAL
+            ):
+                raise OverBudgetApprovalError(
+                    "invalid_state",
+                    "Request and task are not awaiting VPA budget approval.",
+                )
+
+            previous_request_status = service_request.status
+            previous_task_status = task.status
+
+            service_request.status = ServiceRequest.Status.PROCESSED
+            service_request.save(update_fields=["status"])
+
+            task.status = Task.Status.PENDING
+            task.save(update_fields=["status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=f"Request: {previous_request_status}; Task: {previous_task_status}",
+                new_value=(
+                    f"Request: {ServiceRequest.Status.PROCESSED}; "
+                    f"Task: {Task.Status.PENDING}"
+                ),
+                reason=(
+                    f"VPA approved over-budget {service_request.request_number} "
+                    f"(Task #{task.task_id})"
+                )[:300],
+                user=vpa_user,
+                request=service_request,
+            )
+
+            unit = (
+                Unit.objects.select_related("secretary")
+                .filter(unit_id=service_request.unit_id)
+                .first()
+                if service_request.unit_id is not None
+                else None
+            )
+
+            secretary = unit.secretary if unit is not None else None
+            if (
+                secretary is not None
+                and secretary.is_active
+                and secretary.account_status == UserAccount.AccountStatus.ACTIVE
+            ):
+                Notification.objects.create(
+                    message=(
+                        f"{service_request.request_number} (Task #{task.task_id}) "
+                        f"approved by VPA: Request {ServiceRequest.Status.PROCESSED}, "
+                        f"Task {Task.Status.PENDING}."
+                    )[:200],
+                    user=secretary,
+                    request=service_request,
+                )
+    except OverBudgetApprovalError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save over-budget approval",
+            extra={
+                "vpa_user_id": vpa_user.user_id,
+                "request_id": request_id,
+            },
+        )
+        raise OverBudgetApprovalError(
+            "save_failed", APPROVAL_NOT_SAVED_MESSAGE
+        ) from exc
+
+    logger.info(
+        "Over-budget request-task approved",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "request_id": service_request.request_id,
+            "task_id": task.task_id,
+        },
+    )
+    return service_request, task
+
+
+def decline_over_budget_request(
+    *,
+    vpa_user: UserAccount,
+    request_id: int,
+    decline_reason: str,
+) -> tuple[ServiceRequest, Task]:
+    """Atomically decline an over-budget request-task with a mandatory reason and notify the Unit Secretary (FR-003, DR-031, FR-042 )."""
+    if (
+        vpa_user.role != UserAccount.Role.VPA
+        or not vpa_user.is_active
+        or vpa_user.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise OverBudgetDeclineError(
+            "invalid_actor",
+            "Only an active VPA may decline over-budget requests.",
+        )
+
+    normalized_reason = (
+        decline_reason.strip() if isinstance(decline_reason, str) else ""
+    )
+    if not normalized_reason:
+        raise OverBudgetDeclineError("reason_required", DECLINE_REASON_REQUIRED_MESSAGE)
+    if len(normalized_reason) > DECLINE_REASON_MAX_LENGTH:
+        raise OverBudgetDeclineError("reason_too_long", DECLINE_REASON_TOO_LONG_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            # Lock rows separately without nullable outer joins for PostgreSQL compatibility.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise OverBudgetDeclineError(
+                    "not_found",
+                    "Over-budget service request not found.",
+                )
+
+            task = (
+                Task.objects.select_for_update()
+                .filter(request_id=service_request.request_id)
+                .first()
+            )
+            if task is None:
+                raise OverBudgetDeclineError(
+                    "not_found",
+                    "Linked task not found",
+                )
+
+            if (
+                service_request.status != ServiceRequest.Status.FOR_VPA_APPROVAL
+                or task.status != Task.Status.AWAITING_APPROVAL
+            ):
+                raise OverBudgetDeclineError(
+                    "invalid_state",
+                    "Request and task are not awaiting VPA budget approval.",
+                )
+
+            previous_request_status = service_request.status
+            previous_task_status = task.status
+
+            service_request.status = ServiceRequest.Status.DECLINED
+            service_request.decline_reason = normalized_reason
+            service_request.save(update_fields=["status", "decline_reason"])
+
+            task.status = Task.Status.DISCARDED
+            task.save(update_fields=["status"])
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_DECISION,
+                old_value=f"Request: {previous_request_status}; Task: {previous_task_status}",
+                new_value=(
+                    f"Request: {ServiceRequest.Status.DECLINED}; "
+                    f"Task: {Task.Status.DISCARDED}"
+                ),
+                reason=normalized_reason[:300],
+                user=vpa_user,
+                request=service_request,
+            )
+
+            unit = (
+                Unit.objects.select_related("secretary")
+                .filter(unit_id=service_request.unit_id)
+                .first()
+                if service_request.unit_id is not None
+                else None
+            )
+            secretary = unit.secretary if unit is not None else None
+            if (
+                secretary is not None
+                and secretary.role == UserAccount.Role.UNIT_STAFF
+                and secretary.is_active
+                and secretary.account_status == UserAccount.AccountStatus.ACTIVE
+            ):
+                Notification.objects.create(
+                    message=(
+                        f"{service_request.request_number} (Task #{task.task_id}) "
+                        f"declined by VPA: Request {ServiceRequest.Status.DECLINED}, "
+                        f"Task {Task.Status.DISCARDED}."
+                    )[:200],
+                    user=secretary,
+                    request=service_request,
+                )
+    except OverBudgetDeclineError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to save over-budget decline",
+            extra={
+                "vpa_user_id": vpa_user.user_id,
+                "request_id": request_id,
+            },
+        )
+        raise OverBudgetDeclineError("save_failed", DECLINE_NOT_SAVED_MESSAGE) from exc
+
+    logger.info(
+        "Over-budget request-task declined",
+        extra={
+            "vpa_user_id": vpa_user.user_id,
+            "request_id": service_request.request_id,
+            "task_id": task.task_id,
+        },
+    )
+    return service_request, task
