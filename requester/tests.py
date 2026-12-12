@@ -2320,3 +2320,286 @@ class RequesterTaskFinishedNotificationTC019Tests(TestCase):
         with self.assertRaises(ValueError):
             notify_requester_task_finished(task=self.task, actor=self.supervisor)
 
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterTaskConfirmationTC020Tests(TestCase):
+    """TC-020: Requester confirms Finished task with rating (default Fair), optional feedback, confirmedAt, and audit log (FR-020, BR-009, BR-013, DR-032 to DR-034, FR-042)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.requester_passcode = "ReqPassTC020#26"
+        self.other_passcode = "OtherReqTC020#6"
+        self.staff_passcode = "UnitStaff#2026!"
+
+        self.office = Office.objects.create(name="College of Law")
+        self.building = Building.objects.create(name="New Valentine Hall")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_tc020",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-TC020-01",
+            full_name="Prof. Marco Villanueva",
+            passcode_hash=hash_passcode(self.requester_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Law",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.other_requester = UserAccount.objects.create(
+            login_id="FAC-TC020-02",
+            full_name="Prof. Other Requester",
+            passcode_hash=hash_passcode(self.other_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="College of Law",
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-02001",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair classroom door closer in NV-204.",
+            room_number="NV-204",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replaced hydraulic door closer.",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2400.00"),
+            planned_start=date(2026, 12, 10),
+            planned_end=date(2026, 12, 10),
+            actual_finish=date(2026, 12, 11),
+            status=Task.Status.FINISHED,
+            request=self.service_request,
+        )
+
+        self.login_url = reverse("core:login")
+        self.logout_url = reverse("core:logout")
+        self.detail_url = reverse(
+            "requester:request_detail",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+        self.confirm_url = reverse(
+            "requester:task_confirm",
+            kwargs={"request_id": self.service_request.request_id},
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login_as(self, login_id: str, passcode: str) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc020_confirm_finished_task_with_rating_and_feedback(self) -> None:
+        self._login_as(self.requester.login_id, self.requester_passcode)
+
+        detail_resp = self.client.get(self.detail_url, secure=True)
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, self.confirm_url)
+
+        feedback_text = "Work was completed neatly and door closes smoothly."
+        resp = self.client.post(
+            self.confirm_url,
+            data={
+                "satisfaction_rating": Task.SatisfactionRating.EXCELLENT,
+                "feedback": feedback_text,
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], self.detail_url)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.CONFIRMED)
+        self.assertEqual(self.task.satisfaction_rating, Task.SatisfactionRating.EXCELLENT)
+        self.assertEqual(self.task.feedback, feedback_text)
+        self.assertIsNotNone(self.task.confirmed_at)
+        assert self.task.confirmed_at is not None
+        assert self.task.actual_finish is not None
+        self.assertGreaterEqual(self.task.confirmed_at, self.task.actual_finish)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=self.service_request,
+            user=self.requester,
+        )
+        self.assertEqual(audit.old_value, Task.Status.FINISHED)
+        self.assertEqual(audit.new_value, Task.Status.CONFIRMED)
+        self.assertIn("Excellent", audit.reason)
+
+        # Confirmed detail page shows recorded rating/feedback and hides confirmation form
+        after_resp = self.client.get(self.detail_url, secure=True)
+        self.assertEqual(after_resp.status_code, 200)
+        self.assertContains(after_resp, Task.SatisfactionRating.EXCELLENT)
+        self.assertContains(after_resp, feedback_text)
+        self.assertNotContains(after_resp, self.confirm_url)
+
+    def test_tc020_confirm_without_rating_defaults_to_fair(self) -> None:
+        self._login_as(self.requester.login_id, self.requester_passcode)
+
+        resp = self.client.post(
+            self.confirm_url,
+            data={"satisfaction_rating": "", "feedback": ""},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.CONFIRMED)
+        self.assertEqual(self.task.satisfaction_rating, Task.SatisfactionRating.FAIR)
+        self.assertEqual(self.task.feedback, "")
+        self.assertIsNotNone(self.task.confirmed_at)
+
+        audit = AuditLogEntry.objects.get(
+            action=AuditLogEntry.Action.STATUS_CHANGE,
+            request=self.service_request,
+            user=self.requester,
+        )
+        self.assertEqual(audit.old_value, Task.Status.FINISHED)
+        self.assertEqual(audit.new_value, Task.Status.CONFIRMED)
+        self.assertIn("Fair", audit.reason)
+
+    def test_tc020_validation_boundaries_and_db_rollback(self) -> None:
+        from requester.services import (
+            CONFIRMATION_NOT_SAVED_MESSAGE,
+            FEEDBACK_TOO_LONG_MESSAGE,
+            INVALID_SATISFACTION_RATING_MESSAGE,
+            TASK_FEEDBACK_MAX_LENGTH,
+        )
+
+        self._login_as(self.requester.login_id, self.requester_passcode)
+
+        # Invalid rating choice -> 400, task stays Finished
+        bad_rating = self.client.post(
+            self.confirm_url,
+            data={"satisfaction_rating": "Superb", "feedback": "Nice"},
+            secure=True,
+        )
+        self.assertEqual(bad_rating.status_code, 400)
+        self.assertIn(INVALID_SATISFACTION_RATING_MESSAGE, bad_rating.content.decode("utf-8"))
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+
+        # Feedback > 500 characters -> 400, task stays Finished
+        too_long = "F" * (TASK_FEEDBACK_MAX_LENGTH + 1)
+        bad_fb = self.client.post(
+            self.confirm_url,
+            data={"satisfaction_rating": Task.SatisfactionRating.GOOD, "feedback": too_long},
+            secure=True,
+        )
+        self.assertEqual(bad_fb.status_code, 400)
+        self.assertIn(FEEDBACK_TOO_LONG_MESSAGE, bad_fb.content.decode("utf-8"))
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+
+        # DB failure during audit log write rolls back atomically
+        with patch(
+            "requester.services.AuditLogEntry.objects.create",
+            side_effect=DatabaseError("simulated audit failure"),
+        ):
+            fail_resp = self.client.post(
+                self.confirm_url,
+                data={"satisfaction_rating": Task.SatisfactionRating.GOOD, "feedback": "Great"},
+                secure=True,
+            )
+        self.assertEqual(fail_resp.status_code, 500)
+        self.assertIn(CONFIRMATION_NOT_SAVED_MESSAGE, fail_resp.content.decode("utf-8"))
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self.assertEqual(self.task.satisfaction_rating, "")
+        self.assertIsNone(self.task.confirmed_at)
+
+        # Exact 500-character feedback succeeds
+        exact_500 = "F" * TASK_FEEDBACK_MAX_LENGTH
+        ok_resp = self.client.post(
+            self.confirm_url,
+            data={"satisfaction_rating": Task.SatisfactionRating.SATISFACTORY, "feedback": exact_500},
+            secure=True,
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.CONFIRMED)
+        self.assertEqual(self.task.feedback, exact_500)
+
+    def test_tc020_br009_state_guard_idor_and_role_guards(self) -> None:
+        # Unauthenticated redirects to login
+        anon = self.client.post(self.confirm_url, secure=True)
+        self.assertEqual(anon.status_code, 302)
+        self.assertEqual(anon["Location"], self.login_url)
+
+        # Another requester cannot confirm someone else's task (BR-018, FR-018)
+        self._login_as(self.other_requester.login_id, self.other_passcode)
+        idor = self.client.post(
+            self.confirm_url,
+            data={"satisfaction_rating": Task.SatisfactionRating.GOOD},
+            secure=True,
+        )
+        self.assertEqual(idor.status_code, 403)
+        self.assertEqual(idor.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+                user=self.other_requester,
+            ).exists()
+        )
+
+        # Non-requester role receives 403
+        self.client.post(self.logout_url, secure=True)
+        self._login_as(self.supervisor.login_id, self.staff_passcode)
+        non_req = self.client.post(self.confirm_url, secure=True)
+        self.assertEqual(non_req.status_code, 403)
+
+        # Owner checks: GET -> 405, missing -> 404, non-Finished -> 409 (BR-009)
+        self.client.post(self.logout_url, secure=True)
+        self._login_as(self.requester.login_id, self.requester_passcode)
+        self.assertEqual(self.client.get(self.confirm_url, secure=True).status_code, 405)
+
+        missing_url = reverse("requester:task_confirm", kwargs={"request_id": 999999})
+        self.assertEqual(self.client.post(missing_url, secure=True).status_code, 404)
+
+        for non_finished in (
+            Task.Status.PENDING,
+            Task.Status.AWAITING_APPROVAL,
+            Task.Status.IN_PROGRESS,
+            Task.Status.DISCARDED,
+            Task.Status.CONFIRMED,
+        ):
+            with self.subTest(status=non_finished):
+                self.task.status = non_finished
+                self.task.save(update_fields=["status"])
+                resp = self.client.post(
+                    self.confirm_url,
+                    data={"satisfaction_rating": Task.SatisfactionRating.GOOD},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 409)
+

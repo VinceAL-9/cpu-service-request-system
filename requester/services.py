@@ -29,6 +29,7 @@ from core.models import (
     Notification,
     Office,
     ServiceRequest,
+    Task,
     Unit,
     UserAccount,
 )
@@ -747,3 +748,153 @@ def list_requester_notifications(
         .filter(user=requester)
         .order_by("-created_at", "-notification_id")[:bounded_limit]
     )
+
+
+TASK_FEEDBACK_MAX_LENGTH = 500  # AS-10, DR-033
+DEFAULT_SATISFACTION_RATING = Task.SatisfactionRating.FAIR  # FR-020, DR-032
+INVALID_SATISFACTION_RATING_MESSAGE = "Please select a valid satisfaction rating."
+FEEDBACK_TOO_LONG_MESSAGE = "Feedback must be at most 500 characters."
+CONFIRMATION_NOT_SAVED_MESSAGE = "Confirmation not saved. Try again."
+
+
+class TaskConfirmationError(Exception):
+    """Domain or persistence error raised when confirming a Finished task fails (FR-020, BR-009)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+def confirm_finished_task(
+    *,
+    requester: UserAccount,
+    request_id: int,
+    satisfaction_rating: str = "",
+    feedback: str = "",
+    path: str = "",
+) -> Task:
+    """Atomically confirm a Finished task with rating (default Fair), optional feedback, and audit log (FR-020, BR-009, BR-013, DR-032 to DR-034, FR-042)."""
+    if (
+        requester.role != UserAccount.Role.REQUESTER
+        or not requester.is_active
+        or requester.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise PermissionError("Only active Requester accounts may confirm finished tasks.")
+
+    raw_rating = satisfaction_rating.strip() if isinstance(satisfaction_rating, str) else ""
+    if not raw_rating:
+        resolved_rating = DEFAULT_SATISFACTION_RATING
+    elif raw_rating not in Task.SatisfactionRating.values:
+        raise TaskConfirmationError(
+            "invalid_rating",
+            INVALID_SATISFACTION_RATING_MESSAGE,
+            field_errors={"satisfaction_rating": INVALID_SATISFACTION_RATING_MESSAGE},
+        )
+    else:
+        resolved_rating = raw_rating
+
+    normalized_feedback = feedback.strip() if isinstance(feedback, str) else ""
+    if len(normalized_feedback) > TASK_FEEDBACK_MAX_LENGTH:
+        raise TaskConfirmationError(
+            "feedback_too_long",
+            FEEDBACK_TOO_LONG_MESSAGE,
+            field_errors={"feedback": FEEDBACK_TOO_LONG_MESSAGE},
+        )
+
+    forbidden_request_number: str | None = None
+    try:
+        with transaction.atomic():
+            # Lock ServiceRequest and Task separately without nullable outer joins for PostgreSQL compatibility.
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise TaskConfirmationError("not_found", "Service request not found.")
+
+            if service_request.requester_id != requester.user_id:
+                forbidden_request_number = service_request.request_number
+            else:
+                task = (
+                    Task.objects.select_for_update()
+                    .filter(request_id=service_request.request_id)
+                    .first()
+                )
+                if task is None or task.status != Task.Status.FINISHED:
+                    raise TaskConfirmationError(
+                        "invalid_state",
+                        "Only Finished tasks can be confirmed.",
+                    )
+
+                confirmed_date = timezone.localdate()
+                if task.actual_finish is not None and confirmed_date < task.actual_finish:
+                    confirmed_date = task.actual_finish
+
+                previous_status = task.status
+                task.satisfaction_rating = resolved_rating
+                task.feedback = normalized_feedback
+                task.confirmed_at = confirmed_date
+                task.status = Task.Status.CONFIRMED
+                task.save(
+                    update_fields=[
+                        "satisfaction_rating",
+                        "feedback",
+                        "confirmed_at",
+                        "status",
+                    ]
+                )
+
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value=previous_status,
+                    new_value=Task.Status.CONFIRMED,
+                    reason=(
+                        f"Requester confirmed Task #{task.task_id} "
+                        f"({service_request.request_number}) with rating '{resolved_rating}'"
+                    )[:300],
+                    user=requester,
+                    request=service_request,
+                )
+    except TaskConfirmationError:
+        raise
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to confirm finished task",
+            extra={
+                "requester_id": requester.user_id,
+                "request_id": request_id,
+            },
+        )
+        raise TaskConfirmationError("save_failed", CONFIRMATION_NOT_SAVED_MESSAGE) from exc
+
+    if forbidden_request_number is not None:
+        record_denied_access(
+            user=requester,
+            path=path or f"/requester/requests/{request_id}/confirm/",
+            method="POST",
+            reason=(
+                f"Requester {requester.login_id} attempted to confirm "
+                f"another requester's request {forbidden_request_number}."
+            ),
+        )
+        raise TaskConfirmationError("forbidden", ACCESS_DENIED_MESSAGE)
+
+    logger.info(
+        "Finished task confirmed by requester",
+        extra={
+            "requester_id": requester.user_id,
+            "request_id": service_request.request_id,
+            "task_id": task.task_id,
+            "satisfaction_rating": task.satisfaction_rating,
+        },
+    )
+    return task

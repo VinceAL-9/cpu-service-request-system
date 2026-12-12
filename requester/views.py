@@ -4,7 +4,7 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.cache import add_never_cache_headers
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -12,19 +12,22 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import ServiceRequest, UserAccount
+from core.models import ServiceRequest, Task, UserAccount
 from core.routing import resolve_responsible_unit
 from core.responses import plain_text_response
 from requester.forms import (
     RequesterLoginForm,
     RequesterRegistrationForm,
     ServiceRequestForm,
+    TaskConfirmationForm,
 )
 from requester.services import (
     RequesterRegistrationError,
     ServiceRequestAccessError,
     ServiceRequestSubmissionError,
+    TaskConfirmationError,
     authenticate_requester,
+    confirm_finished_task,
     get_requester_service_request,
     list_requester_notifications,
     list_requester_service_requests,
@@ -116,6 +119,32 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     return response
 
 
+def _render_request_detail(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    service_request: ServiceRequest,
+    confirmation_form: TaskConfirmationForm | None = None,
+    error_message: str = "",
+    status: int = 200,
+) -> HttpResponse:
+    response = render(
+        request,
+        "requester/request_detail.html",
+        {
+            "interface_id": "IF-003",
+            "user_account": user,
+            "service_request": service_request,
+            "confirmation_form": confirmation_form or TaskConfirmationForm(),
+            "rating_choices": Task.SatisfactionRating.choices,
+            "error_message": error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
 @require_GET
 @role_required(UserAccount.Role.REQUESTER)
 def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpResponse:
@@ -132,18 +161,60 @@ def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpRe
             return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
         return plain_text_response(exc.message, status=404, never_cache=True)
 
-    response = render(
+    return _render_request_detail(request, user=user, service_request=service_request)
+
+
+@require_POST
+@role_required(UserAccount.Role.REQUESTER)
+def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-003 / FR-020 / UC-06: Confirm a Finished task with satisfaction rating (default Fair) and optional feedback."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = TaskConfirmationForm(request.POST)
+    form.is_valid()
+    rating_input: str = form.cleaned_data.get("satisfaction_rating", "")
+    feedback_input: str = form.cleaned_data.get("feedback", "")
+
+    try:
+        task = confirm_finished_task(
+            requester=user,
+            request_id=request_id,
+            satisfaction_rating=rating_input,
+            feedback=feedback_input,
+            path=request.path,
+        )
+    except TaskConfirmationError as exc:
+        if exc.error_code == "forbidden":
+            return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        service_request = get_requester_service_request(
+            user,
+            request_id=request_id,
+            path=request.path,
+        )
+        status_map = {
+            "invalid_rating": 400,
+            "feedback_too_long": 400,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }
+        return _render_request_detail(
+            request,
+            user=user,
+            service_request=service_request,
+            confirmation_form=form,
+            error_message=exc.message,
+            status=status_map.get(exc.error_code, 500),
+        )
+
+    messages.success(
         request,
-        "requester/request_detail.html",
-        {
-            "interface_id": "IF-003",
-            "user_account": user,
-            "service_request": service_request,
-        },
-        status=200,
+        f"Completion confirmed with rating '{task.satisfaction_rating}'.",
     )
-    add_never_cache_headers(response)
-    return response
+    return redirect("requester:request_detail", request_id=request_id)
 
 
 @require_http_methods(["GET", "POST"])

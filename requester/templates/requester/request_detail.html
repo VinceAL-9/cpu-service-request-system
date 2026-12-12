@@ -7,6 +7,8 @@
 {% block subheading %}<p>Sent {{ service_request.submitted_at|date:"M j, Y, g:i A" }}</p>{% endblock %}
 
 {% block content %}
+{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+
 <div class="split">
     <section class="wide panel glass" aria-labelledby="request-heading">
         <div class="panel-head">
@@ -38,9 +40,70 @@
             <dl class="facts">
                 <div class="span-all"><dt>Request status</dt><dd><span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span></dd></div>
                 <div class="span-all"><dt>Task status</dt><dd>{% if service_request.task %}<span class="status st-{{ service_request.task.status|slugify }}">{{ service_request.task.status }}</span>{% else %}Not yet converted to a task{% endif %}</dd></div>
+                {% if service_request.task and service_request.task.status == "Confirmed" %}
+                <div class="span-all"><dt>Satisfaction rating</dt><dd>{{ service_request.task.satisfaction_rating }}</dd></div>
+                {% if service_request.task.confirmed_at %}
+                <div class="span-all"><dt>Confirmed on</dt><dd>{{ service_request.task.confirmed_at|date:"Y-m-d" }}</dd></div>
+                {% endif %}
+                {% if service_request.task.feedback %}
+                <div class="span-all"><dt>Feedback</dt><dd class="prose">{{ service_request.task.feedback }}</dd></div>
+                {% endif %}
+                {% endif %}
             </dl>
             <a class="btn btn-ghost btn-sm" href="{% url 'requester:dashboard' %}">Back to my requests</a>
         </section>
     </aside>
 </div>
+
+{% if service_request.task and service_request.task.status == "Finished" %}
+<section class="panel glass" id="confirm-completion" aria-labelledby="confirm-completion-heading">
+    <div class="panel-head">
+        <div>
+            <h2 id="confirm-completion-heading">Confirm completion and rate service</h2>
+            <p>Review the completed work, optionally rate the service, and confirm closure.</p>
+        </div>
+    </div>
+    <form class="form" method="post" action="{% url 'requester:task_confirm' service_request.request_id %}">
+        {% csrf_token %}
+        <fieldset class="field"{% if confirmation_form.satisfaction_rating.errors %} data-invalid="true"{% endif %}>
+            <legend>Satisfaction rating <span class="optional">(optional — defaults to Fair)</span></legend>
+            <div class="chips">
+                {% for value, label in rating_choices %}
+                <label class="chip">
+                    <input
+                        type="radio"
+                        name="satisfaction_rating"
+                        value="{{ value }}"
+                        {% if confirmation_form.satisfaction_rating.value == value %}checked{% endif %}
+                    >
+                    <span>{{ label }}</span>
+                </label>
+                {% endfor %}
+            </div>
+            {% for error in confirmation_form.satisfaction_rating.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </fieldset>
+
+        <div class="field"{% if confirmation_form.feedback.errors %} data-invalid="true"{% endif %}>
+            <label for="id_feedback">Written feedback <span class="optional">(optional, up to 500 characters)</span></label>
+            <textarea
+                id="id_feedback"
+                name="feedback"
+                rows="3"
+                maxlength="500"
+                placeholder="Share any comments about the completed work..."
+                {% if confirmation_form.feedback.errors %}aria-invalid="true"{% endif %}
+            >{{ confirmation_form.feedback.value|default_if_none:"" }}</textarea>
+            {% for error in confirmation_form.feedback.errors %}
+            <p class="field-error" role="alert">{{ error }}</p>
+            {% endfor %}
+        </div>
+
+        <div class="form-actions">
+            <button class="btn btn-gold" type="submit">Confirm completion</button>
+        </div>
+    </form>
+</section>
+{% endif %}
 {% endblock %}

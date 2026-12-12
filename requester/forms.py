@@ -274,3 +274,19 @@ class ServiceRequestForm(forms.Form):
 
         self.apply_error_accessibility_attrs()
         return cleaned_data
+
+
+class TaskConfirmationForm(forms.Form):
+    """Validate requester confirmation rating and optional feedback (FR-020, DR-032, DR-033)."""
+
+    satisfaction_rating = forms.CharField(
+        required=False,
+        strip=True,
+        label="Satisfaction rating",
+    )
+    feedback = forms.CharField(
+        required=False,
+        strip=True,
+        label="Feedback (optional)",
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 500}),
+    )
