@@ -4,13 +4,20 @@ from dataclasses import dataclass
 from datetime import date
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Prefetch
+from django.db.models import Case, CharField, Exists, OuterRef, Prefetch, QuerySet, Value, When
 from django.utils import timezone
 
 from core.models import CrewMember, Task, TaskAssignment, UserAccount
 
 # FR-039: the public display lists only work that is open on the current working day.
 TASK_DISPLAY_STATUSES = (Task.Status.PENDING, Task.Status.IN_PROGRESS)
+
+# FR-029 / DR-077: open task statuses whose unreleased assignments keep a crew member OCCUPIED.
+ACTIVE_ASSIGNMENT_TASK_STATUSES = (
+    Task.Status.PENDING,
+    Task.Status.AWAITING_APPROVAL,
+    Task.Status.IN_PROGRESS,
+)
 
 
 class CrewAccessDeniedError(PermissionError):
@@ -43,6 +50,50 @@ def _resolve_pagination(limit: int | None, offset: int) -> tuple[int, int]:
     return resolved_limit, offset
 
 
+def resolve_crew_display_status(
+    *,
+    stored_status: str,
+    has_active_assignment: bool,
+) -> str:
+    """Derive displayed crew status per FR-029 and DR-077.
+
+    - Manual UNAVAILABLE overrides are always preserved (FR-028, FR-029).
+    - Crew members with an active (unreleased, open) task assignment are OCCUPIED.
+    - Unassigned crew members default to AVAILABLE.
+    """
+    if stored_status == CrewMember.Status.UNAVAILABLE:
+        return CrewMember.Status.UNAVAILABLE
+    if has_active_assignment:
+        return CrewMember.Status.OCCUPIED
+    return CrewMember.Status.AVAILABLE
+
+
+def _with_effective_status(queryset: QuerySet[CrewMember]) -> QuerySet[CrewMember]:
+    """Annotate CrewMember rows with derived display_status using a single EXISTS subquery (FR-029, DR-077)."""
+    active_assignment = Exists(
+        TaskAssignment.objects.filter(
+            crew_id=OuterRef("pk"),
+            released_at__isnull=True,
+            task__status__in=ACTIVE_ASSIGNMENT_TASK_STATUSES,
+        )
+    )
+    return queryset.annotate(
+        has_active_assignment=active_assignment,
+        display_status=Case(
+            When(
+                status=CrewMember.Status.UNAVAILABLE,
+                then=Value(CrewMember.Status.UNAVAILABLE),
+            ),
+            When(
+                has_active_assignment=True,
+                then=Value(CrewMember.Status.OCCUPIED),
+            ),
+            default=Value(CrewMember.Status.AVAILABLE),
+            output_field=CharField(),
+        ),
+    )
+
+
 def list_crew_for_actor(
     user: UserAccount,
     *,
@@ -51,7 +102,7 @@ def list_crew_for_actor(
     limit: int | None = None,
     offset: int = 0,
 ) -> CrewPage:
-    """Return a bounded, role-scoped page of CrewMember records for an authorized actor."""
+    """Return a bounded, role-scoped page of CrewMember records with derived FR-029 availability."""
     resolved_limit, resolved_offset = _resolve_pagination(limit, offset)
 
     if status and status not in CrewMember.Status.values:
@@ -68,8 +119,10 @@ def list_crew_for_actor(
     else:
         raise CrewAccessDeniedError("Actor role is not authorized to list crew members.")
 
+    queryset = _with_effective_status(queryset)
+
     if status:
-        queryset = queryset.filter(status=status)
+        queryset = queryset.filter(display_status=status)
     if trade:
         queryset = queryset.filter(trade=trade)
 
@@ -85,8 +138,12 @@ def list_crew_for_actor(
 
 
 def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
-    """Fetch a single CrewMember enforcing unit-level ownership for Unit staff."""
-    crew_member = CrewMember.objects.select_related("unit").filter(crew_id=crew_id).first()
+    """Fetch a single CrewMember enforcing unit-level ownership and FR-029 display status."""
+    crew_member = (
+        _with_effective_status(CrewMember.objects.select_related("unit"))
+        .filter(crew_id=crew_id)
+        .first()
+    )
     if crew_member is None:
         raise CrewNotFoundError(f"Crew member {crew_id} does not exist.")
 

@@ -52,7 +52,7 @@
                     <td><a class="id-link" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a><div class="cell-sub">Crew #{{ member.crew_id }}</div></td>
                     <td data-label="Trade">{{ member.trade }}</td>
                     <td class="num" data-label="Level">{{ member.maintenance_level }}</td>
-                    <td data-label="Availability"><span class="status st-{{ member.status|slugify }}">{{ member.status }}</span></td>
+                    <td data-label="Availability">{% with shown_status=member.display_status|default:member.status %}<span class="status st-{{ shown_status|slugify }}">{{ shown_status }}</span>{% endwith %}</td>
                     <td class="muted" data-label="Service unit">{{ member.unit.name }}</td>
                 </tr>
                 {% endfor %}

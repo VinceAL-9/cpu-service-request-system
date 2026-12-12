@@ -549,3 +549,189 @@ class CrewApplicationTests(TestCase):
         self.assertContains(page, 'id="task-filters"')
         self.assertContains(page, 'id="task-status-filter"')
         self.assertEqual(data.status_code, 200)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class CrewAvailabilityDisplayTC029Tests(TestCase):
+    """TC-029: Unassigned crew display AVAILABLE by default while preserving manual UNAVAILABLE overrides (FR-029, FR-028, DR-077)."""
+
+    def setUp(self) -> None:
+        self.staff_passcode = "UnitStaff#2026!"
+        self.unit_staff = UserAccount.objects.create(
+            login_id="unit_tc029",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS maintenance form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Nursing")
+        self.building = Building.objects.create(name="Loreto Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="req_tc029",
+            full_name="Prof. Mario Santos",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+        self.unassigned_crew = CrewMember.objects.create(
+            full_name="Pedro Free",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=2,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+        # Even if stored status drifted to OCCUPIED with no active assignment, FR-029 displays AVAILABLE
+        self.stale_unassigned_crew = CrewMember.objects.create(
+            full_name="Juan Unassigned",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        # Manually marked UNAVAILABLE remains UNAVAILABLE even when unassigned
+        self.unavailable_crew = CrewMember.objects.create(
+            full_name="Mario OnLeave",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=1,
+            status=CrewMember.Status.UNAVAILABLE,
+            unit=self.unit,
+        )
+        self.assigned_crew = CrewMember.objects.create(
+            full_name="Carlos Busy",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=4,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        self.service_request = ServiceRequest.objects.create(
+            request_number="SR-2026-02901",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair main bathroom pipe leak.",
+            room_number="101",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.active_task = Task.objects.create(
+            description="Main pipe leak repair",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("1500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.IN_PROGRESS,
+            request=self.service_request,
+        )
+        self.active_assignment = TaskAssignment.objects.create(
+            task=self.active_task,
+            crew=self.assigned_crew,
+        )
+
+        self.login_url = reverse("core:login")
+        self.roster_url = reverse("crew:dashboard")
+
+    def _login_unit_staff(self) -> None:
+        resp = self.client.post(
+            self.login_url,
+            data={"login_id": self.unit_staff.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc029_unassigned_crew_display_available_and_manual_unavailable_retained(self) -> None:
+        self._login_unit_staff()
+
+        # Filter by Available: includes both unassigned crew, excludes occupied and manual unavailable
+        avail_resp = self.client.get(f"{self.roster_url}?status=Available", secure=True)
+        self.assertEqual(avail_resp.status_code, 200)
+        avail_body = avail_resp.content.decode("utf-8")
+        self.assertIn("Pedro Free", avail_body)
+        self.assertIn("Juan Unassigned", avail_body)
+        self.assertNotIn("Mario OnLeave", avail_body)
+        self.assertNotIn("Carlos Busy", avail_body)
+
+        # Filter by Unavailable: retains manual UNAVAILABLE override for unassigned crew
+        unavail_resp = self.client.get(f"{self.roster_url}?status=Unavailable", secure=True)
+        self.assertEqual(unavail_resp.status_code, 200)
+        unavail_body = unavail_resp.content.decode("utf-8")
+        self.assertIn("Mario OnLeave", unavail_body)
+        self.assertIn("Unavailable", unavail_body)
+        self.assertNotIn("Pedro Free", unavail_body)
+        self.assertNotIn("Juan Unassigned", unavail_body)
+
+        # Filter by Occupied: only crew with an active open task assignment
+        occ_resp = self.client.get(f"{self.roster_url}?status=Occupied", secure=True)
+        self.assertEqual(occ_resp.status_code, 200)
+        occ_body = occ_resp.content.decode("utf-8")
+        self.assertIn("Carlos Busy", occ_body)
+        self.assertNotIn("Juan Unassigned", occ_body)
+        self.assertNotIn("Mario OnLeave", occ_body)
+
+        # Detail views also show effective status
+        stale_detail = self.client.get(
+            reverse("crew:detail", kwargs={"crew_id": self.stale_unassigned_crew.crew_id}),
+            secure=True,
+        )
+        self.assertContains(stale_detail, ">Available<")
+
+        unavail_detail = self.client.get(
+            reverse("crew:detail", kwargs={"crew_id": self.unavailable_crew.crew_id}),
+            secure=True,
+        )
+        self.assertContains(unavail_detail, ">Unavailable<")
+
+    def test_tc029_releasing_or_finishing_task_returns_crew_to_available_unless_unavailable(self) -> None:
+        from crew.services import resolve_crew_display_status
+
+        # Pure helper checks
+        self.assertEqual(
+            resolve_crew_display_status(
+                stored_status=CrewMember.Status.OCCUPIED,
+                has_active_assignment=False,
+            ),
+            CrewMember.Status.AVAILABLE,
+        )
+        self.assertEqual(
+            resolve_crew_display_status(
+                stored_status=CrewMember.Status.UNAVAILABLE,
+                has_active_assignment=False,
+            ),
+            CrewMember.Status.UNAVAILABLE,
+        )
+        self.assertEqual(
+            resolve_crew_display_status(
+                stored_status=CrewMember.Status.AVAILABLE,
+                has_active_assignment=True,
+            ),
+            CrewMember.Status.OCCUPIED,
+        )
+
+        # Releasing the assignment returns Carlos Busy to Available
+        self.active_assignment.released_at = timezone.now()
+        self.active_assignment.save(update_fields=["released_at"])
+        member = get_crew_member_for_actor(self.unit_staff, self.assigned_crew.crew_id)
+        self.assertEqual(getattr(member, "display_status"), CrewMember.Status.AVAILABLE)
+
+        # Manually marking UNAVAILABLE preserves UNAVAILABLE even when unassigned
+        self.assigned_crew.status = CrewMember.Status.UNAVAILABLE
+        self.assigned_crew.save(update_fields=["status"])
+        member_unavail = get_crew_member_for_actor(self.unit_staff, self.assigned_crew.crew_id)
+        self.assertEqual(getattr(member_unavail, "display_status"), CrewMember.Status.UNAVAILABLE)

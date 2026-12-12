@@ -10,7 +10,7 @@
 <section class="panel glass" aria-labelledby="crew-details-heading">
     <div class="panel-head">
         <h2 id="crew-details-heading">Crew profile</h2>
-        <span class="status st-{{ member.status|slugify }}">{{ member.status }}</span>
+        {% with shown_status=member.display_status|default:member.status %}<span class="status st-{{ shown_status|slugify }}">{{ shown_status }}</span>{% endwith %}
     </div>
     <dl class="facts">
         <div><dt>Crew ID</dt><dd>{{ member.crew_id }}</dd></div>
