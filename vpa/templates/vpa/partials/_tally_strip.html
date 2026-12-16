@@ -1,0 +1,60 @@
+{% if tally_mode == "approvals" %}
+<nav id="vpa-tally-strip" class="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Approval summary"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if over_budget_requests %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#over-budget-section">
+        <span class="inline-flex items-center gap-2 text-sm font-semibold text-cpu-muted">
+            {% if over_budget_requests %}<span class="w-2.5 h-2.5 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Over-budget requests
+        </span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ over_budget_requests|length }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if overtime_tasks %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#overtime-section">
+        <span class="inline-flex items-center gap-2 text-sm font-semibold text-cpu-muted">
+            {% if overtime_tasks %}<span class="w-2.5 h-2.5 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Weekend overtime tasks
+        </span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ overtime_tasks|length }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if pending_requesters %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#pending-requesters-section">
+        <span class="inline-flex items-center gap-2 text-sm font-semibold text-cpu-muted">
+            {% if pending_requesters %}<span class="w-2.5 h-2.5 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Pending requester registrations
+        </span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ pending_requesters|length }}</span>
+    </a>
+</nav>
+{% else %}
+<nav id="vpa-tally-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3" aria-label="Summary"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if pending_requesters %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#pending-requesters-section">
+        <span class="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cpu-muted">
+            {% if pending_requesters %}<span class="w-2 h-2 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Registrations to review
+        </span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">{{ pending_requesters|length }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if pending_approvals_count %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="{% url 'vpa:approvals' %}">
+        <span class="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cpu-muted">
+            {% if pending_approvals_count %}<span class="w-2 h-2 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Budget &amp; overtime approvals
+        </span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">{{ pending_approvals_count }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs hover:border-cpu-navy/40 transition no-underline" href="#registered-units">
+        <span class="text-xs sm:text-sm font-semibold text-cpu-muted">Service units</span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">{{ units|length }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if held_requests %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#held-requests">
+        <span class="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cpu-muted">
+            {% if held_requests %}<span class="w-2 h-2 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Held requests
+        </span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">{{ held_requests|length }}</span>
+    </a>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if overtime_tasks %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10 hover:border-cpu-navy/40{% endif %}" href="#overtime-section">
+        <span class="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-cpu-muted">
+            {% if overtime_tasks %}<span class="w-2 h-2 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>{% endif %}
+            Overtime approvals
+        </span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">{{ overtime_tasks|length }}</span>
+    </a>
+</nav>
+{% endif %}

@@ -6,208 +6,70 @@
 {% block heading %}Approvals{% endblock %}
 {% block subheading %}<p>Review over-budget requests, weekend overtime tasks, and pending requester registrations awaiting VPA approval.</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Back to overview</a>
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:dashboard' %}">Back to overview</a>
 {% endblock %}
 
 {% block content %}
-{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+{% if error_message %}
+<p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+{% endif %}
 
-<nav class="tally" aria-label="Approval summary">
-    <a class="tally-item{% if over_budget_requests %} is-attention{% endif %}" href="#over-budget-approvals">
-        <span class="tally-k">Over-budget requests</span>
-        <span class="tally-v">{{ over_budget_requests|length }}</span>
-    </a>
-    <a class="tally-item{% if overtime_tasks %} is-attention{% endif %}" href="#overtime-approvals">
-        <span class="tally-k">Weekend overtime tasks</span>
-        <span class="tally-v">{{ overtime_tasks|length }}</span>
-    </a>
-    <a class="tally-item{% if pending_requesters %} is-attention{% endif %}" href="#pending-requester-approvals">
-        <span class="tally-k">Pending requester registrations</span>
-        <span class="tally-v">{{ pending_requesters|length }}</span>
-    </a>
-</nav>
+{% include "vpa/partials/_tally_strip.html" %}
 
-<section class="panel glass" id="over-budget-approvals" aria-labelledby="over-budget-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="over-budget-heading">Over-budget requests</h2>
-            <p>Requests marked For VPA Approval because estimated task cost exceeds the unit budget limit.</p>
-        </div>
-        <span class="muted">{{ over_budget_requests|length }} item{{ over_budget_requests|length|pluralize }}</span>
+<div x-data="{ activeQueue: 'all' }" class="space-y-6">
+    <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full w-fit" role="tablist" aria-label="Filter approval queues">
+        <button
+            type="button"
+            role="tab"
+            @click="activeQueue = 'all'"
+            :aria-selected="String(activeQueue === 'all')"
+            :class="activeQueue === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            All
+        </button>
+        <button
+            type="button"
+            role="tab"
+            @click="activeQueue = 'over-budget'"
+            :aria-selected="String(activeQueue === 'over-budget')"
+            :class="activeQueue === 'over-budget' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            Over-budget
+        </button>
+        <button
+            type="button"
+            role="tab"
+            @click="activeQueue = 'overtime'"
+            :aria-selected="String(activeQueue === 'overtime')"
+            :class="activeQueue === 'overtime' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            Weekend overtime
+        </button>
+        <button
+            type="button"
+            role="tab"
+            @click="activeQueue = 'registrations'"
+            :aria-selected="String(activeQueue === 'registrations')"
+            :class="activeQueue === 'registrations' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            Registrations
+        </button>
     </div>
-    {% if over_budget_requests %}
-    <div class="table-scroll">
-        <table class="data stack">
-            <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Unit</th>
-                    <th scope="col">Task</th>
-                    <th scope="col" class="num">Estimated cost (PHP)</th>
-                    <th scope="col" class="num">Budget limit (PHP)</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" class="end">Decision</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for req in over_budget_requests %}
-                <tr>
-                    <td>
-                        <div class="cell-main">{{ req.request_number }}</div>
-                        <div class="cell-sub">{{ req.job_type }} · {{ req.building.name }}</div>
-                    </td>
-                    <td data-label="Unit">{% if req.unit %}{{ req.unit.name }}{% else %}Unassigned{% endif %}</td>
-                    <td class="wrap" data-label="Task">{{ req.task.description }}</td>
-                    <td class="num" data-label="Estimated cost (PHP)">{{ req.task.estimated_total_cost|floatformat:"2g" }}</td>
-                    <td class="num" data-label="Budget limit (PHP)">{% if req.unit %}{{ req.unit.budget_limit|floatformat:"2g" }}{% else %}—{% endif %}</td>
-                    <td data-label="Status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span></td>
-                    <td data-label="Decision">
-                        <div class="decision">
-                            <form method="post" action="{% url 'vpa:over_budget_decline' req.request_id %}">
-                                {% csrf_token %}
-                                <label class="reason">
-                                    <span class="reason-label" aria-hidden="true">Decline reason <span class="reason-req">required</span></span>
-                                    <input
-                                        type="text"
-                                        name="decline_reason"
-                                        maxlength="500"
-                                        required
-                                        placeholder="Enter reason (max 500 chars)"
-                                        value="{% if decline_error_request_id == req.request_id %}{{ decline_reason_value }}{% endif %}"
-                                        aria-label="Decline reason for {{ req.request_number }} (required)"
-                                        {% if decline_error_request_id == req.request_id %}aria-invalid="true" aria-describedby="decline-error-{{ req.request_id }}"{% endif %}
-                                    >
-                                </label>
-                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
-                                {% if decline_error_request_id == req.request_id and error_message %}
-                                <p class="field-error" id="decline-error-{{ req.request_id }}" role="alert">{{ error_message }}</p>
-                                {% endif %}
-                            </form>
-                            <form method="post" action="{% url 'vpa:over_budget_approve' req.request_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="empty"><strong>No over-budget requests</strong><p>No requests are currently For VPA Approval.</p></div>
-    {% endif %}
-</section>
 
-<section class="panel glass" id="overtime-approvals" aria-labelledby="overtime-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="overtime-heading">Weekend overtime tasks</h2>
-            <p>Tasks whose planned start falls on a Saturday or Sunday and require VPA overtime approval before starting.</p>
-        </div>
-        <span class="muted">{{ overtime_tasks|length }} task{{ overtime_tasks|length|pluralize }}</span>
+    <div x-show="activeQueue === 'all' || activeQueue === 'over-budget'">
+        {% include "vpa/partials/_over_budget_section.html" %}
     </div>
-    {% if overtime_tasks %}
-    <div class="table-scroll">
-        <table class="data stack">
-            <thead>
-                <tr>
-                    <th scope="col">Task</th>
-                    <th scope="col">Unit</th>
-                    <th scope="col">Priority</th>
-                    <th scope="col">Planned start</th>
-                    <th scope="col">Planned end</th>
-                    <th scope="col">Overtime status</th>
-                    <th scope="col" class="end">Decision</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for task in overtime_tasks %}
-                <tr>
-                    <td class="wrap">
-                        <div class="cell-main">Task #{{ task.task_id }} · {{ task.request.request_number }}</div>
-                        <div class="cell-sub">{{ task.description }}</div>
-                    </td>
-                    <td data-label="Unit">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}Unassigned{% endif %}</td>
-                    <td data-label="Priority">Priority {{ task.priority_level }}</td>
-                    <td class="muted" data-label="Planned start">{{ task.planned_start|date:"Y-m-d (l)" }}</td>
-                    <td class="muted" data-label="Planned end">{{ task.planned_end|date:"Y-m-d" }}</td>
-                    <td data-label="Overtime status"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
-                    <td data-label="Decision">
-                        <div class="decision">
-                            <form method="post" action="{% url 'vpa:overtime_decline' task.task_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
-                            </form>
-                            <form method="post" action="{% url 'vpa:overtime_approve' task.task_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="empty"><strong>No weekend overtime tasks</strong><p>No tasks are currently awaiting VPA overtime approval.</p></div>
-    {% endif %}
-</section>
 
-<section class="panel glass" id="pending-requester-approvals" aria-labelledby="pending-requester-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="pending-requester-heading">Pending requester registrations</h2>
-            <p>Approve eligible faculty and staff registrations, or reject with a mandatory reason.</p>
-        </div>
-        <span class="muted">{{ pending_requesters|length }} registration{{ pending_requesters|length|pluralize }}</span>
+    <div x-show="activeQueue === 'all' || activeQueue === 'overtime'">
+        {% include "vpa/partials/_overtime_section.html" %}
     </div>
-    {% if pending_requesters %}
-    <div class="table-scroll">
-        <table class="data stack">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Faculty ID</th>
-                    <th scope="col">Office</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" class="end">Decision</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for requester in pending_requesters %}
-                <tr>
-                    <td>
-                        <div class="cell-main">{{ requester.full_name }}</div>
-                        <div class="cell-sub">{{ requester.affiliation }}</div>
-                    </td>
-                    <td class="muted" data-label="Faculty ID">{{ requester.login_id }}</td>
-                    <td class="muted" data-label="Office">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
-                    <td data-label="Status"><span class="status st-{{ requester.account_status|slugify }}">{{ requester.account_status }}</span></td>
-                    <td data-label="Decision">
-                        <div class="decision">
-                            <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
-                                {% csrf_token %}
-                                <label class="reason">
-                                    <span class="reason-label" aria-hidden="true">Reason <span class="reason-req">required to reject</span></span>
-                                    <input type="text" name="rejection_reason" maxlength="300" required aria-label="Reason for rejecting {{ requester.full_name }} (required to reject)">
-                                </label>
-                                <button class="btn btn-danger btn-sm" type="submit">Reject</button>
-                            </form>
-                            <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+
+    <div x-show="activeQueue === 'all' || activeQueue === 'registrations'">
+        {% include "vpa/partials/_pending_requesters_section.html" %}
     </div>
-    {% else %}
-    <div class="empty"><strong>No pending requester registrations</strong><p>No requester registrations are currently awaiting VPA approval.</p></div>
-    {% endif %}
-</section>
+</div>
 {% endblock %}

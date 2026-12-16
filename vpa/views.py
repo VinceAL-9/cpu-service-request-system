@@ -5,6 +5,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.vary import vary_on_headers
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -13,7 +14,7 @@ from core.auth import (
     role_required,
 )
 from core.models import UserAccount
-from core.responses import plain_text_response
+from core.responses import is_htmx, plain_text_response
 from vpa.forms import (
     OverBudgetDeclineForm,
     RequesterRejectionForm,
@@ -36,7 +37,6 @@ from vpa.services import (
     get_vpa_unit_view_data,
     handle_overtime_decision,
     list_held_requests,
-    list_overtime_tasks_for_vpa,
     list_over_budget_approvals,
     list_overtime_approvals,
     list_pending_requesters,
@@ -98,11 +98,45 @@ def vpa_login_view(request: HttpRequest) -> HttpResponse:
     return response
 
 
+def _resolve_vpa_surface(request: HttpRequest, default: str) -> str:
+    """Resolve whether an HTMX mutation originated from the VPA dashboard or approvals screen."""
+    explicit = (request.POST.get("surface") or request.GET.get("surface") or "").strip()
+    if explicit in ("approvals", "dashboard"):
+        return explicit
+    current_url = request.headers.get("HX-Current-URL", "")
+    if "/approvals/" in current_url:
+        return "approvals"
+    return default
+
+
+def _vpa_tally_context(surface: str) -> dict[str, object]:
+    """Build fresh queue counts and lists for VPA OOB tally and partial updates."""
+    over_budget_requests = list(list_over_budget_approvals())
+    overtime_tasks = list(list_overtime_approvals())
+    pending_requesters = list(list_pending_requesters())
+    ctx: dict[str, object] = {
+        "over_budget_requests": over_budget_requests,
+        "overtime_tasks": overtime_tasks,
+        "pending_requesters": pending_requesters,
+        "total_pending_approvals": (
+            len(over_budget_requests) + len(overtime_tasks) + len(pending_requesters)
+        ),
+        "tally_mode": "approvals" if surface == "approvals" else "dashboard",
+    }
+    if surface == "dashboard":
+        ctx["units"] = list(list_registered_units())
+        ctx["held_requests"] = list(list_held_requests())
+        ctx["pending_approvals_count"] = len(over_budget_requests) + len(overtime_tasks)
+    return ctx
+
+
 def _render_vpa_dashboard(
     request: HttpRequest,
     *,
     user: UserAccount,
     error_message: str = "",
+    reject_error_user_id: int | None = None,
+    rejection_reason_value: str = "",
     status: int = 200,
 ) -> HttpResponse:
     over_budget_requests = list(list_over_budget_approvals())
@@ -113,14 +147,16 @@ def _render_vpa_dashboard(
         {
             "interface_id": "IF-001",
             "user_account": user,
-            "units": list_registered_units(),
-            "pending_requesters": list_pending_requesters(),
-            "held_requests": list_held_requests(),
-            "overtime_tasks": list_overtime_tasks_for_vpa(),
+            "units": list(list_registered_units()),
+            "pending_requesters": list(list_pending_requesters()),
+            "held_requests": list(list_held_requests()),
             "over_budget_requests": over_budget_requests,
             "overtime_tasks": overtime_tasks,
             "pending_approvals_count": len(over_budget_requests) + len(overtime_tasks),
+            "tally_mode": "dashboard",
             "error_message": error_message,
+            "reject_error_user_id": reject_error_user_id,
+            "rejection_reason_value": rejection_reason_value,
         },
         status=status,
     )
@@ -129,6 +165,7 @@ def _render_vpa_dashboard(
 
 
 @require_GET
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def vpa_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-001: VPA role landing screen showing registered units and pending requester registrations."""
@@ -178,6 +215,8 @@ def _render_vpa_approvals(
     error_message: str = "",
     decline_error_request_id: int | None = None,
     decline_reason_value: str = "",
+    reject_error_user_id: int | None = None,
+    rejection_reason_value: str = "",
     status: int = 200,
 ) -> HttpResponse:
     over_budget_requests = list(list_over_budget_approvals())
@@ -197,9 +236,12 @@ def _render_vpa_approvals(
                 + len(overtime_tasks)
                 + len(pending_requesters)
             ),
+            "tally_mode": "approvals",
             "error_message": error_message,
             "decline_error_request_id": decline_error_request_id,
             "decline_reason_value": decline_reason_value,
+            "reject_error_user_id": reject_error_user_id,
+            "rejection_reason_value": rejection_reason_value,
         },
         status=status,
     )
@@ -208,6 +250,7 @@ def _render_vpa_approvals(
 
 
 @require_GET
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
     """IF-001 / FR-008 / CR-046: VPA Approvals Screen listing over-budget requests, overtime tasks, and pending requester registrations."""
@@ -216,10 +259,12 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def over_budget_approve_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-001 / FR-005 / UC-04: Approve a forwarded over-budget request-task and release it to Pending."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    surface = _resolve_vpa_surface(request, "approvals")
     try:
         service_request, task = approve_over_budget_request(
             vpa_user=vpa_user,
@@ -232,25 +277,56 @@ def over_budget_approve_view(request: HttpRequest, request_id: int) -> HttpRespo
             "invalid_state": 409,
             "save_failed": 500,
         }
+        status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "vpa/partials/_over_budget_section.html",
+                {
+                    **_vpa_tally_context(surface),
+                    "section_error": exc.message,
+                    "oob_tally": True,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return _render_vpa_approvals(
             request,
             user=vpa_user,
             error_message=exc.message,
-            status=status_map.get(exc.error_code, 500),
+            status=status_code,
         )
 
-    messages.success(
-        request,
-        f"{service_request.request_number} (Task #{task.task_id}) approved and released to Pending.",
-    )
+    success_msg = f"{service_request.request_number} (Task #{task.task_id}) approved and released to Pending."
+    if is_htmx(request):
+        response = render(
+            request,
+            "vpa/partials/_over_budget_section.html",
+            {
+                **_vpa_tally_context(surface),
+                "oob_tally": True,
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def over_budget_decline_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-001 / FR-003 / UC-04: Decline a forwarded over-budget request-task with mandatory reason."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    surface = _resolve_vpa_surface(request, "approvals")
     form = OverBudgetDeclineForm(request.POST)
     form.is_valid()
     decline_reason: str = form.cleaned_data.get("decline_reason", "")
@@ -270,19 +346,51 @@ def over_budget_decline_view(request: HttpRequest, request_id: int) -> HttpRespo
             "invalid_state": 409,
             "save_failed": 500,
         }
+        status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "vpa/partials/_over_budget_section.html",
+                {
+                    **_vpa_tally_context(surface),
+                    "section_error": exc.message,
+                    "error_message": exc.message,
+                    "decline_error_request_id": request_id,
+                    "decline_reason_value": request.POST.get("decline_reason", ""),
+                    "oob_tally": True,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return _render_vpa_approvals(
             request,
             user=vpa_user,
             error_message=exc.message,
             decline_error_request_id=request_id,
             decline_reason_value=request.POST.get("decline_reason", ""),
-            status=status_map.get(exc.error_code, 500),
+            status=status_code,
         )
 
-    messages.success(
-        request,
-        f"{service_request.request_number} (Task #{task.task_id}) declined and task discarded.",
-    )
+    success_msg = f"{service_request.request_number} (Task #{task.task_id}) declined and task discarded."
+    if is_htmx(request):
+        response = render(
+            request,
+            "vpa/partials/_over_budget_section.html",
+            {
+                **_vpa_tally_context(surface),
+                "oob_tally": True,
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")
 
 
@@ -292,6 +400,7 @@ def _overtime_decision_view(
     decision: str,
 ) -> HttpResponse:
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    surface = _resolve_vpa_surface(request, "dashboard")
     try:
         task = handle_overtime_decision(
             vpa_user=vpa_user,
@@ -306,21 +415,51 @@ def _overtime_decision_view(
             "invalid_actor": 403,
             "save_failed": 500,
         }
+        status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "vpa/partials/_overtime_section.html",
+                {
+                    **_vpa_tally_context(surface),
+                    "section_error": exc.message,
+                    "oob_tally": True,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return _render_vpa_dashboard(
             request,
             user=vpa_user,
             error_message=exc.message,
-            status=status_map.get(exc.error_code, 500),
+            status=status_code,
         )
 
-    messages.success(
-        request,
-        f"Overtime for Task #{task.task_id} is now {task.overtime_status}.",
-    )
+    success_msg = f"Overtime for Task #{task.task_id} is now {task.overtime_status}."
+    if is_htmx(request):
+        response = render(
+            request,
+            "vpa/partials/_overtime_section.html",
+            {
+                **_vpa_tally_context(surface),
+                "oob_tally": True,
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("vpa:dashboard")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def overtime_approve_view(request: HttpRequest, task_id: int) -> HttpResponse:
     """Approve a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
@@ -328,6 +467,7 @@ def overtime_approve_view(request: HttpRequest, task_id: int) -> HttpResponse:
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def overtime_decline_view(request: HttpRequest, task_id: int) -> HttpResponse:
     """Decline a task whose overtime status is Awaiting VPA (FR-045, FR-042)."""
@@ -335,10 +475,12 @@ def overtime_decline_view(request: HttpRequest, task_id: int) -> HttpResponse:
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
     """IF-001 / FR-009 / UC-09: Approve a PENDING requester registration and set status to ACTIVE."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    surface = _resolve_vpa_surface(request, "dashboard")
     try:
         requester = approve_requester_registration(
             vpa_user=vpa_user,
@@ -351,6 +493,21 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
             "save_failed": 500,
         }
         status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "vpa/partials/_pending_requesters_section.html",
+                {
+                    **_vpa_tally_context(surface),
+                    "section_error": exc.message,
+                    "oob_tally": True,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return _render_vpa_dashboard(
             request,
             user=vpa_user,
@@ -358,18 +515,33 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
             status=status_code,
         )
 
-    messages.success(
-        request,
-        f"Requester '{requester.full_name}' ({requester.login_id}) is now ACTIVE.",
-    )
+    success_msg = f"Requester '{requester.full_name}' ({requester.login_id}) is now ACTIVE."
+    if is_htmx(request):
+        response = render(
+            request,
+            "vpa/partials/_pending_requesters_section.html",
+            {
+                **_vpa_tally_context(surface),
+                "oob_tally": True,
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("vpa:dashboard")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
     """IF-001 / FR-010 / UC-09: Reject a PENDING requester registration with mandatory reason."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    surface = _resolve_vpa_surface(request, "dashboard")
     form = RequesterRejectionForm(request.POST)
     form.is_valid()
     rejection_reason: str = form.cleaned_data.get("rejection_reason", "")
@@ -389,17 +561,50 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
             "save_failed": 500,
         }
         status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "vpa/partials/_pending_requesters_section.html",
+                {
+                    **_vpa_tally_context(surface),
+                    "section_error": exc.message,
+                    "error_message": exc.message,
+                    "reject_error_user_id": user_id,
+                    "rejection_reason_value": request.POST.get("rejection_reason", ""),
+                    "oob_tally": True,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return _render_vpa_dashboard(
             request,
             user=vpa_user,
             error_message=exc.message,
+            reject_error_user_id=user_id,
+            rejection_reason_value=request.POST.get("rejection_reason", ""),
             status=status_code,
         )
 
-    messages.success(
-        request,
-        f"Requester '{requester.full_name}' ({requester.login_id}) registration rejected.",
-    )
+    success_msg = f"Requester '{requester.full_name}' ({requester.login_id}) registration rejected."
+    if is_htmx(request):
+        response = render(
+            request,
+            "vpa/partials/_pending_requesters_section.html",
+            {
+                **_vpa_tally_context(surface),
+                "oob_tally": True,
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("vpa:dashboard")
 
 

@@ -5,201 +5,107 @@
 {% block heading %}Office of the VPA{% endblock %}
 {% block subheading %}<p>{% now "l, F j" %}. {% if pending_requesters %}{{ pending_requesters|length }} registration{{ pending_requesters|length|pluralize }} waiting for you.{% else %}No registrations are waiting.{% endif %}</p>{% endblock %}
 {% block actions %}
-<a class="btn {% if pending_requesters %}btn-ghost{% else %}btn-gold{% endif %}" href="{% url 'vpa:unit_register' %}">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+<a class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full px-5 text-sm font-bold transition {% if pending_requesters %}border border-cpu-ink/20 bg-white text-cpu-ink hover:bg-cpu-paper{% else %}bg-cpu-gold hover:bg-cpu-gold-hover text-cpu-navy shadow-xs{% endif %}" href="{% url 'vpa:unit_register' %}">
+    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     Register a service unit
 </a>
 {% endblock %}
 
 {% block content %}
-{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+{% if error_message %}
+<p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+{% endif %}
 
-<nav class="tally" aria-label="Summary">
-    <a class="tally-item{% if pending_requesters %} is-attention{% endif %}" href="#pending-requesters">
-        <span class="tally-k">Registrations to review</span>
-        <span class="tally-v">{{ pending_requesters|length }}</span>
-    </a>
-    <a class="tally-item{% if pending_approvals_count %} is-attention{% endif %}" href="{% url 'vpa:approvals' %}">
-        <span class="tally-k">Budget &amp; overtime approvals</span>
-        <span class="tally-v">{{ pending_approvals_count }}</span>
-    </a>
-    <a class="tally-item" href="#registered-units">
-        <span class="tally-k">Service units</span>
-        <span class="tally-v">{{ units|length }}</span>
-    </a>
-    <a class="tally-item{% if held_requests %} is-attention{% endif %}" href="#held-requests">
-        <span class="tally-k">Held requests</span>
-        <span class="tally-v">{{ held_requests|length }}</span>
-    </a>
-    <a class="tally-item{% if overtime_tasks %} is-attention{% endif %}" href="#overtime-requests">
-        <span class="tally-k">Overtime approvals</span>
-        <span class="tally-v">{{ overtime_tasks|length }}</span>
-    </a>
-</nav>
+{% include "vpa/partials/_tally_strip.html" %}
 
-<section class="panel glass" id="overtime-requests" aria-labelledby="overtime-requests-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="overtime-requests-heading">Weekend overtime approvals</h2>
-            <p>Approve or decline tasks awaiting VPA authorization.</p>
+{% include "vpa/partials/_overtime_section.html" %}
+
+{% include "vpa/partials/_pending_requesters_section.html" %}
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <section class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" id="registered-units" aria-labelledby="registered-units-heading">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="registered-units-heading" class="text-lg font-bold text-cpu-ink">Service units</h2>
+            <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ units|length }} unit{{ units|length|pluralize }}</span>
         </div>
-    </div>
-    {% if overtime_tasks %}
-    <div class="table-scroll">
-        <table class="data stack">
-            <thead>
-                <tr>
-                    <th scope="col">Task</th>
-                    <th scope="col">Request</th>
-                    <th scope="col">Unit</th>
-                    <th scope="col">Planned dates</th>
-                    <th scope="col" class="end">Decision</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for task in overtime_tasks %}
-                <tr>
-                    <td><div class="cell-main">Task #{{ task.task_id }}</div><div class="cell-sub">{{ task.description }}</div></td>
-                    <td class="muted" data-label="Request">{{ task.request.request_number }}</td>
-                    <td class="muted" data-label="Unit">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}None{% endif %}</td>
-                    <td class="muted" data-label="Planned dates">{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</td>
-                    <td data-label="Decision">
-                        <div class="decision">
-                            <form method="post" action="{% url 'vpa:overtime_decline' task.task_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-danger btn-sm" type="submit">Decline</button>
-                            </form>
-                            <form method="post" action="{% url 'vpa:overtime_approve' task.task_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="empty"><strong>No overtime is awaiting approval</strong><p>Weekend overtime decisions will appear here.</p></div>
-    {% endif %}
-</section>
 
-<section class="panel glass" id="pending-requesters" aria-labelledby="pending-requesters-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="pending-requesters-heading">Requester registrations</h2>
-            <p>Approve eligible faculty, or reject with a reason they will see.</p>
-        </div>
-    </div>
-    {% if pending_requesters %}
-    <div class="table-scroll">
-        <table class="data stack">
-            <thead>
-                <tr>
-                    <th scope="col">Name</th>
-                    <th scope="col">Faculty ID</th>
-                    <th scope="col">Office</th>
-                    <th scope="col">Status</th>
-                    <th scope="col" class="end">Decision</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for requester in pending_requesters %}
-                <tr>
-                    <td><div class="cell-main">{{ requester.full_name }}</div><div class="cell-sub">{{ requester.affiliation }}</div></td>
-                    <td class="muted" data-label="Faculty ID">{{ requester.login_id }}</td>
-                    <td class="muted" data-label="Office">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
-                    <td data-label="Status"><span class="status st-{{ requester.account_status|slugify }}">{{ requester.account_status }}</span></td>
-                    <td data-label="Decision">
-                        <div class="decision">
-                            <form method="post" action="{% url 'vpa:requester_reject' requester.user_id %}">
-                                {% csrf_token %}
-                                <label class="reason">
-                                    <span class="reason-label" aria-hidden="true">Reason <span class="reason-req">required to reject</span></span>
-                                    <input type="text" name="rejection_reason" maxlength="300" required aria-label="Reason for rejecting {{ requester.full_name }} (required to reject)">
-                                </label>
-                                <button class="btn btn-danger btn-sm" type="submit">Reject</button>
-                            </form>
-                            <form method="post" action="{% url 'vpa:requester_approve' requester.user_id %}">
-                                {% csrf_token %}
-                                <button class="btn btn-navy btn-sm" type="submit">Approve</button>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="empty"><strong>All caught up</strong><p>No requester registrations are waiting for review.</p></div>
-    {% endif %}
-</section>
-
-<div class="split">
-    <section class="wide panel glass" id="registered-units" aria-labelledby="registered-units-heading">
-        <div class="panel-head">
-            <h2 id="registered-units-heading">Service units</h2>
-        </div>
         {% if units %}
-        <div class="table-scroll">
-            <table class="data stack">
+        <div class="hidden md:block overflow-x-auto">
+            <table class="w-full border-collapse text-left tabular-nums">
                 <thead>
-                    <tr>
-                        <th scope="col">Unit</th>
-                        <th scope="col">Supervisor</th>
-                        <th scope="col">Secretary</th>
-                        <th scope="col" class="num">Budget limit</th>
-                        <th scope="col" class="end">View</th>
+                    <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                        <th scope="col" class="py-2.5 pr-4">Unit</th>
+                        <th scope="col" class="py-2.5 px-4">Supervisor</th>
+                        <th scope="col" class="py-2.5 px-4">Secretary</th>
+                        <th scope="col" class="py-2.5 px-4 text-right">Budget limit</th>
+                        <th scope="col" class="py-2.5 pl-4 text-right">View</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody class="divide-y divide-cpu-ink/10 text-sm">
                     {% for unit in units %}
-                    <tr>
-                        <td class="wrap"><div class="cell-main"><a class="id-link" href="{% url 'vpa:unit_view' unit.unit_id %}">{{ unit.name }}</a></div><div class="cell-sub">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div></td>
-                        <td class="muted" data-label="Supervisor">{{ unit.supervisor.full_name }}</td>
-                        <td class="muted" data-label="Secretary">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
-                        <td class="num" data-label="Budget limit">₱{{ unit.budget_limit|floatformat:"2g" }}</td>
-                        <td class="end" data-label="View"><a class="btn btn-outline btn-sm" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a></td>
+                    <tr class="hover:bg-cpu-paper/60 transition">
+                        <td class="py-3.5 pr-4 align-top max-w-xs">
+                            <div class="font-bold"><a class="text-cpu-navy hover:underline" href="{% url 'vpa:unit_view' unit.unit_id %}">{{ unit.name }}</a></div>
+                            <div class="text-xs text-cpu-muted mt-0.5">Unit {{ unit.unit_id }}. {{ unit.request_form_details }}</div>
+                        </td>
+                        <td class="py-3.5 px-4 align-top text-cpu-ink-2">{{ unit.supervisor.full_name }}</td>
+                        <td class="py-3.5 px-4 align-top text-cpu-muted">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
+                        <td class="py-3.5 px-4 align-top text-right font-bold text-cpu-ink whitespace-nowrap">₱{{ unit.budget_limit|floatformat:"2g" }}</td>
+                        <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
+                            <a class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-cpu-navy/35 px-4 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
+
+        <div class="md:hidden space-y-3">
+            {% for unit in units %}
+            <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2.5">
+                <div class="flex items-start justify-between gap-2">
+                    <a class="text-base font-bold text-cpu-navy hover:underline" href="{% url 'vpa:unit_view' unit.unit_id %}">{{ unit.name }}</a>
+                    <span class="text-sm font-extrabold text-cpu-ink tabular-nums shrink-0">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+                </div>
+                <p class="text-xs text-cpu-muted">Unit {{ unit.unit_id }} · {{ unit.request_form_details }}</p>
+                <p class="text-xs text-cpu-ink-2">Supervisor: {{ unit.supervisor.full_name }} · Secretary: {% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</p>
+                <a class="inline-flex w-full min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white text-sm font-bold text-cpu-navy" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+            </article>
+            {% endfor %}
+        </div>
         {% else %}
-        <div class="empty">
-            <strong>No service units registered</strong>
-            <p>Register a unit so requests can be routed to it.</p>
-            <a class="btn btn-navy" href="{% url 'vpa:unit_register' %}">Register a service unit</a>
+        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-2">
+            <strong class="text-sm font-bold text-cpu-ink">No service units registered</strong>
+            <p class="text-sm text-cpu-muted">Register a unit so requests can be routed to it.</p>
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy px-5 text-sm font-bold text-white" href="{% url 'vpa:unit_register' %}">Register a service unit</a>
         </div>
         {% endif %}
     </section>
 
-    <section class="narrow panel glass" id="held-requests" aria-labelledby="held-requests-heading">
-        <div class="panel-head">
-            <div>
-                <h2 id="held-requests-heading">Held requests</h2>
-                <p>No registered unit handles their job type yet.</p>
-            </div>
+    <section class="lg:col-span-4 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" id="held-requests" aria-labelledby="held-requests-heading">
+        <div>
+            <h2 id="held-requests-heading" class="text-lg font-bold text-cpu-ink">Held requests</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">No registered unit handles their job type yet.</p>
         </div>
+
         {% if held_requests %}
-        <div class="table-scroll">
-            <table class="data">
-                <thead>
-                    <tr><th scope="col">Request</th></tr>
-                </thead>
-                <tbody>
-                    {% for req in held_requests %}
-                    <tr>
-                        <td class="wrap"><div class="cell-main">{{ req.request_number }}</div><div class="cell-sub"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span></div><div class="cell-sub">{{ req.job_type }}, {{ req.work_category }}</div><div class="cell-sub">{{ req.building.name }}</div></td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+        <div class="space-y-3">
+            {% for req in held_requests %}
+            <article class="rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3.5 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-bold text-cpu-ink">{{ req.request_number }}</span>
+                    {% include "core/partials/_status_badge.html" with status=req.status %}
+                </div>
+                <p class="text-xs font-semibold text-cpu-ink-2">{{ req.job_type }}, {{ req.work_category }}</p>
+                <p class="text-xs text-cpu-muted">{{ req.building.name }}</p>
+            </article>
+            {% endfor %}
         </div>
         {% else %}
-        <div class="empty"><strong>No held requests</strong><p>Requests that need a unit show up here.</p></div>
+        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-5 space-y-1">
+            <strong class="text-sm font-bold text-cpu-ink">No held requests</strong>
+            <p class="text-sm text-cpu-muted">Requests that need a unit show up here.</p>
+        </div>
         {% endif %}
     </section>
 </div>

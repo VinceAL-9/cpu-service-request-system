@@ -7,48 +7,119 @@
 {% block subheading %}<p>Set up the team that takes a group of facilities requests.</p>{% endblock %}
 
 {% block content %}
-<div class="split">
-    <form class="wide form glass" method="post" action="{% url 'vpa:unit_register' %}" novalidate aria-label="Register service unit">
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        method="post"
+        action="{% url 'vpa:unit_register' %}"
+        novalidate
+        aria-label="Register service unit"
+        x-data="{
+            budgetRaw: '',
+            detailsLen: 0,
+            submitting: false,
+            init() { this.sync(); },
+            sync() {
+                this.budgetRaw = this.$el.querySelector('[name=budget_limit]')?.value || '';
+                this.detailsLen = (this.$el.querySelector('[name=request_form_details]')?.value || '').length;
+            },
+            get formattedBudget() {
+                const n = Number(String(this.budgetRaw).replace(/,/g, ''));
+                if (!Number.isFinite(n) || this.budgetRaw.trim() === '') return '';
+                return '₱' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            }
+        }"
+        @input="sync()"
+        @change="sync()"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
         {% csrf_token %}
-        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
 
-        <div class="field">
-            <label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
-            <input id="{{ form.name.id_for_label }}" name="{{ form.name.html_name }}" type="text" maxlength="80" placeholder="e.g. Facilities Management Services" value="{{ form.name.value|default_if_none:'' }}" required>
+        <div class="field"{% if form.name.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.name.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.name.label }}</label>
+            <input
+                id="{{ form.name.id_for_label }}"
+                name="{{ form.name.html_name }}"
+                type="text"
+                maxlength="80"
+                placeholder="e.g. Facilities Management Services"
+                value="{{ form.name.value|default_if_none:'' }}"
+                {% if form.name.errors %} aria-invalid="true"{% endif %}
+                required
+            >
+            {% for error in form.name.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
-        <div class="field-row">
-            <div class="field">
-                <label for="{{ form.supervisor.id_for_label }}">{{ form.supervisor.label }}</label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="field"{% if form.supervisor.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.supervisor.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.supervisor.label }}</label>
                 {{ form.supervisor }}
+                {% for error in form.supervisor.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
             </div>
-            <div class="field">
-                <label for="{{ form.secretary.id_for_label }}">{{ form.secretary.label }}</label>
+            <div class="field"{% if form.secretary.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.secretary.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.secretary.label }}</label>
                 {{ form.secretary }}
+                {% for error in form.secretary.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
             </div>
         </div>
 
-        <div class="field">
-            <label for="{{ form.budget_limit.id_for_label }}">{{ form.budget_limit.label }}</label>
-            <input id="{{ form.budget_limit.id_for_label }}" name="{{ form.budget_limit.html_name }}" type="number" step="0.01" min="0.00" max="10000000.00" inputmode="decimal" value="{{ form.budget_limit.value|default_if_none:'100000.00' }}" required>
-            <p class="hint">The most this unit may spend on one task, in Philippine pesos.</p>
+        <div class="field"{% if form.budget_limit.errors %} data-invalid="true"{% endif %}>
+            <div class="flex items-center justify-between gap-2">
+                <label for="{{ form.budget_limit.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.budget_limit.label }}</label>
+                <span x-show="formattedBudget" x-cloak class="text-xs font-bold text-cpu-navy tabular-nums" x-text="formattedBudget" aria-hidden="true"></span>
+            </div>
+            <input
+                id="{{ form.budget_limit.id_for_label }}"
+                name="{{ form.budget_limit.html_name }}"
+                type="number"
+                step="0.01"
+                min="0.00"
+                max="10000000.00"
+                inputmode="decimal"
+                value="{{ form.budget_limit.value|default_if_none:'100000.00' }}"
+                {% if form.budget_limit.errors %} aria-invalid="true"{% endif %}
+                required
+            >
+            <p class="text-xs sm:text-sm text-cpu-muted">The most this unit may spend on one task, in Philippine pesos (default ₱100,000.00).</p>
+            {% for error in form.budget_limit.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
-        <div class="field">
-            <label for="{{ form.request_form_details.id_for_label }}">{{ form.request_form_details.label }}</label>
-            <textarea id="{{ form.request_form_details.id_for_label }}" name="{{ form.request_form_details.html_name }}" maxlength="2000" rows="4" required>{{ form.request_form_details.value|default_if_none:'' }}</textarea>
-            <p class="hint">Requesters see this when they pick the unit, so say what kind of work it takes.</p>
+        <div class="field"{% if form.request_form_details.errors %} data-invalid="true"{% endif %}>
+            <div class="flex items-center justify-between gap-2">
+                <label for="{{ form.request_form_details.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.request_form_details.label }}</label>
+                <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="detailsLen.toLocaleString() + ' / 2,000'" aria-hidden="true"></span>
+            </div>
+            <textarea
+                id="{{ form.request_form_details.id_for_label }}"
+                name="{{ form.request_form_details.html_name }}"
+                maxlength="2000"
+                rows="4"
+                {% if form.request_form_details.errors %} aria-invalid="true"{% endif %}
+                required
+            >{{ form.request_form_details.value|default_if_none:'' }}</textarea>
+            <p class="text-xs sm:text-sm text-cpu-muted">Requesters see this when they pick the unit, so say what kind of work it takes.</p>
+            {% for error in form.request_form_details.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
-        <div class="form-actions">
-            <a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Cancel</a>
-            <button class="btn btn-navy" type="submit">Register service unit</button>
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                <span x-text="submitting ? 'Registering…' : 'Register service unit'">Register service unit</span>
+            </button>
         </div>
     </form>
 
-    <aside class="narrow">
-        <section class="side-card glass" aria-labelledby="unit-next-heading">
-            <h2 id="unit-next-heading">After you register</h2>
+    <aside class="lg:col-span-4 lg:sticky lg:top-6">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="unit-next-heading">
+            <h2 id="unit-next-heading" class="text-base font-bold text-cpu-ink">After you register</h2>
             <ol class="steps">
                 <li>The unit appears in Service units on your overview.</li>
                 <li>Requests whose job type the unit handles are routed to it.</li>

@@ -2461,3 +2461,214 @@ class VPAApprovalsScreenTC008Tests(TestCase):
         self.client.post(self.logout_url, secure=True)
         self._login_as_vpa()
         self.assertEqual(self.client.post(self.approvals_url, secure=True).status_code, 405)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class Phase5VPAHTMXOversightTests(TestCase):
+    """Phase 5: Verify VPA HTMX approval/decline/reject flows, OOB tally & toasts, and FR-007 zero-PII unit_view."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!Phase5Test!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+        self.office = Office.objects.create(name="College of Nursing")
+        self.building = Building.objects.create(name="Loreto Hall")
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_p5",
+            full_name="Dr. Maria Santos",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_p5",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("50000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="FAC-P5-ACTIVE",
+            full_name="Prof. Private Requester",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.crew = CrewMember.objects.create(
+            full_name="Crew Private Member",
+            trade=CrewMember.Trade.PLUMBING,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+
+        self.over_budget_req = ServiceRequest.objects.create(
+            request_number="SR-2026-05101",
+            job_type=ServiceRequest.JobType.OFFICE_RENOVATION,
+            work_category=ServiceRequest.WorkCategory.INSTALLATION,
+            details="Auditorium ceiling panels replacement.",
+            room_number="100",
+            status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.over_budget_task = Task.objects.create(
+            description="Replace auditorium ceiling panels",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("75000.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.AWAITING_APPROVAL,
+            request=self.over_budget_req,
+        )
+
+        self.overtime_req = ServiceRequest.objects.create(
+            request_number="SR-2026-05102",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Weekend riser valve repair.",
+            room_number="102",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.overtime_task = Task.objects.create(
+            description="Weekend riser valve repair",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("2000.00"),
+            planned_start=date(2026, 12, 19),
+            planned_end=date(2026, 12, 20),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=self.overtime_req,
+        )
+        TaskAssignment.objects.create(task=self.overtime_task, crew=self.crew)
+
+        self.pending_req = UserAccount.objects.create(
+            login_id="FAC-P5-PEND",
+            full_name="Prof. Pending Applicant",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            affiliation="Faculty",
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+
+        login_resp = self.client.post(
+            reverse("vpa:login"),
+            data={"passcode": self.vpa_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_htmx_over_budget_decline_validation_and_approve_oob_updates(self) -> None:
+        decline_url = reverse("vpa:over_budget_decline", kwargs={"request_id": self.over_budget_req.request_id})
+        bad_decline = self.client.post(
+            decline_url,
+            data={"decline_reason": "", "surface": "approvals"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(bad_decline.status_code, 400)
+        bad_body = bad_decline.content.decode("utf-8")
+        self.assertIn('id="over-budget-section"', bad_body)
+        self.assertIn('role="alert"', bad_body)
+        self.assertNotIn(self.requester.full_name, bad_body)
+        self.assertNotIn(self.crew.full_name, bad_body)
+
+        approve_url = reverse("vpa:over_budget_approve", kwargs={"request_id": self.over_budget_req.request_id})
+        ok_approve = self.client.post(
+            approve_url,
+            data={"surface": "approvals"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok_approve.status_code, 200)
+        ok_body = ok_approve.content.decode("utf-8")
+        self.assertIn('id="over-budget-section"', ok_body)
+        self.assertIn("No over-budget requests", ok_body)
+        self.assertIn('id="vpa-tally-strip"', ok_body)
+        self.assertIn('hx-swap-oob="outerHTML"', ok_body)
+        self.assertIn('hx-swap-oob="beforeend"', ok_body)
+        self.assertNotIn("<!DOCTYPE html>", ok_body)
+
+    def test_htmx_overtime_and_requester_decisions_oob_updates(self) -> None:
+        ot_approve_url = reverse("vpa:overtime_approve", kwargs={"task_id": self.overtime_task.task_id})
+        ot_resp = self.client.post(
+            ot_approve_url,
+            data={"surface": "dashboard"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ot_resp.status_code, 200)
+        ot_body = ot_resp.content.decode("utf-8")
+        self.assertIn('id="overtime-section"', ot_body)
+        self.assertIn("No weekend overtime tasks", ot_body)
+        self.assertIn('id="vpa-tally-strip"', ot_body)
+        self.assertIn('hx-swap-oob="beforeend"', ot_body)
+        self.assertNotIn(self.crew.full_name, ot_body)
+
+        reject_url = reverse("vpa:requester_reject", kwargs={"user_id": self.pending_req.user_id})
+        bad_reject = self.client.post(
+            reject_url,
+            data={"rejection_reason": "", "surface": "dashboard"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(bad_reject.status_code, 400)
+        self.assertIn('role="alert"', bad_reject.content.decode("utf-8"))
+
+        approve_url = reverse("vpa:requester_approve", kwargs={"user_id": self.pending_req.user_id})
+        ok_req = self.client.post(
+            approve_url,
+            data={"surface": "dashboard"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok_req.status_code, 200)
+        req_body = ok_req.content.decode("utf-8")
+        self.assertIn('id="pending-requesters-section"', req_body)
+        self.assertIn("No pending requester registrations", req_body)
+        self.assertIn('hx-swap-oob="beforeend"', req_body)
+
+    def test_unit_view_status_breakdown_and_zero_pii(self) -> None:
+        unit_view_url = reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id})
+        resp = self.client.get(unit_view_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+        self.assertIn("Status breakdown", body)
+        self.assertIn("SR-2026-05101", body)
+        self.assertIn("SR-2026-05102", body)
+        for pii in (
+            self.requester.full_name,
+            self.requester.login_id,
+            self.crew.full_name,
+        ):
+            self.assertNotIn(pii, body)
+

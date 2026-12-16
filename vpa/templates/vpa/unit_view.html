@@ -6,166 +6,281 @@
 {% block heading %}{{ unit.name }}{% endblock %}
 {% block subheading %}<p>Unit View — requests and tasks grouped by status and priority. Budget limit: ₱{{ unit.budget_limit|floatformat:"2g" }}.</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-ghost" href="{% url 'vpa:dashboard' %}">Back to overview</a>
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:dashboard' %}">Back to overview</a>
 {% endblock %}
 
 {% block content %}
-<nav class="tally" aria-label="Unit summary">
-    <a class="tally-item" href="#unit-requests">
-        <span class="tally-k">Service requests</span>
-        <span class="tally-v">{{ total_requests }}</span>
+<nav class="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Unit summary">
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs hover:border-cpu-navy/40 transition no-underline" href="#unit-requests">
+        <span class="text-sm font-semibold text-cpu-muted">Service requests</span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ total_requests }}</span>
     </a>
-    <a class="tally-item" href="#unit-tasks">
-        <span class="tally-k">Tasks</span>
-        <span class="tally-v">{{ total_tasks }}</span>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs hover:border-cpu-navy/40 transition no-underline" href="#unit-tasks">
+        <span class="text-sm font-semibold text-cpu-muted">Tasks</span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ total_tasks }}</span>
     </a>
-    <div class="tally-item">
-        <span class="tally-k">Budget limit</span>
-        <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+    <div class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <span class="text-sm font-semibold text-cpu-muted">Budget limit</span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
     </div>
 </nav>
 
-<section class="panel glass" aria-labelledby="status-counts-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="status-counts-heading">Status breakdown</h2>
-            <p>Counts by request and task status for {{ unit.name }}.</p>
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" aria-labelledby="status-counts-heading">
+    <div>
+        <h2 id="status-counts-heading" class="text-lg font-bold text-cpu-ink">Status breakdown</h2>
+        <p class="text-sm text-cpu-muted mt-0.5">Counts by request and task status for {{ unit.name }}.</p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="space-y-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-cpu-muted">Requests</h3>
+            <div class="space-y-2.5">
+                {% for item in request_status_counts %}
+                <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2 text-sm">
+                        {% include "core/partials/_status_badge.html" with status=item.status %}
+                        <span class="font-bold text-cpu-ink tabular-nums">{{ item.count }}</span>
+                    </div>
+                    <div class="h-1.5 w-full rounded-full bg-cpu-ink/10 overflow-hidden" aria-hidden="true">
+                        <div class="h-full rounded-full bg-cpu-navy" style="width: {% if total_requests %}{% widthratio item.count total_requests 100 %}{% else %}0{% endif %}%"></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="space-y-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-cpu-muted">Tasks</h3>
+            <div class="space-y-2.5">
+                {% for item in task_status_counts %}
+                <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2 text-sm">
+                        {% include "core/partials/_status_badge.html" with status=item.status %}
+                        <span class="font-bold text-cpu-ink tabular-nums">{{ item.count }}</span>
+                    </div>
+                    <div class="h-1.5 w-full rounded-full bg-cpu-ink/10 overflow-hidden" aria-hidden="true">
+                        <div class="h-full rounded-full bg-cpu-gold" style="width: {% if total_tasks %}{% widthratio item.count total_tasks 100 %}{% else %}0{% endif %}%"></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
         </div>
     </div>
-    <dl class="facts">
-        {% for item in request_status_counts %}
-        <div>
-            <dt>Requests · {{ item.status }}</dt>
-            <dd><span class="status st-{{ item.status|slugify }}">{{ item.count }}</span></dd>
-        </div>
-        {% endfor %}
-        {% for item in task_status_counts %}
-        <div>
-            <dt>Tasks · {{ item.status }}</dt>
-            <dd><span class="status st-{{ item.status|slugify }}">{{ item.count }}</span></dd>
-        </div>
-        {% endfor %}
-    </dl>
 </section>
 
-<section class="panel glass" id="unit-requests" aria-labelledby="unit-requests-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="unit-requests-heading">Service requests</h2>
-            <p>Grouped by status and ordered by linked task priority and submission date.</p>
+<div x-data="{ activeTab: 'all' }" class="space-y-6">
+    <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full w-fit" role="tablist" aria-label="View unit records">
+        <button
+            type="button"
+            role="tab"
+            @click="activeTab = 'all'"
+            :aria-selected="String(activeTab === 'all')"
+            :class="activeTab === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            All ({{ total_requests|add:total_tasks }})
+        </button>
+        <button
+            type="button"
+            role="tab"
+            @click="activeTab = 'requests'"
+            :aria-selected="String(activeTab === 'requests')"
+            :class="activeTab === 'requests' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            Requests ({{ total_requests }})
+        </button>
+        <button
+            type="button"
+            role="tab"
+            @click="activeTab = 'tasks'"
+            :aria-selected="String(activeTab === 'tasks')"
+            :class="activeTab === 'tasks' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            Tasks ({{ total_tasks }})
+        </button>
+    </div>
+
+    <section
+        x-show="activeTab === 'all' || activeTab === 'requests'"
+        x-data="{ statusFilter: 'all' }"
+        class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
+        id="unit-requests"
+        aria-labelledby="unit-requests-heading"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 id="unit-requests-heading" class="text-lg font-bold text-cpu-ink">Service requests</h2>
+                <p class="text-sm text-cpu-muted mt-0.5">Grouped by status and ordered by linked task priority and submission date.</p>
+            </div>
+            <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ total_requests }} request{{ total_requests|pluralize }}</span>
         </div>
-        <span class="muted">{{ total_requests }} request{{ total_requests|pluralize }}</span>
-    </div>
-    {% if request_groups %}
-    {% for group in request_groups %}
-    <div class="panel-head">
-        <h3 id="vpa-request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
-    </div>
-    <div class="table-scroll">
-        <table class="data stack" aria-labelledby="vpa-request-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Priority</th>
-                    <th scope="col">Job &amp; category</th>
-                    <th scope="col">Location</th>
-                    <th scope="col">Details</th>
-                    <th scope="col">Submitted</th>
-                </tr>
-            </thead>
-            <tbody>
+
+        {% if request_groups %}
+        <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full" role="tablist" aria-label="Filter unit service requests by status">
+            <button type="button" role="tab" @click="statusFilter = 'all'" :aria-selected="String(statusFilter === 'all')" :class="statusFilter === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'" class="shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold transition cursor-pointer">All</button>
+            {% for group in request_groups %}
+            <button type="button" role="tab" @click="statusFilter = '{{ group.status }}'" :aria-selected="String(statusFilter === '{{ group.status }}')" :class="statusFilter === '{{ group.status }}' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'" class="shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold transition cursor-pointer">{{ group.status }} ({{ group.requests|length }})</button>
+            {% endfor %}
+        </div>
+
+        {% for group in request_groups %}
+        <div x-show="statusFilter === 'all' || statusFilter === '{{ group.status }}'" class="space-y-3">
+            <h3 id="vpa-request-group-{{ forloop.counter }}" class="text-sm font-bold uppercase tracking-wider text-cpu-navy pt-1">{{ group.status }} ({{ group.requests|length }})</h3>
+
+            <div class="hidden md:block overflow-x-auto">
+                <table class="w-full border-collapse text-left tabular-nums" aria-labelledby="vpa-request-group-{{ forloop.counter }}">
+                    <thead>
+                        <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                            <th scope="col" class="py-2.5 pr-4">Request</th>
+                            <th scope="col" class="py-2.5 px-4">Priority</th>
+                            <th scope="col" class="py-2.5 px-4">Job &amp; category</th>
+                            <th scope="col" class="py-2.5 px-4">Location</th>
+                            <th scope="col" class="py-2.5 px-4">Details</th>
+                            <th scope="col" class="py-2.5 pl-4 text-right">Submitted</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                        {% for req in group.requests %}
+                        <tr class="hover:bg-cpu-paper/60 transition">
+                            <td class="py-3.5 pr-4 align-top whitespace-nowrap">
+                                <div class="font-bold text-cpu-ink">{{ req.request_number }}</div>
+                                {% if req.is_emergency %}<span class="mt-1 inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>{% endif %}
+                            </td>
+                            <td class="py-3.5 px-4 align-top whitespace-nowrap">
+                                {% if req.task_priority_level %}
+                                {% include "core/partials/_priority_badge.html" with level=req.task_priority_level %}
+                                {% else %}
+                                <span class="text-cpu-muted">—</span>
+                                {% endif %}
+                            </td>
+                            <td class="py-3.5 px-4 align-top">
+                                <div class="font-semibold text-cpu-ink">{{ req.job_type }}</div>
+                                <div class="text-xs text-cpu-muted mt-0.5">{% if req.work_category == "Others" and req.other_category_text %}{{ req.other_category_text }}{% else %}{{ req.work_category }}{% endif %}</div>
+                            </td>
+                            <td class="py-3.5 px-4 align-top">
+                                <div class="font-medium text-cpu-ink">{{ req.building_name }}, Room {{ req.room_number }}</div>
+                                <div class="text-xs text-cpu-muted mt-0.5">{{ req.office_name }}</div>
+                            </td>
+                            <td class="py-3.5 px-4 align-top max-w-xs text-cpu-ink-2">
+                                <div>{{ req.details }}</div>
+                                {% if req.decline_reason %}<div class="text-xs text-st-red mt-1">Decline reason: {{ req.decline_reason }}</div>{% endif %}
+                            </td>
+                            <td class="py-3.5 pl-4 align-top text-right text-cpu-muted whitespace-nowrap">{{ req.submitted_at|date:"Y-m-d" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="md:hidden space-y-3">
                 {% for req in group.requests %}
-                <tr>
-                    <td>
-                        <div class="cell-main">{{ req.request_number }}</div>
-                        {% if req.is_emergency %}<div class="cell-sub"><span class="flag-emergency">Emergency</span></div>{% endif %}
-                    </td>
-                    <td data-label="Priority">
-                        {% if req.task_priority_level %}
-                        <span class="status {% if req.task_priority_level == 4 %}st-declined{% elif req.task_priority_level == 3 %}st-pending{% else %}st-submitted{% endif %}">Priority {{ req.task_priority_level }}</span>
-                        {% else %}
-                        <span class="muted">—</span>
-                        {% endif %}
-                    </td>
-                    <td data-label="Job &amp; category">
-                        <div class="cell-main">{{ req.job_type }}</div>
-                        <div class="cell-sub">{% if req.work_category == "Others" and req.other_category_text %}{{ req.other_category_text }}{% else %}{{ req.work_category }}{% endif %}</div>
-                    </td>
-                    <td class="wrap" data-label="Location">
-                        <div class="cell-main">{{ req.building_name }}, Room {{ req.room_number }}</div>
-                        <div class="cell-sub">{{ req.office_name }}</div>
-                    </td>
-                    <td class="wrap" data-label="Details">
-                        <div>{{ req.details }}</div>
-                        {% if req.decline_reason %}<div class="cell-sub">Decline reason: {{ req.decline_reason }}</div>{% endif %}
-                    </td>
-                    <td class="muted" data-label="Submitted">{{ req.submitted_at|date:"Y-m-d" }}</td>
-                </tr>
+                <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <strong class="text-sm font-bold text-cpu-ink">{{ req.request_number }}</strong>
+                        {% if req.task_priority_level %}{% include "core/partials/_priority_badge.html" with level=req.task_priority_level %}{% endif %}
+                    </div>
+                    <p class="text-xs font-semibold text-cpu-ink-2">{{ req.job_type }} · {% if req.work_category == "Others" and req.other_category_text %}{{ req.other_category_text }}{% else %}{{ req.work_category }}{% endif %}</p>
+                    <p class="text-sm text-cpu-ink">{{ req.details }}</p>
+                    <p class="text-xs text-cpu-muted">{{ req.building_name }}, Room {{ req.room_number }} · {{ req.office_name }} · {{ req.submitted_at|date:"Y-m-d" }}</p>
+                    {% if req.decline_reason %}<p class="text-xs text-st-red">Decline reason: {{ req.decline_reason }}</p>{% endif %}
+                </article>
                 {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% else %}
-    <div class="empty">
-        <strong>No service requests for this unit</strong>
-        <p>This unit currently has no service request records.</p>
-    </div>
-    {% endif %}
-</section>
-
-<section class="panel glass" id="unit-tasks" aria-labelledby="unit-tasks-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="unit-tasks-heading">Tasks</h2>
-            <p>Grouped by status and ordered by priority level and planned start date.</p>
+            </div>
         </div>
-        <span class="muted">{{ total_tasks }} task{{ total_tasks|pluralize }}</span>
-    </div>
-    {% if task_groups %}
-    {% for group in task_groups %}
-    <div class="panel-head">
-        <h3 id="vpa-task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
-    </div>
-    <div class="table-scroll">
-        <table class="data stack" aria-labelledby="vpa-task-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Priority</th>
-                    <th scope="col">Task</th>
-                    <th scope="col">Request</th>
-                    <th scope="col">Urgency &amp; cost</th>
-                    <th scope="col" class="num">Estimated cost (PHP)</th>
-                    <th scope="col">Planned dates</th>
-                    <th scope="col">Overtime</th>
-                </tr>
-            </thead>
-            <tbody>
+        {% endfor %}
+        {% else %}
+        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+            <strong class="text-sm font-bold text-cpu-ink">No service requests for this unit</strong>
+            <p class="text-sm text-cpu-muted">This unit currently has no service request records.</p>
+        </div>
+        {% endif %}
+    </section>
+
+    <section
+        x-show="activeTab === 'all' || activeTab === 'tasks'"
+        x-data="{ statusFilter: 'all' }"
+        class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
+        id="unit-tasks"
+        aria-labelledby="unit-tasks-heading"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 id="unit-tasks-heading" class="text-lg font-bold text-cpu-ink">Tasks</h2>
+                <p class="text-sm text-cpu-muted mt-0.5">Grouped by status and ordered by priority level and planned start date.</p>
+            </div>
+            <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ total_tasks }} task{{ total_tasks|pluralize }}</span>
+        </div>
+
+        {% if task_groups %}
+        <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full" role="tablist" aria-label="Filter unit tasks by status">
+            <button type="button" role="tab" @click="statusFilter = 'all'" :aria-selected="String(statusFilter === 'all')" :class="statusFilter === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'" class="shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold transition cursor-pointer">All</button>
+            {% for group in task_groups %}
+            <button type="button" role="tab" @click="statusFilter = '{{ group.status }}'" :aria-selected="String(statusFilter === '{{ group.status }}')" :class="statusFilter === '{{ group.status }}' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'" class="shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold transition cursor-pointer">{{ group.status }} ({{ group.tasks|length }})</button>
+            {% endfor %}
+        </div>
+
+        {% for group in task_groups %}
+        <div x-show="statusFilter === 'all' || statusFilter === '{{ group.status }}'" class="space-y-3">
+            <h3 id="vpa-task-group-{{ forloop.counter }}" class="text-sm font-bold uppercase tracking-wider text-cpu-navy pt-1">{{ group.status }} ({{ group.tasks|length }})</h3>
+
+            <div class="hidden md:block overflow-x-auto">
+                <table class="w-full border-collapse text-left tabular-nums" aria-labelledby="vpa-task-group-{{ forloop.counter }}">
+                    <thead>
+                        <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                            <th scope="col" class="py-2.5 pr-4">Priority</th>
+                            <th scope="col" class="py-2.5 px-4">Task</th>
+                            <th scope="col" class="py-2.5 px-4">Request</th>
+                            <th scope="col" class="py-2.5 px-4">Urgency &amp; cost</th>
+                            <th scope="col" class="py-2.5 px-4 text-right">Estimated cost (PHP)</th>
+                            <th scope="col" class="py-2.5 px-4">Planned dates</th>
+                            <th scope="col" class="py-2.5 pl-4">Overtime</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                        {% for task in group.tasks %}
+                        <tr class="hover:bg-cpu-paper/60 transition">
+                            <td class="py-3.5 pr-4 align-top whitespace-nowrap">{% include "core/partials/_priority_badge.html" with level=task.priority_level %}</td>
+                            <td class="py-3.5 px-4 align-top max-w-xs">
+                                <div class="font-bold text-cpu-ink">Task #{{ task.task_id }}</div>
+                                <div class="text-xs text-cpu-muted mt-0.5">{{ task.description }}</div>
+                            </td>
+                            <td class="py-3.5 px-4 align-top font-semibold text-cpu-ink-2 whitespace-nowrap">{{ task.request_number }}</td>
+                            <td class="py-3.5 px-4 align-top text-cpu-ink-2">{{ task.urgency }} · {{ task.cost_class }}</td>
+                            <td class="py-3.5 px-4 align-top text-right font-bold text-cpu-ink whitespace-nowrap">{{ task.estimated_total_cost|floatformat:"2g" }}</td>
+                            <td class="py-3.5 px-4 align-top text-cpu-muted whitespace-nowrap">{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</td>
+                            <td class="py-3.5 pl-4 align-top whitespace-nowrap">{% include "core/partials/_status_badge.html" with status=task.overtime_status %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="md:hidden space-y-3">
                 {% for task in group.tasks %}
-                <tr>
-                    <td data-label="Priority">
-                        <span class="status {% if task.priority_level == 4 %}st-declined{% elif task.priority_level == 3 %}st-pending{% else %}st-submitted{% endif %}">Priority {{ task.priority_level }}</span>
-                    </td>
-                    <td class="wrap" data-label="Task">
-                        <div class="cell-main">Task #{{ task.task_id }}</div>
-                        <div class="cell-sub">{{ task.description }}</div>
-                    </td>
-                    <td data-label="Request">{{ task.request_number }}</td>
-                    <td data-label="Urgency &amp; cost">{{ task.urgency }} · {{ task.cost_class }}</td>
-                    <td class="num" data-label="Estimated cost (PHP)">{{ task.estimated_total_cost|floatformat:"2g" }}</td>
-                    <td class="muted" data-label="Planned dates">{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</td>
-                    <td data-label="Overtime"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
-                </tr>
+                <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+                        <span class="text-xs font-bold text-cpu-muted">{{ task.request_number }}</span>
+                    </div>
+                    <p class="text-sm font-bold text-cpu-ink">Task #{{ task.task_id }} · {{ task.description }}</p>
+                    <p class="text-xs text-cpu-ink-2">{{ task.urgency }} · {{ task.cost_class }} · ₱{{ task.estimated_total_cost|floatformat:"2g" }}</p>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-cpu-muted">
+                        <span>{{ task.planned_start|date:"Y-m-d" }} to {{ task.planned_end|date:"Y-m-d" }}</span>
+                        {% include "core/partials/_status_badge.html" with status=task.overtime_status %}
+                    </div>
+                </article>
                 {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% else %}
-    <div class="empty">
-        <strong>No tasks for this unit</strong>
-        <p>This unit currently has no task records.</p>
-    </div>
-    {% endif %}
-</section>
+            </div>
+        </div>
+        {% endfor %}
+        {% else %}
+        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+            <strong class="text-sm font-bold text-cpu-ink">No tasks for this unit</strong>
+            <p class="text-sm text-cpu-muted">This unit currently has no task records.</p>
+        </div>
+        {% endif %}
+    </section>
+</div>
 {% endblock %}

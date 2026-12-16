@@ -1,0 +1,186 @@
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" id="pending-requesters-section" aria-labelledby="pending-requester-heading">
+    {% if section_error %}
+    <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ section_error }}</p>
+    {% endif %}
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h2 id="pending-requester-heading" class="text-lg font-bold text-cpu-ink">Pending requester registrations</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Approve eligible faculty and staff registrations, or reject with a mandatory reason.</p>
+        </div>
+        <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ pending_requesters|length }} registration{{ pending_requesters|length|pluralize }}</span>
+    </div>
+
+    {% if pending_requesters %}
+    <!-- Desktop Table -->
+    <div class="hidden md:block overflow-x-auto">
+        <table class="w-full border-collapse text-left tabular-nums">
+            <thead>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-2.5 pr-4">Name</th>
+                    <th scope="col" class="py-2.5 px-4">Faculty ID</th>
+                    <th scope="col" class="py-2.5 px-4">Office</th>
+                    <th scope="col" class="py-2.5 px-4">Status</th>
+                    <th scope="col" class="py-2.5 pl-4 text-right">Decision</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                {% for requester in pending_requesters %}
+                <tr class="hover:bg-cpu-paper/60 transition">
+                    <td class="py-3.5 pr-4 align-top">
+                        <div class="font-bold text-cpu-ink">{{ requester.full_name }}</div>
+                        <div class="text-xs text-cpu-muted mt-0.5">{{ requester.affiliation }}</div>
+                    </td>
+                    <td class="py-3.5 px-4 align-top text-cpu-muted whitespace-nowrap">{{ requester.login_id }}</td>
+                    <td class="py-3.5 px-4 align-top text-cpu-muted">{% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</td>
+                    <td class="py-3.5 px-4 align-top whitespace-nowrap">{% include "core/partials/_status_badge.html" with status=requester.account_status %}</td>
+                    <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
+                        <div class="inline-flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-st-red/40 bg-white px-4 text-xs font-bold text-st-red hover:bg-red-50 transition cursor-pointer"
+                                @click="$dispatch('open-reject-modal', { id: {{ requester.user_id }} })"
+                            >
+                                Reject
+                            </button>
+                            <form
+                                class="inline-flex m-0"
+                                method="post"
+                                action="{% url 'vpa:requester_approve' requester.user_id %}"
+                                hx-post="{% url 'vpa:requester_approve' requester.user_id %}"
+                                hx-target="#pending-requesters-section"
+                                hx-swap="outerHTML"
+                                hx-disabled-elt="find button"
+                            >
+                                {% csrf_token %}
+                                <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                                <button class="inline-flex min-h-[40px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-4 text-xs font-bold text-white transition cursor-pointer disabled:opacity-60" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Mobile Stacked Cards -->
+    <div class="md:hidden space-y-3">
+        {% for requester in pending_requesters %}
+        <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <p class="text-base font-bold text-cpu-ink">{{ requester.full_name }}</p>
+                    <p class="text-xs text-cpu-muted">{{ requester.affiliation }} · {{ requester.login_id }}</p>
+                </div>
+                {% include "core/partials/_status_badge.html" with status=requester.account_status %}
+            </div>
+            <p class="text-xs text-cpu-muted">Office: {% if requester.office %}{{ requester.office.name }}{% else %}None{% endif %}</p>
+            <div class="grid grid-cols-2 gap-2 pt-2 border-t border-cpu-ink/10">
+                <button
+                    type="button"
+                    class="min-h-[44px] rounded-full border border-st-red/40 bg-white text-xs font-bold text-st-red hover:bg-red-50 transition cursor-pointer"
+                    @click="$dispatch('open-reject-modal', { id: {{ requester.user_id }} })"
+                >
+                    Reject
+                </button>
+                <form
+                    class="m-0"
+                    method="post"
+                    action="{% url 'vpa:requester_approve' requester.user_id %}"
+                    hx-post="{% url 'vpa:requester_approve' requester.user_id %}"
+                    hx-target="#pending-requesters-section"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="find button"
+                >
+                    {% csrf_token %}
+                    <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                    <button class="w-full min-h-[44px] rounded-full bg-cpu-navy hover:bg-cpu-navy-hover text-xs font-bold text-white transition cursor-pointer disabled:opacity-60" type="submit">Approve</button>
+                </form>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+
+    <!-- Accessible Reject Modals -->
+    {% for requester in pending_requesters %}
+    <div
+        x-data="{
+            open: {% if reject_error_user_id == requester.user_id %}true{% else %}false{% endif %},
+            reasonLen: 0,
+            init() { this.reasonLen = (this.$refs.reasonField?.value || '').length; }
+        }"
+        @open-reject-modal.window="if ($event.detail.id === {{ requester.user_id }}) { open = true; $nextTick(() => $refs.reasonField?.focus()); }"
+        @keydown.escape.window="open = false"
+        x-show="open"
+        x-cloak
+        class="fixed inset-0 z-50 flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reject-modal-title-{{ requester.user_id }}"
+    >
+        <div class="fixed inset-0 bg-cpu-ink/60 backdrop-blur-xs" @click="open = false" aria-hidden="true"></div>
+        <div x-trap.noscroll="open" class="relative z-10 w-full max-w-lg rounded-3xl bg-white border border-cpu-ink/15 shadow-2xl p-6 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h3 id="reject-modal-title-{{ requester.user_id }}" class="text-lg font-bold text-cpu-ink">Reject {{ requester.full_name }}</h3>
+                    <p class="text-sm text-cpu-muted mt-0.5">Faculty ID: {{ requester.login_id }}. Provide a mandatory reason (up to 300 characters).</p>
+                </div>
+                <button type="button" @click="open = false" class="inline-flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full text-cpu-muted hover:bg-cpu-paper cursor-pointer" aria-label="Close dialog">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <form
+                method="post"
+                action="{% url 'vpa:requester_reject' requester.user_id %}"
+                hx-post="{% url 'vpa:requester_reject' requester.user_id %}"
+                hx-target="#pending-requesters-section"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button[type='submit']"
+                class="space-y-4"
+            >
+                {% csrf_token %}
+                <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                <div class="field"{% if reject_error_user_id == requester.user_id %} data-invalid="true"{% endif %}>
+                    <div class="flex items-center justify-between gap-2">
+                        <label for="reject-reason-{{ requester.user_id }}" class="text-sm font-bold text-cpu-ink">Rejection reason</label>
+                        <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="reasonLen + ' / 300'" aria-hidden="true"></span>
+                    </div>
+                    <textarea
+                        x-ref="reasonField"
+                        id="reject-reason-{{ requester.user_id }}"
+                        name="rejection_reason"
+                        rows="3"
+                        maxlength="300"
+                        required
+                        placeholder="Enter rejection reason (max 300 chars)"
+                        aria-label="Reason for rejecting {{ requester.full_name }} (required to reject)"
+                        @input="reasonLen = $event.target.value.length"
+                        {% if reject_error_user_id == requester.user_id %}aria-invalid="true" aria-describedby="reject-error-{{ requester.user_id }}"{% endif %}
+                    >{% if reject_error_user_id == requester.user_id %}{{ rejection_reason_value }}{% endif %}</textarea>
+                    {% if reject_error_user_id == requester.user_id and error_message %}
+                    <p class="field-error" id="reject-error-{{ requester.user_id }}" role="alert">{{ error_message }}</p>
+                    {% endif %}
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-cpu-ink/10">
+                    <button type="button" @click="open = false" class="min-h-[44px] rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition cursor-pointer">Cancel</button>
+                    <button type="submit" class="min-h-[44px] rounded-full bg-st-red hover:bg-red-800 px-5 text-sm font-bold text-white transition cursor-pointer disabled:opacity-60">Confirm reject</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">No pending requester registrations</strong>
+        <p class="text-sm text-cpu-muted">No requester registrations are currently awaiting VPA approval.</p>
+    </div>
+    {% endif %}
+
+    {% if oob_tally %}
+    {% include "vpa/partials/_tally_strip.html" with oob=True %}
+    {% endif %}
+    {% if oob_toast_message %}
+    {% include "core/partials/_toast_container.html" with oob=True toast_message=oob_toast_message toast_level=oob_toast_level %}
+    {% endif %}
+</section>

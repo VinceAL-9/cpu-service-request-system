@@ -1,0 +1,137 @@
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" id="overtime-section" aria-labelledby="overtime-heading">
+    {% if section_error %}
+    <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ section_error }}</p>
+    {% endif %}
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h2 id="overtime-heading" class="text-lg font-bold text-cpu-ink">Weekend overtime tasks</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Tasks whose planned start falls on a Saturday or Sunday and require VPA overtime approval before starting.</p>
+        </div>
+        <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ overtime_tasks|length }} task{{ overtime_tasks|length|pluralize }}</span>
+    </div>
+
+    {% if overtime_tasks %}
+    <!-- Desktop Table -->
+    <div class="hidden md:block overflow-x-auto">
+        <table class="w-full border-collapse text-left tabular-nums">
+            <thead>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-2.5 pr-4">Task</th>
+                    <th scope="col" class="py-2.5 px-4">Unit</th>
+                    <th scope="col" class="py-2.5 px-4">Priority</th>
+                    <th scope="col" class="py-2.5 px-4">Planned start</th>
+                    <th scope="col" class="py-2.5 px-4">Planned end</th>
+                    <th scope="col" class="py-2.5 px-4">Overtime status</th>
+                    <th scope="col" class="py-2.5 pl-4 text-right">Decision</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                {% for task in overtime_tasks %}
+                <tr class="hover:bg-cpu-paper/60 transition">
+                    <td class="py-3.5 pr-4 align-top max-w-xs">
+                        <div class="font-bold text-cpu-ink">Task #{{ task.task_id }} · {{ task.request.request_number }}</div>
+                        <div class="text-xs text-cpu-muted mt-0.5">{{ task.description }}</div>
+                    </td>
+                    <td class="py-3.5 px-4 align-top text-cpu-ink-2">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}Unassigned{% endif %}</td>
+                    <td class="py-3.5 px-4 align-top whitespace-nowrap">{% include "core/partials/_priority_badge.html" with level=task.priority_level %}</td>
+                    <td class="py-3.5 px-4 align-top text-cpu-muted whitespace-nowrap">{{ task.planned_start|date:"Y-m-d (l)" }}</td>
+                    <td class="py-3.5 px-4 align-top text-cpu-muted whitespace-nowrap">{{ task.planned_end|date:"Y-m-d" }}</td>
+                    <td class="py-3.5 px-4 align-top whitespace-nowrap">{% include "core/partials/_status_badge.html" with status=task.overtime_status %}</td>
+                    <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
+                        <div class="inline-flex items-center justify-end gap-2">
+                            <form
+                                class="inline-flex m-0"
+                                method="post"
+                                action="{% url 'vpa:overtime_decline' task.task_id %}"
+                                hx-post="{% url 'vpa:overtime_decline' task.task_id %}"
+                                hx-target="#overtime-section"
+                                hx-swap="outerHTML"
+                                hx-disabled-elt="find button"
+                            >
+                                {% csrf_token %}
+                                <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                                <button class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-st-red/40 bg-white px-4 text-xs font-bold text-st-red hover:bg-red-50 transition cursor-pointer disabled:opacity-60" type="submit">Decline</button>
+                            </form>
+                            <form
+                                class="inline-flex m-0"
+                                method="post"
+                                action="{% url 'vpa:overtime_approve' task.task_id %}"
+                                hx-post="{% url 'vpa:overtime_approve' task.task_id %}"
+                                hx-target="#overtime-section"
+                                hx-swap="outerHTML"
+                                hx-disabled-elt="find button"
+                            >
+                                {% csrf_token %}
+                                <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                                <button class="inline-flex min-h-[40px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-4 text-xs font-bold text-white transition cursor-pointer disabled:opacity-60" type="submit">Approve</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Mobile Stacked Cards -->
+    <div class="md:hidden space-y-3">
+        {% for task in overtime_tasks %}
+        <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-3">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <p class="text-sm font-bold text-cpu-ink">Task #{{ task.task_id }} · {{ task.request.request_number }}</p>
+                    <p class="text-xs text-cpu-muted">{% if task.request.unit %}{{ task.request.unit.name }}{% else %}Unassigned{% endif %}</p>
+                </div>
+                {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+            </div>
+            <p class="text-sm text-cpu-ink">{{ task.description }}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-cpu-muted">
+                <span>{{ task.planned_start|date:"Y-m-d (l)" }} → {{ task.planned_end|date:"Y-m-d" }}</span>
+                {% include "core/partials/_status_badge.html" with status=task.overtime_status %}
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-2 border-t border-cpu-ink/10">
+                <form
+                    class="m-0"
+                    method="post"
+                    action="{% url 'vpa:overtime_decline' task.task_id %}"
+                    hx-post="{% url 'vpa:overtime_decline' task.task_id %}"
+                    hx-target="#overtime-section"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="find button"
+                >
+                    {% csrf_token %}
+                    <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                    <button class="w-full min-h-[44px] rounded-full border border-st-red/40 bg-white text-xs font-bold text-st-red hover:bg-red-50 transition cursor-pointer disabled:opacity-60" type="submit">Decline</button>
+                </form>
+                <form
+                    class="m-0"
+                    method="post"
+                    action="{% url 'vpa:overtime_approve' task.task_id %}"
+                    hx-post="{% url 'vpa:overtime_approve' task.task_id %}"
+                    hx-target="#overtime-section"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="find button"
+                >
+                    {% csrf_token %}
+                    <input type="hidden" name="surface" value="{{ tally_mode|default:'dashboard' }}">
+                    <button class="w-full min-h-[44px] rounded-full bg-cpu-navy hover:bg-cpu-navy-hover text-xs font-bold text-white transition cursor-pointer disabled:opacity-60" type="submit">Approve</button>
+                </form>
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">No weekend overtime tasks</strong>
+        <p class="text-sm text-cpu-muted">No tasks are currently awaiting VPA overtime approval.</p>
+    </div>
+    {% endif %}
+
+    {% if oob_tally %}
+    {% include "vpa/partials/_tally_strip.html" with oob=True %}
+    {% endif %}
+    {% if oob_toast_message %}
+    {% include "core/partials/_toast_container.html" with oob=True toast_message=oob_toast_message toast_level=oob_toast_level %}
+    {% endif %}
+</section>

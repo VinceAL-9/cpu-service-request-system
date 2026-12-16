@@ -225,6 +225,7 @@ STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+TAILWIND_CLI_VERSION = '4.3.5'
 TAILWIND_CLI_SRC_CSS = 'assets/css/input.css'
 TAILWIND_CLI_DIST_CSS = 'css/app.css'
 
