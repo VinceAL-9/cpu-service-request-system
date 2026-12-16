@@ -2892,3 +2892,165 @@ class RequesterTaskDenialTC021Tests(TestCase):
                 )
                 self.assertEqual(resp.status_code, 409)
 
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class Phase3RequesterHTMXPortalTests(TestCase):
+    """Phase 3: Verify Requester Portal HTMX partial swaps, filtering, Alpine helpers, and OOB toasts."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.req_passcode = "Requester#2026!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.office = Office.objects.create(name="College of Education")
+        self.building = Building.objects.create(name="Weston Hall")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_p3",
+            full_name="Engr. Ramon Bautista",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_p3",
+            full_name="Prof. Sofia Cruz",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.req_submitted = ServiceRequest.objects.create(
+            request_number="SR-2026-03001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair leaking valve in lab sink.",
+            room_number="101",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.req_processed = ServiceRequest.objects.create(
+            request_number="SR-2026-03002",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Fix cabinet latch in faculty room.",
+            room_number="202",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.finished_task = Task.objects.create(
+            description="Fix cabinet latch",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=3,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 12, 14),
+            planned_end=date(2026, 12, 15),
+            status=Task.Status.FINISHED,
+            request=self.req_processed,
+        )
+        login_resp = self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.req_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_htmx_dashboard_status_filter_and_pagination(self) -> None:
+        dash_url = reverse("requester:dashboard")
+        resp = self.client.get(
+            f"{dash_url}?status=Submitted",
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("HX-Request", resp.get("Vary", ""))
+        body = resp.content.decode("utf-8")
+        self.assertIn('id="requests-list-region"', body)
+        self.assertIn("SR-2026-03001", body)
+        self.assertNotIn("SR-2026-03002", body)
+        self.assertNotIn("<!DOCTYPE html>", body)
+
+        page_resp = self.client.get(
+            f"{dash_url}?page=2&page_size=1",
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(page_resp.status_code, 200)
+        page_body = page_resp.content.decode("utf-8")
+        self.assertIn("Page 2 of 2 (2 total)", page_body)
+        self.assertNotIn("<!DOCTYPE html>", page_body)
+
+    def test_request_create_renders_alpine_helpers(self) -> None:
+        resp = self.client.get(reverse("requester:request_create"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+        self.assertIn('id="job-type-routes"', body)
+        self.assertIn("x-data=", body)
+        self.assertIn("x-collapse", body)
+        self.assertIn("What happens next", body)
+        self.assertIn("At least 10 characters.", body)
+
+    def test_htmx_task_deny_validation_and_confirm_oob_toast(self) -> None:
+        deny_url = reverse("requester:task_deny", kwargs={"request_id": self.req_processed.request_id})
+        bad_deny = self.client.post(
+            deny_url,
+            data={"denial_reason": ""},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(bad_deny.status_code, 400)
+        bad_body = bad_deny.content.decode("utf-8")
+        self.assertIn('id="request-detail-region"', bad_body)
+        self.assertIn('role="alert"', bad_body)
+        self.assertNotIn("<!DOCTYPE html>", bad_body)
+
+        ok_deny = self.client.post(
+            deny_url,
+            data={"denial_reason": "Door still sticks when closing."},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok_deny.status_code, 200)
+        ok_deny_body = ok_deny.content.decode("utf-8")
+        self.assertIn('hx-swap-oob="beforeend"', ok_deny_body)
+        self.assertIn("Pending", ok_deny_body)
+        self.assertNotIn('id="confirm-completion"', ok_deny_body)
+
+        # Reset to Finished and test HTMX confirmation
+        self.finished_task.status = Task.Status.FINISHED
+        self.finished_task.save(update_fields=["status"])
+        confirm_url = reverse("requester:task_confirm", kwargs={"request_id": self.req_processed.request_id})
+        ok_confirm = self.client.post(
+            confirm_url,
+            data={"satisfaction_rating": Task.SatisfactionRating.EXCELLENT, "feedback": "Great job!"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok_confirm.status_code, 200)
+        confirm_body = ok_confirm.content.decode("utf-8")
+        self.assertIn('id="request-detail-region"', confirm_body)
+        self.assertIn('hx-swap-oob="beforeend"', confirm_body)
+        self.assertIn("Confirmed", confirm_body)
+        self.assertIn("Excellent", confirm_body)
+        self.assertNotIn('id="confirm-completion"', confirm_body)
+
+

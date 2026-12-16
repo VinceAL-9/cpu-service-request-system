@@ -5,127 +5,79 @@
 {% block heading %}My requests{% endblock %}
 {% block subheading %}<p>Track what you sent to FMS and follow each request to done.</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-gold" href="{% url 'requester:request_create' %}">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+<a class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-cpu-gold hover:bg-cpu-gold-hover active:bg-cpu-gold-press px-5 text-sm sm:text-base font-bold text-cpu-navy shadow-xs transition" href="{% url 'requester:request_create' %}">
+    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     New request
 </a>
 {% endblock %}
 
 {% block content %}
-<nav class="tally" aria-label="Summary">
-    <a class="tally-item" href="#my-requests">
-        <span class="tally-k">Requests sent</span>
-        <span class="tally-v">{{ request_page.total_count }}</span>
+<nav class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-label="Summary">
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs hover:border-cpu-navy/40 transition no-underline" href="#my-requests-heading">
+        <span class="text-sm font-semibold text-cpu-muted">Requests sent</span>
+        <span class="text-2xl font-extrabold tracking-tight text-cpu-ink tabular-nums">{{ total_requests_count }}</span>
     </a>
-    <div class="tally-item">
-        <span class="tally-k">Your office</span>
-        <span class="tally-v is-text">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</span>
+    <div class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <span class="text-sm font-semibold text-cpu-muted shrink-0">Your office</span>
+        <span class="text-sm sm:text-base font-bold text-cpu-ink text-right truncate">{% if user_account.office %}{{ user_account.office.name }}{% else %}Not set{% endif %}</span>
     </div>
+    <a class="flex items-center justify-between gap-3 rounded-2xl bg-white border p-4 shadow-xs transition no-underline {% if notifications %}border-cpu-gold/80 ring-1 ring-cpu-gold/40{% else %}border-cpu-ink/10{% endif %}" href="{% if notifications %}#requester-notifications{% else %}#requests-list-region{% endif %}">
+        <span class="inline-flex items-center gap-2 text-sm font-semibold text-cpu-muted">
+            {% if notifications %}
+            <span class="w-2.5 h-2.5 rounded-full bg-cpu-gold ring-2 ring-cpu-gold-ink/40 shrink-0" aria-hidden="true"></span>
+            {% endif %}
+            Notifications
+        </span>
+        <span class="text-2xl font-extrabold tracking-tight text-cpu-ink tabular-nums">{{ notifications|length }}</span>
+    </a>
 </nav>
 
 {% if notifications %}
-<section class="panel glass" id="requester-notifications" aria-labelledby="requester-notifications-heading">
-    <div class="panel-head">
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" id="requester-notifications" aria-labelledby="requester-notifications-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-            <h2 id="requester-notifications-heading">Notifications</h2>
-            <p>Updates on your service requests, including completion confirmation prompts.</p>
+            <h2 id="requester-notifications-heading" class="text-lg font-bold text-cpu-ink">Notifications</h2>
+            <p class="text-sm text-cpu-muted">Updates on your service requests, including completion confirmation prompts.</p>
         </div>
-        <span class="muted">{{ notifications|length }} alert{{ notifications|length|pluralize }}</span>
+        <span class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-st-amber">{{ notifications|length }} alert{{ notifications|length|pluralize }}</span>
     </div>
-    <div class="table-scroll">
-        <table class="data stack">
+
+    <div class="hidden sm:block overflow-x-auto">
+        <table class="w-full border-collapse text-left tabular-nums">
             <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Message</th>
-                    <th scope="col">Received</th>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-2.5 pr-4">Request</th>
+                    <th scope="col" class="py-2.5 px-4">Message</th>
+                    <th scope="col" class="py-2.5 pl-4 text-right">Received</th>
                 </tr>
             </thead>
-            <tbody>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
                 {% for notification in notifications %}
-                <tr>
-                    <td><a class="id-link" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a></td>
-                    <td class="wrap" data-label="Message">{{ notification.message }}</td>
-                    <td class="muted" data-label="Received">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
+                <tr class="hover:bg-cpu-paper/60 transition">
+                    <td class="py-3 pr-4 whitespace-nowrap">
+                        <a class="font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a>
+                    </td>
+                    <td class="py-3 px-4 text-cpu-ink">{{ notification.message }}</td>
+                    <td class="py-3 pl-4 text-right whitespace-nowrap text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
+    </div>
+
+    <div class="sm:hidden space-y-2.5">
+        {% for notification in notifications %}
+        <div class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-3.5 space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+                <a class="text-sm font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a>
+                <span class="text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</span>
+            </div>
+            <p class="text-sm text-cpu-ink-2">{{ notification.message }}</p>
+        </div>
+        {% endfor %}
     </div>
 </section>
 {% endif %}
 
-<section class="panel glass" id="my-requests" aria-labelledby="my-requests-heading">
-    <div class="panel-head">
-        <h2 id="my-requests-heading">My Submitted Service Requests</h2>
-        {% if service_requests %}
-        <div class="seg-group" role="tablist" aria-label="Filter by request status" data-status-filter="requests-table" data-empty="requests-filter-empty" hidden>
-            <button class="seg" type="button" role="tab" aria-selected="true" data-value="">All</button>
-            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Submitted">Submitted</button>
-            <button class="seg" type="button" role="tab" aria-selected="false" data-value="For VPA Approval">For VPA Approval</button>
-            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Processed">Processed</button>
-            <button class="seg" type="button" role="tab" aria-selected="false" data-value="Declined">Declined</button>
-        </div>
-        {% endif %}
-    </div>
-
-    {% if service_requests %}
-    <div class="table-scroll">
-        <table class="data stack" id="requests-table">
-            <thead>
-                <tr>
-                    <th scope="col">Request no.</th>
-                    <th scope="col">Work</th>
-                    <th scope="col">Location</th>
-                    <th scope="col">Submitted</th>
-                    <th scope="col">Request status</th>
-                    <th scope="col">Task status</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for req in service_requests %}
-                <tr data-status="{{ req.status }}">
-                    <td><a class="id-link" href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a></td>
-                    <td class="wrap" data-label="Work">
-                        <div class="cell-main">{{ req.job_type }}{% if req.is_emergency %} <span class="flag-emergency">Emergency</span>{% endif %}</div>
-                        <div class="cell-sub">{{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</div>
-                        <div class="cell-sub clamp" title="{{ req.details }}">{{ req.details }}</div>
-                        {% with photo_count=req.photos.all|length %}
-                        {% if req.decline_reason or photo_count > 0 %}
-                        <div class="cell-sub">{% if req.decline_reason %}{{ req.decline_reason }}{% endif %}{% if req.decline_reason and photo_count > 0 %} · {% endif %}{% if photo_count > 0 %}Photos: {{ photo_count }}{% endif %}</div>
-                        {% endif %}
-                        {% endwith %}
-                    </td>
-                    <td class="muted wrap" data-label="Location">{{ req.building.name }}, Rm {{ req.room_number }}<div class="cell-sub">{{ req.office.name }}</div></td>
-                    <td class="muted" data-label="Submitted">{{ req.submitted_at|date:"M j, Y" }}</td>
-                    <td data-label="Request status"><span class="status st-{{ req.status|slugify }}">{{ req.status }}</span>{% if req.unit %}<div class="cell-sub">{{ req.unit.name }}</div>{% else %}<div class="cell-sub"><span class="status st-held">Held (VPA Alerted)</span></div>{% endif %}</td>
-                    <td data-label="Task status">{% if req.task %}<span class="status st-{{ req.task.status|slugify }}">{{ req.task.status }}</span>{% else %}<span class="quiet-dash" aria-hidden="true">—</span><span class="sr-only">Not yet converted</span>{% endif %}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    <p class="empty" id="requests-filter-empty" hidden>No requests with this status on this page. Pick another filter.</p>
-
-    {% if request_page.total_pages > 1 %}
-    <nav class="table-foot" aria-label="Request pagination">
-        <p>Page {{ request_page.page_number }} of {{ request_page.total_pages }} ({{ request_page.total_count }} total)</p>
-        <div class="pager">
-            {% if request_page.has_previous %}
-            <a class="btn btn-ghost btn-sm" href="?page={{ request_page.page_number|add:'-1' }}&amp;page_size={{ request_page.page_size }}">Previous</a>
-            {% endif %}
-            {% if request_page.has_next %}
-            <a class="btn btn-ghost btn-sm" href="?page={{ request_page.page_number|add:'1' }}&amp;page_size={{ request_page.page_size }}">Next</a>
-            {% endif %}
-        </div>
-    </nav>
-    {% endif %}
-    {% else %}
-    <div class="empty">
-        <strong>No service requests yet</strong>
-        <p>No service requests submitted yet. When you send one, it shows here with its request number and status.</p>
-        <a class="btn btn-navy" href="{% url 'requester:request_create' %}">Send your first request</a>
-    </div>
-    {% endif %}
-</section>
+{% include "requester/partials/_requests_list.html" %}
 {% endblock %}

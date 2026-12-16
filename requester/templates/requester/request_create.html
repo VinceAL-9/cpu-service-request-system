@@ -4,88 +4,193 @@
 
 {% block crumb %}<a class="crumb" href="{% url 'requester:dashboard' %}">My requests /</a>{% endblock %}
 {% block heading %}New service request{% endblock %}
+{% block subheading %}<p>Describe the issue and location so the right maintenance unit can act quickly.</p>{% endblock %}
 
 {% block content %}
 {{ job_type_routes|json_script:"job-type-routes" }}
-<div class="split">
-    <form class="wide form glass" method="post" action="{% url 'requester:request_create' %}" novalidate aria-label="New service request">
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-6"
+        method="post"
+        action="{% url 'requester:request_create' %}"
+        novalidate
+        aria-label="New service request"
+        x-data="{
+            routes: {},
+            jobType: '',
+            workCategory: '',
+            otherText: '',
+            hasOtherError: {{ form.other_category_text.errors|yesno:'true,false' }},
+            userPickedUnit: false,
+            unitHint: 'Picking a job type fills this in with the unit that handles it. You can still change it.',
+            detailsLen: 0,
+            submitting: false,
+            init() {
+                try {
+                    this.routes = JSON.parse(document.getElementById('job-type-routes')?.textContent || '{}') || {};
+                } catch (e) { this.routes = {}; }
+                const jt = this.$el.querySelector('input[name=job_type]:checked');
+                if (jt) this.jobType = jt.value;
+                const wc = this.$el.querySelector('input[name=work_category]:checked');
+                if (wc) this.workCategory = wc.value;
+                const unitSel = this.$refs.unitWrap?.querySelector('select');
+                this.userPickedUnit = !!(unitSel && unitSel.value !== '');
+                const otherInput = this.$refs.otherWrap?.querySelector('input');
+                if (otherInput) this.otherText = otherInput.value || '';
+                const detailsEl = this.$refs.detailsWrap?.querySelector('textarea');
+                if (detailsEl) this.detailsLen = (detailsEl.value || '').length;
+            },
+            onJobTypeChange(val) {
+                this.jobType = val;
+                const unitId = this.routes[val];
+                const unitSel = this.$refs.unitWrap?.querySelector('select');
+                if (!unitId || this.userPickedUnit || !unitSel) return;
+                unitSel.value = String(unitId);
+                if (unitSel.selectedIndex > 0) {
+                    this.unitHint = val + ' requests go to ' + unitSel.options[unitSel.selectedIndex].text + '. You can still change it.';
+                }
+            },
+            get showOther() {
+                return this.workCategory === 'Others' || this.otherText.trim() !== '' || this.hasOtherError;
+            }
+        }"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
         {% csrf_token %}
-        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
 
         <fieldset class="field"{% if form.job_type.errors %} data-invalid="true" aria-describedby="{{ form.job_type.id_for_label }}_error"{% endif %}>
-            <legend>Job type</legend>
+            <legend class="text-sm font-bold text-cpu-ink">Job type</legend>
             <div class="chips">
                 {% for opt in form.job_type %}{% if opt.data.value %}
                 <label class="chip">
-                    <input type="radio" name="{{ form.job_type.html_name }}" id="{{ form.job_type.id_for_label }}_{{ forloop.counter0 }}" value="{{ opt.data.value }}"{% if opt.data.selected %} checked{% endif %} required>
-                    <span>{{ opt.choice_label }}</span>
+                    <input
+                        type="radio"
+                        name="{{ form.job_type.html_name }}"
+                        id="{{ form.job_type.id_for_label }}_{{ forloop.counter0 }}"
+                        value="{{ opt.data.value }}"
+                        @change="onJobTypeChange($event.target.value)"
+                        {% if opt.data.selected %} checked{% endif %}
+                        required
+                    >
+                    <span class="min-h-[44px]">{{ opt.choice_label }}</span>
                 </label>
                 {% endif %}{% endfor %}
             </div>
             {% if form.job_type.errors %}<p id="{{ form.job_type.id_for_label }}_error" class="field-error" role="alert">{{ form.job_type.errors.0 }}</p>{% endif %}
         </fieldset>
 
-        <div class="field"{% if form.unit.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.unit.id_for_label }}">Service unit</label>
+        <div class="field" x-ref="unitWrap" @change="userPickedUnit = true"{% if form.unit.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.unit.id_for_label }}" class="text-sm font-bold text-cpu-ink">Service unit</label>
             {{ form.unit }}
-            <p class="hint" id="unit-hint" data-unit-hint>Picking a job type fills this in with the unit that handles it. You can still change it.</p>
+            <p class="text-xs sm:text-sm text-cpu-muted" id="unit-hint" data-unit-hint x-text="unitHint">Picking a job type fills this in with the unit that handles it. You can still change it.</p>
             {% if form.unit.errors %}<p id="{{ form.unit.id_for_label }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
         </div>
 
         <fieldset class="field"{% if form.work_category.errors %} data-invalid="true" aria-describedby="{{ form.work_category.id_for_label }}_error"{% endif %}>
-            <legend>Work category</legend>
+            <legend class="text-sm font-bold text-cpu-ink">Work category</legend>
             <div class="chips">
                 {% for opt in form.work_category %}{% if opt.data.value %}
                 <label class="chip">
-                    <input type="radio" name="{{ form.work_category.html_name }}" id="{{ form.work_category.id_for_label }}_{{ forloop.counter0 }}" value="{{ opt.data.value }}"{% if opt.data.selected %} checked{% endif %} required>
-                    <span>{{ opt.choice_label }}</span>
+                    <input
+                        type="radio"
+                        name="{{ form.work_category.html_name }}"
+                        id="{{ form.work_category.id_for_label }}_{{ forloop.counter0 }}"
+                        value="{{ opt.data.value }}"
+                        @change="workCategory = $event.target.value"
+                        {% if opt.data.selected %} checked{% endif %}
+                        required
+                    >
+                    <span class="min-h-[44px]">{{ opt.choice_label }}</span>
                 </label>
                 {% endif %}{% endfor %}
             </div>
             {% if form.work_category.errors %}<p id="{{ form.work_category.id_for_label }}_error" class="field-error" role="alert">{{ form.work_category.errors.0 }}</p>{% endif %}
         </fieldset>
 
-        <div class="field" data-show-for-category="Others"{% if form.other_category_text.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.other_category_text.id_for_label }}">What kind of work? <span class="optional">(optional)</span></label>
+        <div
+            class="field"
+            x-ref="otherWrap"
+            x-show="showOther"
+            x-collapse
+            x-cloak
+            data-show-for-category="Others"
+            @input="otherText = $event.target.value"
+            {% if form.other_category_text.errors %} data-invalid="true"{% endif %}
+        >
+            <label for="{{ form.other_category_text.id_for_label }}" class="text-sm font-bold text-cpu-ink">What kind of work? <span class="font-normal text-cpu-muted">(required for Others)</span></label>
             {{ form.other_category_text }}
             {% if form.other_category_text.errors %}<p id="{{ form.other_category_text.id_for_label }}_error" class="field-error" role="alert">{{ form.other_category_text.errors.0 }}</p>{% endif %}
         </div>
 
-        <div class="field"{% if form.details.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.details.id_for_label }}">Details</label>
+        <div class="field" x-ref="detailsWrap" @input="detailsLen = $event.target.value.length"{% if form.details.errors %} data-invalid="true"{% endif %}>
+            <div class="flex items-center justify-between gap-2">
+                <label for="{{ form.details.id_for_label }}" class="text-sm font-bold text-cpu-ink">Details</label>
+                <span
+                    class="text-xs font-semibold tabular-nums"
+                    :class="detailsLen >= 10 ? 'text-st-green' : 'text-st-amber'"
+                    x-text="detailsLen.toLocaleString() + ' / 1,000'"
+                    aria-hidden="true"
+                ></span>
+            </div>
             {{ form.details }}
             {% if form.details.errors %}<p id="{{ form.details.id_for_label }}_error" class="field-error" role="alert">{{ form.details.errors.0 }}</p>{% endif %}
-            <p class="hint" id="{{ form.details.id_for_label }}_help">At least 10 characters. Describe what is wrong, since when, and how it affects the room.<span class="sr-only"> Up to 1,000 characters.</span> <span data-count-for="{{ form.details.id_for_label }}" data-max="1000" aria-hidden="true"></span></p>
+            <p class="text-xs sm:text-sm text-cpu-muted" id="{{ form.details.id_for_label }}_help">At least 10 characters. Describe what is wrong, since when, and how it affects the room.<span class="sr-only"> Up to 1,000 characters.</span></p>
         </div>
 
-        <div class="field-row">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div class="field"{% if form.building.errors %} data-invalid="true"{% endif %}>
-                <label for="{{ form.building.id_for_label }}">{{ form.building.label }}</label>
+                <label for="{{ form.building.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.building.label }}</label>
                 {{ form.building }}
                 {% if form.building.errors %}<p id="{{ form.building.id_for_label }}_error" class="field-error" role="alert">{{ form.building.errors.0 }}</p>{% endif %}
             </div>
             <div class="field"{% if form.office.errors %} data-invalid="true"{% endif %}>
-                <label for="{{ form.office.id_for_label }}">{{ form.office.label }}</label>
+                <label for="{{ form.office.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.office.label }}</label>
                 {{ form.office }}
                 {% if form.office.errors %}<p id="{{ form.office.id_for_label }}_error" class="field-error" role="alert">{{ form.office.errors.0 }}</p>{% endif %}
             </div>
-            <div class="field is-short"{% if form.room_number.errors %} data-invalid="true"{% endif %}>
-                <label for="{{ form.room_number.id_for_label }}">Room number</label>
+            <div class="field sm:col-span-2 lg:col-span-1"{% if form.room_number.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.room_number.id_for_label }}" class="text-sm font-bold text-cpu-ink">Room number</label>
                 {{ form.room_number }}
                 {% if form.room_number.errors %}<p id="{{ form.room_number.id_for_label }}_error" class="field-error" role="alert">{{ form.room_number.errors.0 }}</p>{% endif %}
             </div>
         </div>
 
-        <div class="form-actions">
-            <a class="btn btn-ghost" href="{% url 'requester:dashboard' %}">Cancel</a>
-            <button class="btn btn-navy" type="submit">Submit request</button>
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'requester:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm sm:text-base font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+                type="submit"
+                :disabled="submitting"
+            >
+                <svg x-show="submitting" x-cloak class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+                </svg>
+                <span x-text="submitting ? 'Submitting…' : 'Submit request'">Submit request</span>
+            </button>
         </div>
     </form>
 
-    <aside class="narrow">
-        <section class="side-card glass" aria-labelledby="next-heading">
-            <h2 id="next-heading">What happens next</h2>
-            <ol class="steps">
+    <aside class="lg:col-span-4 lg:sticky lg:top-6" x-data="{ open: false }">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="next-heading">
+            <div class="flex items-center justify-between gap-2">
+                <h2 id="next-heading" class="text-base font-bold text-cpu-ink">What happens next</h2>
+                <button
+                    type="button"
+                    class="lg:hidden inline-flex min-h-[44px] items-center gap-1.5 px-3 rounded-full text-xs font-bold text-cpu-navy hover:bg-cpu-paper cursor-pointer"
+                    @click="open = !open"
+                    :aria-expanded="String(open)"
+                    aria-controls="next-steps-list"
+                >
+                    <span x-text="open ? 'Hide' : 'Show steps'">Show steps</span>
+                    <svg class="w-4 h-4 transition-transform" :class="open ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+            </div>
+            <ol id="next-steps-list" class="steps" :class="open ? 'flex' : 'hidden lg:flex'">
                 <li>The unit secretary reviews your request and turns it into a task.</li>
                 <li>Replacement, installation and big-budget work goes to the Office of the VPA for approval first.</li>
                 <li>A crew is assigned and you can follow the task status in My requests.</li>

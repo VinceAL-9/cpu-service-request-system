@@ -1,10 +1,15 @@
 """HTTP views for the Requester user-class application (IF-002 / IF-003, FR-011 to FR-015)."""
 
+from urllib.parse import urlencode
+
+from django.conf import settings
 from django.contrib import messages
+from django.core.paginator import Paginator
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.vary import vary_on_headers
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -15,7 +20,7 @@ from core.auth import (
 from core.models import ServiceRequest, Task, UserAccount
 from core.routing import resolve_responsible_unit
 from core.views import service_request_delete_blocked_view
-from core.responses import plain_text_response
+from core.responses import is_htmx, plain_text_response
 from requester.forms import (
     RequesterLoginForm,
     RequesterRegistrationForm,
@@ -24,7 +29,10 @@ from requester.forms import (
     TaskDenialForm,
 )
 from requester.services import (
+    REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE,
+    REQUESTER_REQUESTS_MAX_PAGE_SIZE,
     RequesterRegistrationError,
+    RequesterRequestListPage,
     ServiceRequestAccessError,
     ServiceRequestSubmissionError,
     TaskConfirmationError,
@@ -98,27 +106,74 @@ def _parse_positive_int(raw_value: str | None, default: int | None) -> int | Non
 
 
 @require_GET
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.REQUESTER)
 def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-003 / FR-014: Requester role landing screen with submitted service request list."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     page = _parse_positive_int(request.GET.get("page"), 1) or 1
     page_size = _parse_positive_int(request.GET.get("page_size"), None)
-    request_page = list_requester_service_requests(user, page=page, page_size=page_size)
-    notifications = list(list_requester_notifications(user))
+    raw_status = (request.GET.get("status") or "").strip()
+    status_filter = raw_status if raw_status in ServiceRequest.Status.values else ""
 
-    response = render(
-        request,
-        "requester/dashboard.html",
-        {
-            "interface_id": "IF-003",
-            "user_account": user,
-            "request_page": request_page,
-            "service_requests": request_page.requests,
-            "notifications": notifications,
-        },
-        status=200,
-    )
+    if status_filter:
+        default_size = int(
+            getattr(settings, "REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE", REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE)
+        )
+        max_size = int(
+            getattr(settings, "REQUESTER_REQUESTS_MAX_PAGE_SIZE", REQUESTER_REQUESTS_MAX_PAGE_SIZE)
+        )
+        resolved_page_size = default_size if page_size is None or page_size <= 0 else min(page_size, max_size)
+        queryset = (
+            ServiceRequest.objects.select_related("office", "building", "unit", "task")
+            .prefetch_related("photos")
+            .filter(requester=user, status=status_filter)
+            .order_by("-submitted_at", "-request_id")
+        )
+        paginator = Paginator(queryset, resolved_page_size)
+        page_obj = paginator.get_page(page)
+        request_page = RequesterRequestListPage(
+            requests=tuple(page_obj.object_list),
+            total_count=paginator.count,
+            page_number=page_obj.number,
+            total_pages=paginator.num_pages,
+            has_previous=page_obj.has_previous(),
+            has_next=page_obj.has_next(),
+            page_size=resolved_page_size,
+        )
+        total_requests_count = ServiceRequest.objects.filter(requester=user).count()
+    else:
+        request_page = list_requester_service_requests(user, page=page, page_size=page_size)
+        total_requests_count = request_page.total_count
+
+    prev_params: dict[str, str | int] = {"page": request_page.page_number - 1, "page_size": request_page.page_size}
+    next_params: dict[str, str | int] = {"page": request_page.page_number + 1, "page_size": request_page.page_size}
+    if status_filter:
+        prev_params["status"] = status_filter
+        next_params["status"] = status_filter
+
+    context = {
+        "interface_id": "IF-003",
+        "user_account": user,
+        "request_page": request_page,
+        "service_requests": request_page.requests,
+        "active_status": status_filter,
+        "status_choices": list(ServiceRequest.Status.values),
+        "total_requests_count": total_requests_count,
+        "prev_url": f"?{urlencode(prev_params)}" if request_page.has_previous else "",
+        "next_url": f"?{urlencode(next_params)}" if request_page.has_next else "",
+        "pagination_summary": (
+            f"Page {request_page.page_number} of {request_page.total_pages} "
+            f"({request_page.total_count} total)"
+        ),
+    }
+    if is_htmx(request):
+        response = render(request, "requester/partials/_requests_list.html", context, status=200)
+        add_never_cache_headers(response)
+        return response
+
+    context["notifications"] = list(list_requester_notifications(user))
+    response = render(request, "requester/dashboard.html", context, status=200)
     add_never_cache_headers(response)
     return response
 
@@ -131,27 +186,33 @@ def _render_request_detail(
     confirmation_form: TaskConfirmationForm | None = None,
     denial_form: TaskDenialForm | None = None,
     error_message: str = "",
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
     status: int = 200,
 ) -> HttpResponse:
-    response = render(
-        request,
-        "requester/request_detail.html",
-        {
-            "interface_id": "IF-003",
-            "user_account": user,
-            "service_request": service_request,
-            "confirmation_form": confirmation_form or TaskConfirmationForm(),
-            "denial_form": denial_form or TaskDenialForm(),
-            "rating_choices": Task.SatisfactionRating.choices,
-            "error_message": error_message,
-        },
-        status=status,
+    context = {
+        "interface_id": "IF-003",
+        "user_account": user,
+        "service_request": service_request,
+        "confirmation_form": confirmation_form or TaskConfirmationForm(),
+        "denial_form": denial_form or TaskDenialForm(),
+        "rating_choices": Task.SatisfactionRating.choices,
+        "error_message": error_message,
+        "oob_toast_message": oob_toast_message,
+        "oob_toast_level": oob_toast_level,
+    }
+    template_name = (
+        "requester/partials/_request_detail_body.html"
+        if is_htmx(request)
+        else "requester/request_detail.html"
     )
+    response = render(request, template_name, context, status=status)
     add_never_cache_headers(response)
     return response
 
 
 @require_http_methods(["GET", "DELETE"])
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.REQUESTER)
 def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-003 / FR-018 / BR-018: View details of a single ServiceRequest strictly owned by the logged-in requester."""
@@ -173,6 +234,7 @@ def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpRe
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.REQUESTER)
 def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-003 / FR-020 / UC-06: Confirm a Finished task with satisfaction rating (default Fair) and optional feedback."""
@@ -223,14 +285,33 @@ def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
             status=status_map.get(exc.error_code, 500),
         )
 
-    messages.success(
-        request,
-        f"Completion confirmed with rating '{task.satisfaction_rating}'.",
-    )
+    success_msg = f"Completion confirmed with rating '{task.satisfaction_rating}'."
+    if is_htmx(request):
+        try:
+            service_request = get_requester_service_request(
+                user,
+                request_id=request_id,
+                path=request.path,
+            )
+        except ServiceRequestAccessError as access_exc:
+            if access_exc.error_code == "forbidden":
+                return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+            return plain_text_response(access_exc.message, status=404, never_cache=True)
+        return _render_request_detail(
+            request,
+            user=user,
+            service_request=service_request,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+
+    messages.success(request, success_msg)
     return redirect("requester:request_detail", request_id=request_id)
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.REQUESTER)
 def task_deny_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-003 / FR-021 / UC-06 / UC-17: Deny a Finished task with mandatory reason, returning it to Pending."""
@@ -279,10 +360,28 @@ def task_deny_view(request: HttpRequest, request_id: int) -> HttpResponse:
             status=status_map.get(exc.error_code, 500),
         )
 
-    messages.warning(
-        request,
-        "Task completion denied. The task has been returned to Pending and the unit supervisor has been notified.",
-    )
+    warning_msg = "Task completion denied. The task has been returned to Pending and the unit supervisor has been notified."
+    if is_htmx(request):
+        try:
+            service_request = get_requester_service_request(
+                user,
+                request_id=request_id,
+                path=request.path,
+            )
+        except ServiceRequestAccessError as access_exc:
+            if access_exc.error_code == "forbidden":
+                return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=True)
+            return plain_text_response(access_exc.message, status=404, never_cache=True)
+        return _render_request_detail(
+            request,
+            user=user,
+            service_request=service_request,
+            oob_toast_message=warning_msg,
+            oob_toast_level="warning",
+            status=200,
+        )
+
+    messages.warning(request, warning_msg)
     return redirect("requester:request_detail", request_id=request_id)
 
 

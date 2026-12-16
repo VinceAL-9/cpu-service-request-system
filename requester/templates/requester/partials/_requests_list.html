@@ -1,0 +1,179 @@
+<section id="requests-list-region" class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" aria-labelledby="my-requests-heading">
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div class="flex items-center gap-3">
+            <h2 id="my-requests-heading" class="text-lg font-bold text-cpu-ink">My Submitted Service Requests</h2>
+            <span id="requests-loading" class="htmx-indicator inline-flex items-center gap-1.5 text-xs font-semibold text-cpu-navy" aria-live="polite">
+                <svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+                </svg>
+                Updating…
+            </span>
+        </div>
+
+        {% if total_requests_count > 0 %}
+        <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full" role="tablist" aria-label="Filter by request status">
+            <button
+                type="button"
+                role="tab"
+                aria-selected="{% if not active_status %}true{% else %}false{% endif %}"
+                hx-get="{% url 'requester:dashboard' %}"
+                hx-target="#requests-list-region"
+                hx-swap="outerHTML"
+                hx-push-url="true"
+                hx-indicator="#requests-loading"
+                class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer {% if not active_status %}bg-white text-cpu-navy shadow-xs{% else %}text-cpu-ink-2 hover:text-cpu-navy{% endif %}"
+            >
+                All
+            </button>
+            {% for choice in status_choices %}
+            <button
+                type="button"
+                role="tab"
+                aria-selected="{% if active_status == choice %}true{% else %}false{% endif %}"
+                hx-get="{% url 'requester:dashboard' %}?status={{ choice|urlencode }}"
+                hx-target="#requests-list-region"
+                hx-swap="outerHTML"
+                hx-push-url="true"
+                hx-indicator="#requests-loading"
+                class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer {% if active_status == choice %}bg-white text-cpu-navy shadow-xs{% else %}text-cpu-ink-2 hover:text-cpu-navy{% endif %}"
+            >
+                {{ choice }}
+            </button>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+
+    {% if service_requests %}
+    <!-- Desktop Table -->
+    <div class="hidden md:block overflow-x-auto -mx-2 px-2">
+        <table class="w-full border-collapse text-left tabular-nums" id="requests-table">
+            <thead>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-3 pr-4">Request no.</th>
+                    <th scope="col" class="py-3 px-4">Work</th>
+                    <th scope="col" class="py-3 px-4">Location</th>
+                    <th scope="col" class="py-3 px-4">Submitted</th>
+                    <th scope="col" class="py-3 px-4">Request status</th>
+                    <th scope="col" class="py-3 pl-4">Task status</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                {% for req in service_requests %}
+                <tr class="hover:bg-cpu-paper/60 transition">
+                    <td class="py-4 pr-4 align-top whitespace-nowrap">
+                        <a class="font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a>
+                    </td>
+                    <td class="py-4 px-4 align-top max-w-xs">
+                        <div class="flex flex-wrap items-center gap-2 font-semibold text-cpu-ink">
+                            <span>{{ req.job_type }}</span>
+                            {% if req.is_emergency %}
+                            <span class="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>
+                            {% endif %}
+                        </div>
+                        <p class="text-xs font-medium text-cpu-muted mt-0.5">{{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</p>
+                        <p class="text-sm text-cpu-ink-2 line-clamp-2 mt-1" title="{{ req.details }}">{{ req.details }}</p>
+                        {% with photo_count=req.photos.all|length %}
+                        {% if req.decline_reason or photo_count > 0 %}
+                        <p class="text-xs text-cpu-muted mt-1">{% if req.decline_reason %}{{ req.decline_reason }}{% endif %}{% if req.decline_reason and photo_count > 0 %} · {% endif %}{% if photo_count > 0 %}Photos: {{ photo_count }}{% endif %}</p>
+                        {% endif %}
+                        {% endwith %}
+                    </td>
+                    <td class="py-4 px-4 align-top text-cpu-ink-2">
+                        <p class="font-medium text-cpu-ink">{{ req.building.name }}, Rm {{ req.room_number }}</p>
+                        <p class="text-xs text-cpu-muted mt-0.5">{{ req.office.name }}</p>
+                    </td>
+                    <td class="py-4 px-4 align-top whitespace-nowrap text-cpu-muted">{{ req.submitted_at|date:"M j, Y" }}</td>
+                    <td class="py-4 px-4 align-top">
+                        {% include "core/partials/_status_badge.html" with status=req.status %}
+                        {% if req.unit %}
+                        <p class="text-xs text-cpu-muted mt-1.5">{{ req.unit.name }}</p>
+                        {% else %}
+                        <div class="mt-1.5">{% include "core/partials/_status_badge.html" with status="Held (VPA Alerted)" %}</div>
+                        {% endif %}
+                    </td>
+                    <td class="py-4 pl-4 align-top">
+                        {% if req.task %}
+                        {% include "core/partials/_status_badge.html" with status=req.task.status %}
+                        {% else %}
+                        <span class="text-cpu-muted font-semibold" aria-hidden="true">—</span>
+                        <span class="sr-only">Not yet converted</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Mobile Stacked Cards -->
+    <div class="md:hidden space-y-3">
+        {% for req in service_requests %}
+        <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <a class="text-base font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' req.request_id %}">{{ req.request_number }}</a>
+                    <p class="text-xs text-cpu-muted mt-0.5">{{ req.submitted_at|date:"M j, Y" }}</p>
+                </div>
+                <div class="flex flex-wrap justify-end gap-1.5">
+                    {% include "core/partials/_status_badge.html" with status=req.status %}
+                    {% if req.task %}
+                    {% include "core/partials/_status_badge.html" with status=req.task.status %}
+                    {% endif %}
+                </div>
+            </div>
+            <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2 text-sm font-semibold text-cpu-ink">
+                    <span>{{ req.job_type }} · {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</span>
+                    {% if req.is_emergency %}
+                    <span class="inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>
+                    {% endif %}
+                </div>
+                <p class="text-sm text-cpu-ink-2 line-clamp-2">{{ req.details }}</p>
+            </div>
+            <div class="text-xs text-cpu-muted space-y-0.5">
+                <p>{{ req.building.name }}, Rm {{ req.room_number }} · {{ req.office.name }}</p>
+                {% if not req.unit %}
+                <p class="text-st-amber font-semibold">Held (VPA Alerted)</p>
+                {% else %}
+                <p>{{ req.unit.name }}</p>
+                {% endif %}
+            </div>
+            <a class="inline-flex w-full min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/25 bg-white text-sm font-bold text-cpu-navy hover:bg-cpu-paper transition" href="{% url 'requester:request_detail' req.request_id %}">
+                View details
+            </a>
+        </article>
+        {% endfor %}
+    </div>
+
+    {% if request_page.total_pages > 1 %}
+    {% include "core/partials/_pagination.html" with summary=pagination_summary prev_url=prev_url next_url=next_url hx_target="#requests-list-region" aria_label="Request pagination" %}
+    {% endif %}
+    {% else %}
+    {% if active_status %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 text-center space-y-3">
+        <p class="text-base font-bold text-cpu-ink">No {{ active_status }} requests found</p>
+        <p class="text-sm text-cpu-muted">You have no requests currently in the {{ active_status }} state.</p>
+        <button
+            type="button"
+            hx-get="{% url 'requester:dashboard' %}"
+            hx-target="#requests-list-region"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+            class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy px-5 text-sm font-bold text-white hover:bg-cpu-navy-hover transition cursor-pointer"
+        >
+            Show all requests
+        </button>
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-3">
+        <p class="text-base font-bold text-cpu-ink">No service requests yet</p>
+        <p class="text-sm text-cpu-muted">No service requests submitted yet. When you send one, it shows here with its request number and status.</p>
+        <a class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy px-5 text-sm font-bold text-white hover:bg-cpu-navy-hover transition" href="{% url 'requester:request_create' %}">
+            Send your first request
+        </a>
+    </div>
+    {% endif %}
+    {% endif %}
+</section>
