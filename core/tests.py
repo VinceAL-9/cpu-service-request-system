@@ -1809,25 +1809,37 @@ class CrossBrowserResponsiveNFR007TC050Tests(TestCase):
         self.assertEqual(resp.status_code, 302)
 
     def test_tc050_responsive_and_cross_browser_css_rules_present(self) -> None:
-        design_css = Path("static/css/design-system.css").read_text(encoding="utf-8")
-        display_css = Path("static/css/task-display.css").read_text(encoding="utf-8")
+        app_css = Path("static/css/app.css").read_text(encoding="utf-8")
 
         for token in (
             "-webkit-backdrop-filter",
-            "@media (max-width: 960px)",
-            "@media (max-width: 560px)",
-            "@media (max-width: 400px)",
-            ".inline-form",
-            ".table-scroll",
+            "-webkit-text-size-adjust",
+            "@media",
+            "40rem",
+            "48rem",
+            "64rem",
+            "overflow-x:auto",
+            "focus-visible",
+            "Plus Jakarta Sans",
+            "x-cloak",
         ):
-            self.assertIn(token, design_css)
+            self.assertIn(token, app_css)
 
-        for token in (
-            "@media (max-width: 700px)",
-            "@media (max-width: 400px)",
-            "-webkit-overflow-scrolling: touch",
+        for legacy_path in (
+            "static/css/design-system.css",
+            "static/css/task-display.css",
+            "static/js/app.js",
+            "static/js/unit-login.js",
         ):
-            self.assertIn(token, display_css)
+            self.assertFalse(Path(legacy_path).exists(), f"Legacy asset still exists: {legacy_path}")
+
+        for vendor_path in (
+            "static/js/vendor/htmx.min.js",
+            "static/js/vendor/alpine.min.js",
+            "static/js/vendor/alpine-collapse.min.js",
+            "static/js/vendor/alpine-focus.min.js",
+        ):
+            self.assertTrue(Path(vendor_path).exists(), f"Missing vendored asset: {vendor_path}")
 
     def test_tc050_must_have_workflows_render_with_viewport_meta_across_roles(self) -> None:
         # Public/shared entry + Crew Task Display (FR-001, FR-039)

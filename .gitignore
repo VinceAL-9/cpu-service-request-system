@@ -225,3 +225,6 @@ __marimo__/
 # django-tailwind-cli downloaded binary cache
 .django_tailwind_cli/
 
+# Django collectstatic output
+staticfiles/
+
