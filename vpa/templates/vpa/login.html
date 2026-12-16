@@ -3,13 +3,38 @@
 {% block title %}VPA Log in — IF-001{% endblock %}
 
 {% block content %}
-<h2 id="auth-heading">VPA log in</h2>
-<p class="lede">Enter the 20-character VPA passcode.</p>
-<form method="post" action="{% url 'vpa:login' %}">
+<h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">VPA log in</h2>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Enter the 20-character VPA passcode.</p>
+
+<form
+    method="post"
+    action="{% url 'vpa:login' %}"
+    class="flex flex-col gap-5"
+    x-data="{ submitting: false }"
+    @submit="submitting = true"
+    :aria-busy="String(submitting)"
+>
     {% csrf_token %}
-    {% include "core/partials/passcode_field.html" with field_id="id_passcode" name="passcode" label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message %}
-    {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
-    <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
+    {% include "core/partials/passcode_field.html" with field_id="id_passcode" name="passcode" label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message hint="Exactly 20 characters." %}
+
+    {% if error_message %}
+    <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <button
+        class="w-full min-h-[52px] rounded-full bg-cpu-gold hover:bg-cpu-gold-hover active:bg-cpu-gold-press text-cpu-navy font-bold text-base shadow-sm inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+        type="submit"
+        :disabled="submitting"
+    >
+        <svg x-show="submitting" x-cloak class="w-5 h-5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+        </svg>
+        <span x-text="submitting ? 'Signing in...' : 'Log in'">Log in</span>
+    </button>
 </form>
-<p class="auth-links"><a href="{% url 'core:login' %}">Other account types</a></p>
+
+<p class="mt-7 pt-5 border-t border-cpu-ink/15 text-sm text-cpu-ink-2">
+    <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'core:login' %}">Other account types</a>
+</p>
 {% endblock %}

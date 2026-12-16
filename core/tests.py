@@ -2655,3 +2655,78 @@ class FrontendShellAndPartialsPhase1Tests(TestCase):
         self.assertIn('aria-controls="id_passcode"', pass_html)
         self.assertIn("x-model=\"val\"", pass_html)
 
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class Phase2AuthAndOnboardingTemplatesTests(TestCase):
+    """Phase 2: Verify modernized auth/onboarding templates, Alpine submit state, and invalid hooks."""
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_auth_pages_render_expected_passcode_lengths_and_alpine_submit_state(self) -> None:
+        core_resp = self.client.get(reverse("core:login"), secure=True)
+        self.assertEqual(core_resp.status_code, 200)
+        core_html = core_resp.content.decode("utf-8")
+        self.assertIn('name="login_id"', core_html)
+        self.assertIn('name="passcode"', core_html)
+        self.assertIn("x-data=\"{ submitting: false }\"", core_html)
+        self.assertIn(':aria-busy="String(submitting)"', core_html)
+
+        unit_resp = self.client.get(reverse("unit:login"), secure=True)
+        self.assertEqual(unit_resp.status_code, 200)
+        unit_html = unit_resp.content.decode("utf-8")
+        self.assertIn("data-unit-login-form", unit_html)
+        self.assertIn('id="unit-login-status"', unit_html)
+        self.assertIn('maxlength="15"', unit_html)
+        self.assertIn("x-data=\"{ submitting: false }\"", unit_html)
+        self.assertNotIn("unit-login.js", unit_html)
+
+        req_login_resp = self.client.get(reverse("requester:login"), secure=True)
+        self.assertEqual(req_login_resp.status_code, 200)
+        req_login_html = req_login_resp.content.decode("utf-8")
+        self.assertIn('maxlength="15"', req_login_html)
+        self.assertIn("x-data=\"{ submitting: false }\"", req_login_html)
+
+        reg_resp = self.client.get(reverse("requester:register"), secure=True)
+        self.assertEqual(reg_resp.status_code, 200)
+        reg_html = reg_resp.content.decode("utf-8")
+        self.assertIn('maxlength="15"', reg_html)
+        self.assertIn('minlength="15"', reg_html)
+        self.assertIn('name="privacy_consent"', reg_html)
+        self.assertIn("RA 10173 Data Privacy Consent", reg_html)
+
+        vpa_resp = self.client.get(reverse("vpa:login"), secure=True)
+        self.assertEqual(vpa_resp.status_code, 200)
+        vpa_html = vpa_resp.content.decode("utf-8")
+        self.assertIn('maxlength="20"', vpa_html)
+        self.assertIn("x-data=\"{ submitting: false }\"", vpa_html)
+
+    def test_invalid_auth_and_registration_posts_preserve_accessibility_hooks(self) -> None:
+        cases = [
+            (reverse("core:login"), {"login_id": "unknown-core", "passcode": "badpass"}, 401),
+            (reverse("requester:login"), {"login_id": "unknown-req", "passcode": "badpass"}, 401),
+            (reverse("unit:login"), {"login_id": "unknown-unit", "passcode": "badpass"}, 401),
+            (reverse("vpa:login"), {"passcode": "short"}, 401),
+            (
+                reverse("requester:register"),
+                {
+                    "login_id": "",
+                    "full_name": "",
+                    "affiliation": "",
+                    "office": "",
+                    "passcode": "short",
+                },
+                400,
+            ),
+        ]
+        for url, payload, expected_status in cases:
+            with self.subTest(url=url):
+                resp = self.client.post(url, data=payload, secure=True)
+                self.assertEqual(resp.status_code, expected_status)
+                html = resp.content.decode("utf-8")
+                self.assertIn('data-invalid="true"', html)
+                self.assertIn('role="alert"', html)
+
+

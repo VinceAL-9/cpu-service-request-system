@@ -47,5 +47,14 @@
             </svg>
         </button>
     </div>
+    {% if maxlength %}
+    <div class="h-1 w-full rounded-full bg-cpu-ink/10 overflow-hidden mt-1.5" aria-hidden="true">
+        <div
+            class="h-full rounded-full transition-all duration-150"
+            :class="val.length === {{ maxlength }} ? 'bg-st-green' : 'bg-cpu-navy'"
+            :style="'width: ' + Math.min(100, Math.round((val.length / {{ maxlength }}) * 100)) + '%'"
+        ></div>
+    </div>
+    {% endif %}
     {% if hint %}<p class="text-sm text-cpu-muted">{{ hint }}</p>{% endif %}
 </div>

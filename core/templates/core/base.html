@@ -41,7 +41,7 @@
             {% block content %}{% endblock %}
         </section>
 
-        <footer class="w-full max-w-[440px] flex flex-wrap items-center justify-between gap-2 pt-6 text-sm text-cpu-muted">
+        <footer class="w-full max-w-[440px] [&.is-wide]:max-w-[600px] flex flex-wrap items-center justify-between gap-2 pt-6 text-sm text-cpu-muted{% block foot_class %}{% endblock %}">
             <span>© {% now "Y" %} Central Philippine University</span>
             <span>Office of the Vice President for Administration, Iloilo City</span>
         </footer>

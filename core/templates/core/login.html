@@ -3,23 +3,56 @@
 {% block title %}Log in — SRD Service Request Desk{% endblock %}
 
 {% block content %}
-<h2 id="auth-heading">Log in</h2>
-<p class="lede">Use the ID number and passcode from your account.</p>
-<form method="post" action="{% url 'core:login' %}">
+<h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Log in</h2>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use the ID number and passcode from your account.</p>
+
+<form
+    method="post"
+    action="{% url 'core:login' %}"
+    class="flex flex-col gap-5"
+    x-data="{ submitting: false }"
+    @submit="submitting = true"
+    :aria-busy="String(submitting)"
+>
     {% csrf_token %}
     <div class="field" {% if error_message %} data-invalid="true" {% endif %}>
-        <label for="{{ form.login_id.id_for_label }}">ID number</label>
-        <input id="{{ form.login_id.id_for_label }}" name="{{ form.login_id.html_name }}" type="text" maxlength="20"
-            autocomplete="username" placeholder="e.g. 2019-00418" value="{{ form.login_id.value|default_if_none:'' }}"
-            {% if error_message %} aria-invalid="true" aria-describedby="login-error" {% endif %} required>
+        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">ID number</label>
+        <input
+            id="{{ form.login_id.id_for_label }}"
+            name="{{ form.login_id.html_name }}"
+            type="text"
+            maxlength="20"
+            autocomplete="username"
+            placeholder="e.g. 2019-00418"
+            value="{{ form.login_id.value|default_if_none:'' }}"
+            class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
+            {% if error_message %} aria-invalid="true" aria-describedby="login-error" {% endif %}
+            required
+        >
     </div>
-    {% if error_message %}<p id="login-error" class="form-error" role="alert">{{ error_message }}</p>{% endif %}
-    <button class="btn btn-gold btn-lg btn-block" type="submit">Log in</button>
+
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message hint="15 characters for Requester or Unit staff; 20 characters for VPA." %}
+
+    {% if error_message %}
+    <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <button
+        class="w-full min-h-[52px] rounded-full bg-cpu-gold hover:bg-cpu-gold-hover active:bg-cpu-gold-press text-cpu-navy font-bold text-base shadow-sm inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+        type="submit"
+        :disabled="submitting"
+    >
+        <svg x-show="submitting" x-cloak class="w-5 h-5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+        </svg>
+        <span x-text="submitting ? 'Signing in...' : 'Log in'">Log in</span>
+    </button>
 </form>
-<div class="auth-links">
-    <p>New faculty member? <a href="{% url 'requester:register' %}">Register for an account</a></p>
-    <a href="{% url 'unit:login' %}">Unit staff log in</a>
-    <p class="auth-alt">Or use the <a href="{% url 'requester:login' %}">requester</a> or <a
-            href="{% url 'vpa:login' %}">VPA</a> log-in page.</p>
+
+<div class="mt-7 pt-5 border-t border-cpu-ink/15 flex flex-col gap-3 text-sm text-cpu-ink-2">
+    <p>New faculty member? <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'requester:register' %}">Register for an account</a></p>
+    <p><a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'unit:login' %}">Unit staff log in</a></p>
+    <p class="text-cpu-muted">Or use the <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'requester:login' %}">requester</a> or <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'vpa:login' %}">VPA</a> log-in page.</p>
 </div>
 {% endblock %}

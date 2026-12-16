@@ -3,15 +3,26 @@
 {% block title %}Preview — SRD Service Request Desk{% endblock %}
 
 {% block content %}
-<h2 id="auth-heading">Choose a role</h2>
-<p class="lede">You stay signed in as that role until you switch or log out.</p>
-<ul class="preview-roles">
+<h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Choose a role</h2>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">You stay signed in as that role until you switch or log out.</p>
+
+<ul class="flex flex-col gap-3">
     {% for role in roles %}
     <li>
-        <a class="preview-role" href="{% url 'core:preview_enter' role.slug %}">
-            <span class="preview-role-name">{{ role.name }}</span>
-            <span class="preview-role-person">{{ role.person }}</span>
-            <span class="preview-role-sum">{{ role.summary }}</span>
+        <a
+            class="group flex items-center justify-between gap-4 rounded-2xl border border-cpu-ink/15 bg-white p-4 shadow-xs hover:border-cpu-navy hover:shadow-md transition no-underline"
+            href="{% url 'core:preview_enter' role.slug %}"
+        >
+            <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-baseline gap-2">
+                    <span class="text-base font-extrabold text-cpu-navy">{{ role.name }}</span>
+                    <span class="text-sm font-semibold text-cpu-ink-2">{{ role.person }}</span>
+                </div>
+                <p class="text-sm text-cpu-muted leading-snug">{{ role.summary }}</p>
+            </div>
+            <svg class="w-5 h-5 shrink-0 text-cpu-muted group-hover:text-cpu-navy group-hover:translate-x-0.5 transition" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 6l6 6-6 6"/>
+            </svg>
         </a>
     </li>
     {% endfor %}
