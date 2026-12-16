@@ -1,0 +1,154 @@
+<section id="crew-roster-region" class="rounded-2xl border border-cpu-ink/10 bg-white/95 p-5 sm:p-6 shadow-sm space-y-5" aria-labelledby="crew-roster-heading">
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-cpu-ink/10 pb-4">
+        <div>
+            <h2 id="crew-roster-heading" class="text-lg font-bold tracking-tight text-cpu-ink">Roster</h2>
+            {% if page %}<p class="text-sm text-cpu-muted mt-0.5">Total: {{ page.total }} · Showing {{ page.items|length }}</p>{% endif %}
+        </div>
+        <div class="flex items-center gap-3">
+            <span id="crew-roster-loading" class="htmx-indicator text-xs font-medium text-cpu-muted" role="status" aria-live="polite">Updating…</span>
+            {% if user_account.role == 'Unit Secretary or Supervisor' %}
+            <a
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-gold px-4 py-2 text-sm font-bold text-cpu-ink shadow-sm hover:bg-cpu-gold-hover active:bg-cpu-gold-press transition"
+                href="{% url 'crew:create' %}"
+            >
+                Add crew member
+            </a>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if error_message %}
+    <p class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <form
+        class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(160px,1fr)_minmax(160px,1fr)_minmax(120px,0.7fr)_auto] items-end gap-3 rounded-xl border border-cpu-ink/10 bg-cpu-paper/70 p-4"
+        method="get"
+        action="{% url 'crew:dashboard' %}"
+        hx-get="{% url 'crew:dashboard' %}"
+        hx-target="#crew-roster-region"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+        hx-trigger="change from:select, submit"
+        hx-indicator="#crew-roster-loading"
+        aria-label="Filter crew"
+    >
+        <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wide [&_label]:text-cpu-muted [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-cpu-ink/20 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_select]:text-cpu-ink [&_select]:focus:border-cpu-navy [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-navy/20">
+            <label for="{{ form.status.id_for_label }}">Availability</label>
+            {{ form.status }}
+        </div>
+        <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wide [&_label]:text-cpu-muted [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-cpu-ink/20 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_select]:text-cpu-ink [&_select]:focus:border-cpu-navy [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-navy/20">
+            <label for="{{ form.trade.id_for_label }}">Trade</label>
+            {{ form.trade }}
+        </div>
+        <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wide [&_label]:text-cpu-muted [&_input]:min-h-[44px] [&_input]:w-full [&_input]:rounded-xl [&_input]:border [&_input]:border-cpu-ink/20 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2 [&_input]:text-sm [&_input]:text-cpu-ink [&_input]:tabular-nums [&_input]:focus:border-cpu-navy [&_input]:focus:outline-none [&_input]:focus:ring-2 [&_input]:focus:ring-cpu-navy/20">
+            <label for="{{ form.limit.id_for_label }}">Rows per page</label>
+            {{ form.limit }}
+        </div>
+        <input type="hidden" name="offset" value="0">
+        <div class="flex flex-wrap items-center gap-2">
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy px-5 py-2 text-sm font-semibold text-white hover:bg-cpu-navy-hover transition"
+                type="submit"
+            >
+                Apply
+            </button>
+            <a
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 py-2 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+                href="{% url 'crew:dashboard' %}"
+                hx-get="{% url 'crew:dashboard' %}"
+                hx-target="#crew-roster-region"
+                hx-swap="outerHTML"
+                hx-push-url="true"
+                hx-indicator="#crew-roster-loading"
+            >
+                Clear
+            </a>
+        </div>
+    </form>
+
+    {% if page and page.items %}
+    <div class="hidden md:block overflow-x-auto rounded-xl border border-cpu-ink/10">
+        <table class="w-full border-collapse text-left text-sm">
+            <thead class="bg-cpu-paper/90 border-b border-cpu-ink/10 text-xs font-bold uppercase tracking-wide text-cpu-muted">
+                <tr>
+                    <th scope="col" class="px-4 py-3">Crew member</th>
+                    <th scope="col" class="px-4 py-3">Trade</th>
+                    <th scope="col" class="px-4 py-3 text-right">Level</th>
+                    <th scope="col" class="px-4 py-3">Availability</th>
+                    <th scope="col" class="px-4 py-3">Service unit</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 bg-white">
+                {% for member in page.items %}
+                <tr class="hover:bg-cpu-paper/40 transition-colors">
+                    <td class="px-4 py-3.5">
+                        <a class="font-semibold text-cpu-navy hover:underline" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a>
+                        <div class="text-xs text-cpu-muted tabular-nums">Crew #{{ member.crew_id }}</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-cpu-ink">{{ member.trade }}</td>
+                    <td class="px-4 py-3.5 text-right font-medium text-cpu-ink tabular-nums">{{ member.maintenance_level }}</td>
+                    <td class="px-4 py-3.5">
+                        {% with shown_status=member.display_status|default:member.status %}
+                            {% include "core/partials/_status_badge.html" with status=shown_status %}
+                        {% endwith %}
+                    </td>
+                    <td class="px-4 py-3.5 text-cpu-muted">{{ member.unit.name }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="md:hidden space-y-3">
+        {% for member in page.items %}
+        <article class="rounded-xl border border-cpu-ink/10 bg-white p-4 shadow-xs space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <a class="text-base font-bold text-cpu-navy hover:underline" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a>
+                    <p class="text-xs text-cpu-muted tabular-nums">Crew #{{ member.crew_id }}</p>
+                </div>
+                {% with shown_status=member.display_status|default:member.status %}
+                    {% include "core/partials/_status_badge.html" with status=shown_status %}
+                {% endwith %}
+            </div>
+            <dl class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs pt-1 border-t border-cpu-ink/10">
+                <div>
+                    <dt class="text-cpu-muted font-medium">Trade</dt>
+                    <dd class="font-semibold text-cpu-ink">{{ member.trade }}</dd>
+                </div>
+                <div>
+                    <dt class="text-cpu-muted font-medium">Level</dt>
+                    <dd class="font-semibold text-cpu-ink tabular-nums">{{ member.maintenance_level }}</dd>
+                </div>
+                <div class="col-span-2">
+                    <dt class="text-cpu-muted font-medium">Service unit</dt>
+                    <dd class="font-semibold text-cpu-ink">{{ member.unit.name }}</dd>
+                </div>
+            </dl>
+        </article>
+        {% endfor %}
+    </div>
+    {% elif page %}
+    <div class="rounded-xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 px-5 py-10 text-center space-y-2">
+        <strong class="block text-base font-bold text-cpu-ink">No crew members match these filters</strong>
+        <p class="text-sm text-cpu-muted">Change the availability or trade, or clear the filters.</p>
+        <div class="pt-2">
+            <a
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 py-2 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+                href="{% url 'crew:dashboard' %}"
+                hx-get="{% url 'crew:dashboard' %}"
+                hx-target="#crew-roster-region"
+                hx-swap="outerHTML"
+                hx-push-url="true"
+            >
+                Clear filters
+            </a>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if page %}
+        {% include "core/partials/_pagination.html" with summary=pagination_summary prev_url=prev_url next_url=next_url hx_target="#crew-roster-region" aria_label="Crew roster pagination" %}
+    {% endif %}
+</section>

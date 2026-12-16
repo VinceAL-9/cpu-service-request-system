@@ -1,4 +1,4 @@
-{% load static %}
+{% load ui %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,61 +6,65 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <title>FMS Task Display — {{ unit.name }}</title>
-    <link rel="stylesheet" href="{% static 'css/design-system.css' %}">
-    <link rel="stylesheet" href="{% static 'css/task-display.css' %}">
-    <script defer src="{% static 'js/task-display.js' %}"></script>
+    <link rel="stylesheet" href="{% asset 'css/app.css' %}">
+    <script defer src="{% asset 'js/task-display.js' %}"></script>
+    <script defer src="{% asset 'js/vendor/alpine.min.js' %}"></script>
 </head>
-<body class="fms-display-page" data-updated-at="{{ updated_at }}" data-working-day="{{ working_day|yesno:'true,false' }}">
-    <header class="fms-display-header">
-        <div>
-            <p class="eyebrow">Facilities Management System</p>
-            <h1>{{ unit.name }} — Task Display</h1>
-        </div>
-        <div class="fms-display-status">
-            <p id="connection-state" role="status" aria-live="polite">Connecting to task service…</p>
-            <p id="last-updated">Last updated: {{ updated_at|date:"M j, Y, g:i:s A" }}</p>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased selection:bg-cpu-gold selection:text-cpu-ink" data-updated-at="{{ updated_at }}" data-today="{{ today }}" data-working-day="{{ working_day|yesno:'true,false' }}">
+    <header class="border-t-4 border-cpu-gold border-b border-slate-800 bg-gradient-to-r from-cpu-navy-deep via-slate-900 to-slate-950 shadow-lg">
+        <div class="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
+            <div class="space-y-0.5">
+                <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-cpu-gold">Facilities Management System</p>
+                <h1 class="text-xl font-extrabold tracking-tight text-white sm:text-2xl lg:text-3xl">{{ unit.name }} — Task Display</h1>
+            </div>
+            <div class="flex flex-col items-start gap-1.5 sm:items-end">
+                <p id="connection-state" class="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900/90 px-3 py-1 text-xs font-semibold text-slate-200" role="status" aria-live="polite">Connecting to task service…</p>
+                <p id="last-updated" class="text-xs text-slate-300 tabular-nums sm:text-sm">Last updated: {{ updated_at_dt|date:"M j, Y, g:i:s A" }}</p>
+            </div>
         </div>
     </header>
 
     <main
-        class="fms-display-content"
+        class="mx-auto max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8"
         data-task-display
         data-unit-id="{{ unit.unit_id }}"
         data-data-url="{% url 'crew:task_display_data' token=token %}"
+        x-data="taskDisplay"
     >
-        <section class="fms-task-panel" aria-labelledby="fms-task-heading">
-            <div class="fms-task-panel-heading">
+        <section class="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/95 shadow-2xl" aria-labelledby="fms-task-heading">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4 sm:px-6">
                 <div>
-                    <p class="eyebrow">Unit operations · IF-004 / IF-005</p>
-                    <h2 id="fms-task-heading">Current tasks</h2>
+                    <p class="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">Unit operations · IF-004 / IF-005</p>
+                    <h2 id="fms-task-heading" class="text-lg font-bold tracking-tight text-white sm:text-xl">Current tasks</h2>
                 </div>
-                <p id="task-count" class="status-pill">{{ tasks|length }} task{{ tasks|length|pluralize }}</p>
+                <p id="task-count" class="inline-flex min-h-[34px] items-center rounded-full border border-cpu-gold/40 bg-cpu-gold/15 px-3.5 py-1 text-xs font-bold tracking-wide text-cpu-gold tabular-nums sm:text-sm">
+                    {{ tasks|length }} task{{ tasks|length|pluralize }}
+                </p>
             </div>
-            <form id="task-filters" class="fms-task-filters" role="search" aria-label="Filter tasks" hidden>
-                <div class="field">
+
+            <form id="task-filters" class="grid grid-cols-1 gap-4 border-b border-slate-800 bg-slate-900/70 px-5 py-4 sm:grid-cols-2 lg:grid-cols-[240px_minmax(280px,1fr)] sm:px-6" role="search" aria-label="Filter tasks" hidden>
+                <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wider [&_label]:text-slate-300 [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-700 [&_select]:bg-slate-800 [&_select]:px-3.5 [&_select]:py-2 [&_select]:text-sm [&_select]:font-medium [&_select]:text-white [&_select]:focus:border-cpu-gold [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-gold/40">
                     <label for="task-status-filter">Status</label>
-                    <select id="task-status-filter" name="status">
-                        <option value="">All</option>
-                        <option value="Pending">Pending</option>
-                        <option value="In Progress">In Progress</option>
-                    </select>
+                    <select id="task-status-filter" name="status"><option value="">All</option><option value="Pending">Pending</option><option value="In Progress">In Progress</option></select>
                 </div>
-                <div class="field">
+                <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wider [&_label]:text-slate-300">
                     <label for="task-crew-search">Crew name</label>
-                    <input id="task-crew-search" name="crew" type="search" autocomplete="off" spellcheck="false" placeholder="Search by crew name">
+                    <input id="task-crew-search" name="crew" type="search" autocomplete="off" spellcheck="false" placeholder="Search by crew name" class="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-medium text-white placeholder:text-slate-400 focus:border-cpu-gold focus:outline-none focus:ring-2 focus:ring-cpu-gold/40">
                 </div>
             </form>
-            <p id="no-match-state" class="empty-state" role="status" hidden>no matching tasks</p>
-            <p id="empty-state" class="empty-state" {% if tasks or not working_day %}hidden{% endif %}>
-                <strong>No tasks are currently listed for this unit.</strong>
+
+            <p id="no-match-state" class="px-6 py-12 text-center text-base font-medium text-slate-300" role="status" hidden>no matching tasks</p>
+            <p id="empty-state" class="px-6 py-12 text-center text-base text-slate-300" {% if tasks or not working_day %}hidden{% endif %}>
+                <strong class="mb-1 block text-lg font-bold text-white">No tasks are currently listed for this unit.</strong>
                 Scheduled tasks will appear here automatically.
             </p>
-            <p id="weekend-state" class="empty-state" {% if working_day %}hidden{% endif %}>
-                <strong>The task display lists tasks on working days only.</strong>
+            <p id="weekend-state" class="px-6 py-12 text-center text-base text-slate-300" {% if working_day %}hidden{% endif %}>
+                <strong class="text-lg font-bold text-white">The task display lists tasks on working days only.</strong>
             </p>
-            <div id="task-table-wrap" class="table-wrap" {% if not tasks %}hidden{% endif %}>
-                <table>
-                    <thead>
+
+            <div id="task-table-wrap" class="overflow-x-auto" {% if not tasks %}hidden{% endif %}>
+                <table class="w-full border-collapse text-left text-sm lg:text-base 2xl:text-lg">
+                    <thead class="border-b border-slate-700/80 bg-slate-800/90 [&_th]:whitespace-nowrap [&_th]:px-4 [&_th]:py-3.5 [&_th]:text-xs [&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-slate-300">
                         <tr>
                             <th scope="col">Priority</th>
                             <th scope="col">Task</th>
@@ -72,17 +76,46 @@
                             <th scope="col">Status</th>
                         </tr>
                     </thead>
-                    <tbody id="task-rows">
+                    <tbody id="task-rows" class="divide-y divide-slate-800/90 [&_td]:px-4 [&_td]:py-4 [&_td]:align-middle">
                         {% for task in tasks %}
-                        <tr>
-                            <td><span class="priority-badge priority-{{ task.priority_level }}">Priority {{ task.priority_level }}</span></td>
-                            <td>{{ task.description }}</td>
-                            <td>{{ task.request_number }}</td>
-                            <td>{{ task.crew_names|join:", " }}</td>
-                            <td>{{ task.planned_start }}</td>
-                            <td>{{ task.planned_end }}</td>
-                            <td>{{ task.urgency }}</td>
-                            <td>{{ task.status }}</td>
+                        <tr class="hover:bg-slate-800/45 transition-colors">
+                            <td>
+                                {% if task.priority_level == 4 %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap">Priority 4</span>
+                                {% elif task.priority_level == 3 %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap">Priority 3</span>
+                                {% elif task.priority_level == 2 %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap">Priority 2</span>
+                                {% else %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap">Priority {{ task.priority_level }}</span>
+                                {% endif %}
+                            </td>
+                            <td class="font-semibold text-white">{{ task.description }}</td>
+                            <td class="font-mono text-xs sm:text-sm text-cpu-gold whitespace-nowrap">{{ task.request_number }}</td>
+                            <td class="text-slate-200">{{ task.crew_names|join:", " }}</td>
+                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_start }}</td>
+                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_end }}</td>
+                            <td>
+                                {% if task.urgency == 'Urgent' %}
+                                <span class="inline-flex items-center rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap">{{ task.urgency }}</span>
+                                {% else %}
+                                <span class="inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 whitespace-nowrap">{{ task.urgency }}</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    {% if task.status == 'In Progress' %}
+                                    <span class="inline-flex items-center rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap">{{ task.status }}</span>
+                                    {% elif task.status == 'Pending' %}
+                                    <span class="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap">{{ task.status }}</span>
+                                    {% else %}
+                                    <span class="inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap">{{ task.status }}</span>
+                                    {% endif %}
+                                    {% if task.planned_end < today and task.status != 'Finished' %}
+                                    <span class="inline-flex items-center rounded-full border border-red-400/50 bg-red-500/25 px-2.5 py-1 text-xs font-bold text-red-100 whitespace-nowrap">Overdue</span>
+                                    {% endif %}
+                                </div>
+                            </td>
                         </tr>
                         {% endfor %}
                     </tbody>

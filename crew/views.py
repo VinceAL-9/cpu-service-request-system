@@ -1,5 +1,7 @@
 """HTTP views for the Crew user-class application."""
 
+from urllib.parse import urlencode
+
 from django.conf import settings
 from django.contrib import messages
 from django.core import signing
@@ -10,6 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.vary import vary_on_headers
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -17,7 +20,7 @@ from core.auth import (
     role_required,
 )
 from core.models import Unit, UserAccount
-from core.responses import plain_text_response
+from core.responses import is_htmx, plain_text_response
 from crew.forms import CrewFilterForm, CrewMemberForm
 from crew.services import (
     CrewAccessDeniedError,
@@ -90,6 +93,7 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
         return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
 
     today = timezone.localdate()
+    now = timezone.now()
     tasks = list_task_display_payload(unit.unit_id, today=today)
     response = render(
         request,
@@ -98,8 +102,10 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
             "unit": unit,
             "token": token,
             "tasks": tasks,
+            "today": today.isoformat(),
             "working_day": is_task_display_working_day(today),
-            "updated_at": timezone.now().isoformat(),
+            "updated_at": now.isoformat(),
+            "updated_at_dt": now,
         },
         status=200,
     )
@@ -132,22 +138,59 @@ def task_display_data_view(request: HttpRequest, token: str) -> HttpResponse:
     return _set_display_security_headers(response)
 
 
+def _roster_pagination_context(
+    form: CrewFilterForm,
+    page: object | None,
+    previous_offset: int,
+    next_offset: int,
+) -> dict[str, str]:
+    """Build URL-encoded pagination links and summary text for the crew roster."""
+    if page is None:
+        return {"prev_url": "", "next_url": "", "pagination_summary": ""}
+    base_url = reverse("crew:dashboard")
+    base_params = {
+        "status": form.cleaned_data.get("status") or "",
+        "trade": form.cleaned_data.get("trade") or "",
+        "limit": page.limit,  # type: ignore[attr-defined]
+    }
+    prev_url = (
+        f"{base_url}?{urlencode({**base_params, 'offset': previous_offset})}"
+        if page.offset > 0  # type: ignore[attr-defined]
+        else ""
+    )
+    next_url = (
+        f"{base_url}?{urlencode({**base_params, 'offset': next_offset})}"
+        if next_offset < page.total  # type: ignore[attr-defined]
+        else ""
+    )
+    return {
+        "prev_url": prev_url,
+        "next_url": next_url,
+        "pagination_summary": f"Showing {len(page.items)} of {page.total} crew members",  # type: ignore[attr-defined]
+    }
+
+
 @require_GET
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF, UserAccount.Role.VPA)
 def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
     """List bounded crew roster records visible to the authenticated Unit staff or VPA."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    template_name = "crew/partials/_roster_region.html" if is_htmx(request) else "crew/roster.html"
     form = CrewFilterForm(request.GET)
     if not form.is_valid():
         response = render(
             request,
-            "crew/roster.html",
+            template_name,
             {
                 "user_account": user,
                 "form": form,
                 "page": None,
                 "previous_offset": 0,
                 "next_offset": 0,
+                "prev_url": "",
+                "next_url": "",
+                "pagination_summary": "",
                 "error_message": "Check the filters and pagination values, then try again.",
             },
             status=400,
@@ -162,16 +205,19 @@ def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
         limit=form.cleaned_data.get("limit"),
         offset=form.cleaned_data.get("offset") or 0,
     )
+    previous_offset = max(page.offset - page.limit, 0)
+    next_offset = page.offset + page.limit
     response = render(
         request,
-        "crew/roster.html",
+        template_name,
         {
             "user_account": user,
             "form": form,
             "page": page,
-            "previous_offset": max(page.offset - page.limit, 0),
-            "next_offset": page.offset + page.limit,
+            "previous_offset": previous_offset,
+            "next_offset": next_offset,
             "error_message": "",
+            **_roster_pagination_context(form, page, previous_offset, next_offset),
         },
         status=200,
     )

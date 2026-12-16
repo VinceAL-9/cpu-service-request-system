@@ -2,37 +2,66 @@
 
 {% block title %}{% if member %}Edit {{ member.full_name }}{% else %}Add crew member{% endif %}{% endblock %}
 
-{% block crumb %}<a class="crumb" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
+{% block crumb %}<a class="text-sm font-semibold text-cpu-navy hover:underline" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
 {% block heading %}{% if member %}Edit {{ member.full_name }}{% else %}Add crew member{% endif %}{% endblock %}
 {% block subheading %}<p>Manage maintenance crew strictly within your assigned unit.</p>{% endblock %}
 
 {% block content %}
-<section class="panel glass" aria-labelledby="crew-form-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="crew-form-heading">{% if member %}Update crew profile{% else %}New crew member{% endif %}</h2>
-            <p>Plumbing area (Area A or Area B) is required when Trade is Plumbing.</p>
-        </div>
+<section class="max-w-2xl rounded-2xl border border-cpu-ink/10 bg-white/95 p-5 sm:p-7 shadow-sm space-y-5" aria-labelledby="crew-form-heading">
+    <div class="border-b border-cpu-ink/10 pb-4 space-y-1">
+        <h2 id="crew-form-heading" class="text-lg font-bold tracking-tight text-cpu-ink">{% if member %}Update crew profile{% else %}New crew member{% endif %}</h2>
+        <p class="text-sm text-cpu-muted">Plumbing area (Area A or Area B) is required when Trade is Plumbing.</p>
     </div>
 
-    {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+    {% if error_message %}
+    <p class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
 
-    <form class="form" method="post" novalidate>
+    <form
+        class="space-y-4"
+        method="post"
+        novalidate
+        x-data="{ trade: '{{ form.trade.value|default:''|escapejs }}', submitting: false }"
+        @submit="submitting = true"
+    >
         {% csrf_token %}
         {% for field in form %}
         {% if field.name != "status" or member %}
-        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+        <div
+            class="space-y-1.5 rounded-xl p-1 transition-colors [&_label]:block [&_label]:text-sm [&_label]:font-semibold [&_label]:text-cpu-ink [&_input]:min-h-[44px] [&_input]:w-full [&_input]:rounded-xl [&_input]:border [&_input]:border-cpu-ink/20 [&_input]:bg-white [&_input]:px-3.5 [&_input]:py-2 [&_input]:text-sm [&_input]:text-cpu-ink [&_input]:focus:border-cpu-navy [&_input]:focus:outline-none [&_input]:focus:ring-2 [&_input]:focus:ring-cpu-navy/20 [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-cpu-ink/20 [&_select]:bg-white [&_select]:px-3.5 [&_select]:py-2 [&_select]:text-sm [&_select]:text-cpu-ink [&_select]:focus:border-cpu-navy [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-navy/20 data-[invalid=true]:[&_input]:border-st-red data-[invalid=true]:[&_select]:border-st-red"
+            {% if field.errors %}data-invalid="true"{% endif %}
+            {% if field.name == "trade" %}@change="trade = $event.target.value"{% endif %}
+            {% if field.name == "plumbing_area" %}:class="trade === 'Plumbing' ? 'bg-amber-50/70 ring-1 ring-cpu-gold/70 p-3' : ''"{% endif %}
+        >
             {{ field.label_tag }}
             {{ field }}
+            {% if field.name == "plumbing_area" %}
+            <p class="text-xs font-medium text-st-amber" x-show="trade === 'Plumbing'" x-cloak>
+                Required for Plumbing trade (select Area A or Area B).
+            </p>
+            {% endif %}
             {% for error in field.errors %}
-            <p class="field-error" role="alert">{{ error }}</p>
+            <p class="text-xs font-semibold text-st-red" role="alert">{{ error }}</p>
             {% endfor %}
         </div>
         {% endif %}
         {% endfor %}
-        <div class="form-actions">
-            <a class="btn btn-ghost" href="{% if member %}{% url 'crew:detail' member.crew_id %}{% else %}{% url 'crew:dashboard' %}{% endif %}">Cancel</a>
-            <button class="btn btn-navy" type="submit">{% if member %}Save changes{% else %}Add crew member{% endif %}</button>
+
+        <div class="flex flex-wrap items-center justify-end gap-3 border-t border-cpu-ink/10 pt-4">
+            <a
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 py-2 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+                href="{% if member %}{% url 'crew:detail' member.crew_id %}{% else %}{% url 'crew:dashboard' %}{% endif %}"
+            >
+                Cancel
+            </a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy px-6 py-2 text-sm font-semibold text-white hover:bg-cpu-navy-hover disabled:opacity-60 transition"
+                type="submit"
+                :disabled="submitting"
+            >
+                <span x-show="!submitting">{% if member %}Save changes{% else %}Add crew member{% endif %}</span>
+                <span x-show="submitting" x-cloak>Saving…</span>
+            </button>
         </div>
     </form>
 </section>

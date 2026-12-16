@@ -1171,3 +1171,161 @@ class TaskDisplayPerformanceTC045Tests(TestCase):
 
         self.assertLessEqual(p95, 2.0)
         self.assertLessEqual(p95, 1.0)
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="phase6-display-signing-key",
+)
+class Phase6CrewHTMXAndDisplayTests(TestCase):
+    """Verify Phase 6 HTMX roster partials, role-check fix, and Tailwind/Alpine FMS task display."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.unit_passcode = "UnitCrewPass#15"
+        self.vpa_passcode = "VpaCrew#2026!!Safe20"
+        self.unit_staff = UserAccount.objects.create(
+            login_id="phase6_unit_01",
+            full_name="Unit Staff Phase 6",
+            passcode_hash=hash_passcode(self.unit_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.vpa = UserAccount.objects.create(
+            login_id="phase6_vpa_01",
+            full_name="VPA Phase 6",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Phase 6 Electrical Unit",
+            request_form_details="Electrical intake.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.crew_avail = CrewMember.objects.create(
+            full_name="Elena Available",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+        self.crew_unavail = CrewMember.objects.create(
+            full_name="Mateo Leave",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=2,
+            status=CrewMember.Status.UNAVAILABLE,
+            unit=self.unit,
+        )
+
+    def _login_as(self, user: UserAccount) -> None:
+        self.client.post(reverse("core:logout"), secure=True)
+        passcode = self.vpa_passcode if user.role == UserAccount.Role.VPA else self.unit_passcode
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_roster_htmx_filter_returns_partial_with_vary_header(self) -> None:
+        self._login_as(self.unit_staff)
+        response = self.client.get(
+            reverse("crew:dashboard"),
+            data={"status": "Available"},
+            HTTP_HX_REQUEST="true",
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("HX-Request", response.headers.get("Vary", ""))
+        body = response.content.decode("utf-8")
+        self.assertIn('id="crew-roster-region"', body)
+        self.assertIn("Total: 1", body)
+        self.assertIn(self.crew_avail.full_name, body)
+        self.assertNotIn(self.crew_unavail.full_name, body)
+        self.assertNotIn("<!DOCTYPE html>", body)
+
+    def test_roster_htmx_invalid_filter_returns_400_partial(self) -> None:
+        self._login_as(self.unit_staff)
+        response = self.client.get(
+            reverse("crew:dashboard"),
+            data={"limit": "9999"},
+            HTTP_HX_REQUEST="true",
+            secure=True,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("HX-Request", response.headers.get("Vary", ""))
+        body = response.content.decode("utf-8")
+        self.assertIn('role="alert"', body)
+        self.assertNotIn("<!DOCTYPE html>", body)
+
+    def test_unit_staff_sees_add_edit_remove_controls_and_vpa_does_not(self) -> None:
+        create_url = reverse("crew:create")
+        detail_url = reverse("crew:detail", kwargs={"crew_id": self.crew_avail.crew_id})
+        edit_url = reverse("crew:edit", kwargs={"crew_id": self.crew_avail.crew_id})
+        remove_url = reverse("crew:remove", kwargs={"crew_id": self.crew_avail.crew_id})
+
+        self._login_as(self.unit_staff)
+        staff_roster = self.client.get(reverse("crew:dashboard"), secure=True)
+        self.assertEqual(staff_roster.status_code, 200)
+        self.assertContains(staff_roster, "Add crew member")
+        self.assertContains(staff_roster, f'href="{create_url}"')
+
+        staff_detail = self.client.get(detail_url, secure=True)
+        self.assertEqual(staff_detail.status_code, 200)
+        self.assertContains(staff_detail, f'href="{edit_url}"')
+        self.assertContains(staff_detail, f'action="{remove_url}"')
+
+        self._login_as(self.vpa)
+        vpa_roster = self.client.get(reverse("crew:dashboard"), secure=True)
+        self.assertEqual(vpa_roster.status_code, 200)
+        self.assertNotContains(vpa_roster, f'href="{create_url}"')
+
+        vpa_detail = self.client.get(detail_url, secure=True)
+        self.assertEqual(vpa_detail.status_code, 200)
+        self.assertNotContains(vpa_detail, f'href="{edit_url}"')
+        self.assertNotContains(vpa_detail, f'action="{remove_url}"')
+
+    def test_task_display_uses_compiled_app_css_alpine_and_renders_overdue_badge(self) -> None:
+        token = signing.dumps(
+            {"unit_id": self.unit.unit_id},
+            key="phase6-display-signing-key",
+            salt="crew.task-display",
+            compress=True,
+        )
+        overdue_payload = [
+            {
+                "task_id": 901,
+                "description": "Replace main panel breaker",
+                "request_number": "REQ-2026-901",
+                "priority_level": 4,
+                "planned_start": "2026-12-01",
+                "planned_end": "2026-12-02",
+                "urgency": Task.Urgency.URGENT,
+                "status": Task.Status.IN_PROGRESS,
+                "crew_names": [self.crew_avail.full_name],
+            }
+        ]
+        with (
+            patch("crew.views.timezone.localdate", return_value=DISPLAY_WORKDAY),
+            patch("crew.views.list_task_display_payload", return_value=overdue_payload),
+        ):
+            response = self.client.get(reverse("crew:task_display", kwargs={"token": token}), secure=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(SESSION_USER_ID_KEY, self.client.session)
+        body = response.content.decode("utf-8")
+        self.assertIn("css/app.css", body)
+        self.assertIn("js/vendor/alpine.min.js", body)
+        self.assertIn("js/task-display.js", body)
+        self.assertNotIn("design-system.css", body)
+        self.assertNotIn("task-display.css", body)
+        self.assertIn("Replace main panel breaker", body)
+        self.assertIn(">Overdue<", body)
+

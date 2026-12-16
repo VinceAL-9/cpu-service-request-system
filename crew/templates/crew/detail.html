@@ -2,46 +2,126 @@
 
 {% block title %}Crew member — {{ member.full_name }}{% endblock %}
 
-{% block crumb %}<a class="crumb" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
+{% block crumb %}<a class="text-sm font-semibold text-cpu-navy hover:underline" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
 {% block heading %}{{ member.full_name }}{% endblock %}
 {% block subheading %}<p>{{ member.trade }}, {{ member.unit.name }}</p>{% endblock %}
 
 {% block actions %}
-{% if user_account.role == 'UnitStaff' %}
-<a class="btn btn-outline btn-sm" href="{% url 'crew:edit' member.crew_id %}">Edit</a>
-<form class="inline-form" method="post" action="{% url 'crew:remove' member.crew_id %}">
-    {% csrf_token %}
-    <button class="btn btn-danger btn-sm" type="submit">Remove</button>
-</form>
+{% if user_account.role == 'Unit Secretary or Supervisor' %}
+<div class="flex flex-wrap items-center gap-2">
+    <a
+        class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/25 bg-white px-4 py-2 text-sm font-semibold text-cpu-navy hover:bg-cpu-paper transition"
+        href="{% url 'crew:edit' member.crew_id %}"
+    >
+        Edit
+    </a>
+    <button
+        class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-red-200 bg-red-50 px-4 py-2 text-sm font-semibold text-st-red hover:bg-red-100 transition"
+        type="button"
+        x-data
+        @click="$dispatch('open-crew-remove-modal')"
+    >
+        Remove
+    </button>
+</div>
 {% endif %}
 {% endblock %}
 
 {% block content %}
-{% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
-{% if open_tasks %}
-<section class="panel glass" aria-labelledby="blocking-tasks-heading">
-    <div class="panel-head">
-        <h2 id="blocking-tasks-heading">Active open task assignments</h2>
+<div class="space-y-5" x-data="{ removeOpen: false }" @open-crew-remove-modal.window="removeOpen = true" @keydown.escape.window="removeOpen = false">
+    {% if error_message %}
+    <p class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    {% if open_tasks %}
+    <section class="rounded-2xl border border-amber-200 bg-amber-50/90 p-5 shadow-sm space-y-3" aria-labelledby="blocking-tasks-heading">
+        <div class="border-b border-amber-200/80 pb-2.5">
+            <h2 id="blocking-tasks-heading" class="text-base font-bold text-st-amber">Active open task assignments</h2>
+            <p class="text-xs text-st-amber/90 mt-0.5">Reassign or finish these open tasks before removing this crew member.</p>
+        </div>
+        <ul class="space-y-2 text-sm text-cpu-ink">
+            {% for task in open_tasks %}
+            <li class="rounded-xl border border-amber-200/80 bg-white px-3.5 py-2.5">
+                Task #{{ task.task_id }} ({{ task.request.request_number }}) — {{ task.description }} [{{ task.status }}]
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    <section class="rounded-2xl border border-cpu-ink/10 bg-white/95 p-5 sm:p-6 shadow-sm space-y-5" aria-labelledby="crew-details-heading">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-cpu-ink/10 pb-4">
+            <h2 id="crew-details-heading" class="text-lg font-bold tracking-tight text-cpu-ink">Crew profile</h2>
+            {% with shown_status=member.display_status|default:member.status %}
+                {% include "core/partials/_status_badge.html" with status=shown_status %}
+            {% endwith %}
+        </div>
+        <dl class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Crew ID</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink tabular-nums">{{ member.crew_id }}</dd>
+            </div>
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Trade</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.trade }}</dd>
+            </div>
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Maintenance level</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">Level {{ member.maintenance_level }}</dd>
+            </div>
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Employment type</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.employment_type }}</dd>
+            </div>
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Plumbing area</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.plumbing_area }}</dd>
+            </div>
+            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Service unit</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.unit.name }}</dd>
+            </div>
+        </dl>
+    </section>
+
+    {% if user_account.role == 'Unit Secretary or Supervisor' %}
+    <div
+        x-show="removeOpen"
+        x-cloak
+        x-trap.noscroll="removeOpen"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-cpu-ink/50 p-4 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="remove-crew-title"
+    >
+        <div
+            @click.outside="removeOpen = false"
+            class="w-full max-w-md rounded-2xl border border-cpu-ink/15 bg-white p-6 shadow-xl space-y-4"
+        >
+            <div class="space-y-1.5">
+                <h2 id="remove-crew-title" class="text-lg font-bold text-cpu-ink">Remove {{ member.full_name }}?</h2>
+                <p class="text-sm text-cpu-muted">
+                    This permanently removes Crew #{{ member.crew_id }} from {{ member.unit.name }}. Members assigned to open tasks or assignment history cannot be removed.
+                </p>
+            </div>
+            <form method="post" action="{% url 'crew:remove' member.crew_id %}" class="flex flex-wrap items-center justify-end gap-2 pt-2">
+                {% csrf_token %}
+                <button
+                    class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 py-2 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+                    type="button"
+                    @click="removeOpen = false"
+                >
+                    Cancel
+                </button>
+                <button
+                    class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-st-red px-5 py-2 text-sm font-semibold text-white hover:bg-red-800 transition"
+                    type="submit"
+                >
+                    Confirm removal
+                </button>
+            </form>
+        </div>
     </div>
-    <ul>
-        {% for task in open_tasks %}
-        <li>Task #{{ task.task_id }} ({{ task.request.request_number }}) — {{ task.description }} [{{ task.status }}]</li>
-        {% endfor %}
-    </ul>
-</section>
-{% endif %}
-<section class="panel glass" aria-labelledby="crew-details-heading">
-    <div class="panel-head">
-        <h2 id="crew-details-heading">Crew profile</h2>
-        {% with shown_status=member.display_status|default:member.status %}<span class="status st-{{ shown_status|slugify }}">{{ shown_status }}</span>{% endwith %}
-    </div>
-    <dl class="facts">
-        <div><dt>Crew ID</dt><dd>{{ member.crew_id }}</dd></div>
-        <div><dt>Trade</dt><dd>{{ member.trade }}</dd></div>
-        <div><dt>Maintenance level</dt><dd>Level {{ member.maintenance_level }}</dd></div>
-        <div><dt>Employment type</dt><dd>{{ member.employment_type }}</dd></div>
-        <div><dt>Plumbing area</dt><dd>{{ member.plumbing_area }}</dd></div>
-        <div><dt>Service unit</dt><dd>{{ member.unit.name }}</dd></div>
-    </dl>
-</section>
+    {% endif %}
+</div>
 {% endblock %}
