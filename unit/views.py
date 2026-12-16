@@ -6,6 +6,7 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.vary import vary_on_headers
 
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
@@ -15,7 +16,7 @@ from core.auth import (
     role_required,
 )
 from core.models import Notification, Task, UserAccount
-from core.responses import plain_text_response
+from core.responses import is_htmx, plain_text_response
 from unit.services import (
     CrewAssignmentError,
     PhoneRequestEncodingError,
@@ -117,7 +118,25 @@ def unit_login_view(request: HttpRequest) -> HttpResponse:
     return response
 
 
+def _unit_tasks_partial_context(
+    user: UserAccount,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, object]:
+    """Build context for the Unit dashboard prioritized tasks partial."""
+    unit = get_assigned_unit(user)
+    tasks = list(list_unit_tasks(user, limit=limit, offset=offset))
+    return {
+        "unit": unit,
+        "tasks": tasks,
+        "task_groups": group_unit_tasks(tasks),
+        "today": timezone.localdate(),
+    }
+
+
 @require_GET
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
     """IF-002 / FR-023 / FR-037 / NFR-001: incoming requests and current tasks grouped by status with bounded pagination."""
@@ -131,8 +150,7 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
     except (TypeError, ValueError):
         offset = 0
 
-    unit = get_assigned_unit(user)
-    tasks = list(list_unit_tasks(user, limit=limit, offset=offset))
+    task_ctx = _unit_tasks_partial_context(user, limit=limit, offset=offset)
     request_groups = list_unit_incoming_requests(user, limit=limit, offset=offset)
     response = render(
         request,
@@ -140,9 +158,7 @@ def unit_dashboard_view(request: HttpRequest) -> HttpResponse:
         {
             "interface_id": "IF-002",
             "user_account": user,
-            "unit": unit,
-            "tasks": tasks,
-            "task_groups": group_unit_tasks(tasks),
+            **task_ctx,
             "request_groups": request_groups,
             "request_count": sum(len(group["requests"]) for group in request_groups),
             "page_limit": limit,
@@ -164,6 +180,8 @@ def _render_task_conversion_page(
     status: int = 200,
 ) -> HttpResponse:
     """Render the Unit staff Task conversion page with consistent cache headers."""
+    unit_obj = getattr(service_request, "unit", None)
+    unit_budget_limit = float(unit_obj.budget_limit) if unit_obj is not None else None
     response = render(
         request,
         "unit/task_convert.html",
@@ -171,6 +189,7 @@ def _render_task_conversion_page(
             "interface_id": "IF-002",
             "user_account": request.user_account,  # type: ignore[attr-defined]
             "service_request": service_request,
+            "unit_budget_limit": unit_budget_limit,
             "form": form,
             "error_message": error_message,
         },
@@ -407,11 +426,18 @@ def _render_task_assign_page(
     error_message: str = "",
     release_reason_value: str = "",
     selected_crew_id: int | None = None,
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
     status: int = 200,
 ) -> HttpResponse:
+    template_name = (
+        "unit/partials/_assignment_panels.html"
+        if is_htmx(request)
+        else "unit/task_assign.html"
+    )
     response = render(
         request,
-        "unit/task_assign.html",
+        template_name,
         {
             "interface_id": "IF-002",
             "user_account": user,
@@ -422,6 +448,8 @@ def _render_task_assign_page(
             "error_message": error_message,
             "release_reason_value": release_reason_value,
             "selected_crew_id": selected_crew_id,
+            "oob_toast_message": oob_toast_message,
+            "oob_toast_level": oob_toast_level,
         },
         status=status,
     )
@@ -430,6 +458,7 @@ def _render_task_assign_page(
 
 
 @require_http_methods(["GET", "POST"])
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
     """IF-002 / UC-05 / FR-030 / FR-031 / FR-032 / CR-036: Assign AVAILABLE crew or pull OCCUPIED crew onto a strictly higher-priority task."""
@@ -500,14 +529,23 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             status=status_map.get(exc.error_code, 500),
         )
 
-    messages.success(
-        request,
-        f"Assigned {assignment.crew.full_name} to Task #{task.task_id}.",
-    )
+    success_msg = f"Assigned {assignment.crew.full_name} to Task #{task.task_id}."
+    if is_htmx(request):
+        return _render_task_assign_page(
+            request,
+            user=user,
+            task=task,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+
+    messages.success(request, success_msg)
     return redirect("unit:task_assign_crew", task_id=task.task_id)
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
     """IF-002 / FR-035 / FR-033: Mark a task Finished and release assigned OCCUPIED crew to AVAILABLE."""
@@ -527,11 +565,22 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
 
     form = TaskFinishForm(request.POST)
     if not form.is_valid():
-        return plain_text_response(
-            "Please enter a valid finish date (YYYY-MM-DD).",
-            status=400,
-            never_cache=True,
-        )
+        err_msg = "Please enter a valid finish date (YYYY-MM-DD)."
+        if is_htmx(request):
+            response = render(
+                request,
+                "unit/partials/_prioritized_tasks.html",
+                {
+                    **_unit_tasks_partial_context(user),
+                    "task_action_error": err_msg,
+                    "oob_toast_message": err_msg,
+                    "oob_toast_level": "error",
+                },
+                status=400,
+            )
+            add_never_cache_headers(response)
+            return response
+        return plain_text_response(err_msg, status=400, never_cache=True)
 
     try:
         mark_task_finished(
@@ -555,17 +604,48 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
             "invalid_task_status": 409,
             "save_failed": 500,
         }
+        status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "unit/partials/_prioritized_tasks.html",
+                {
+                    **_unit_tasks_partial_context(user),
+                    "task_action_error": exc.message,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return plain_text_response(
             exc.message,
-            status=status_map.get(exc.error_code, 500),
+            status=status_code,
             never_cache=True,
         )
 
-    messages.success(request, f"Task #{task.task_id} marked as Finished.")
+    success_msg = f"Task #{task.task_id} marked as Finished."
+    if is_htmx(request):
+        response = render(
+            request,
+            "unit/partials/_prioritized_tasks.html",
+            {
+                **_unit_tasks_partial_context(user),
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("unit:dashboard")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
     """IF-002 / FR-034 / BR-015: Mark a Pending task as In Progress and record actualStart."""
@@ -600,9 +680,24 @@ def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
             "overtime_not_approved": 409,
             "save_failed": 500,
         }
+        status_code = status_map.get(exc.error_code, 500)
+        if is_htmx(request):
+            response = render(
+                request,
+                "unit/partials/_prioritized_tasks.html",
+                {
+                    **_unit_tasks_partial_context(user),
+                    "task_action_error": exc.message,
+                    "oob_toast_message": exc.message,
+                    "oob_toast_level": "error",
+                },
+                status=status_code,
+            )
+            add_never_cache_headers(response)
+            return response
         return plain_text_response(
             exc.message,
-            status=status_map.get(exc.error_code, 500),
+            status=status_code,
             never_cache=True,
         )
 
@@ -611,10 +706,22 @@ def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
         if started_task.actual_start is not None
         else ""
     )
-    messages.success(
-        request,
-        f"Task #{started_task.task_id} marked as In Progress (started {formatted_start}).",
-    )
+    success_msg = f"Task #{started_task.task_id} marked as In Progress (started {formatted_start})."
+    if is_htmx(request):
+        response = render(
+            request,
+            "unit/partials/_prioritized_tasks.html",
+            {
+                **_unit_tasks_partial_context(user),
+                "oob_toast_message": success_msg,
+                "oob_toast_level": "success",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, success_msg)
     return redirect("unit:dashboard")
 
 

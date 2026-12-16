@@ -6,21 +6,93 @@
 {% block heading %}Convert service request to task{% endblock %}
 {% block subheading %}<p>Complete the task details for {{ service_request.request_number }}.</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
 {% endblock %}
 
 {% block content %}
-<div class="split">
-    <form class="wide form glass" method="post" novalidate aria-labelledby="task-form-heading">
+{{ unit_budget_limit|json_script:"unit-budget-limit" }}
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-6"
+        method="post"
+        novalidate
+        aria-labelledby="task-form-heading"
+        x-data="{
+            budgetLimit: null,
+            urgency: '',
+            costClass: '',
+            costText: '',
+            plannedStart: '',
+            plannedEnd: '',
+            descLen: 0,
+            matLen: 0,
+            submitting: false,
+            init() {
+                try {
+                    const raw = JSON.parse(document.getElementById('unit-budget-limit')?.textContent || 'null');
+                    this.budgetLimit = (typeof raw === 'number') ? raw : null;
+                } catch (e) { this.budgetLimit = null; }
+                this.sync();
+            },
+            sync() {
+                this.urgency = this.$el.querySelector('[name=urgency]')?.value || '';
+                this.costClass = this.$el.querySelector('[name=cost_class]')?.value || '';
+                this.costText = this.$el.querySelector('[name=estimated_total_cost]')?.value || '';
+                this.plannedStart = this.$el.querySelector('[name=planned_start]')?.value || '';
+                this.plannedEnd = this.$el.querySelector('[name=planned_end]')?.value || '';
+                this.descLen = (this.$el.querySelector('[name=description]')?.value || '').length;
+                this.matLen = (this.$el.querySelector('[name=materials]')?.value || '').length;
+            },
+            get derivedPriority() {
+                if (this.urgency === 'Urgent' && this.costClass === 'Significant') return 4;
+                if (this.urgency === 'Urgent' && this.costClass === 'Affordable') return 3;
+                if (this.urgency === 'Not urgent' && this.costClass === 'Significant') return 2;
+                if (this.urgency === 'Not urgent' && this.costClass === 'Affordable') return 1;
+                return null;
+            },
+            get isOverBudget() {
+                if (this.budgetLimit === null || this.costText.trim() === '') return false;
+                const val = Number(this.costText);
+                return Number.isFinite(val) && val > this.budgetLimit;
+            },
+            get isWeekendStart() {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(this.plannedStart)) return false;
+                const [y, m, d] = this.plannedStart.split('-').map(Number);
+                const day = new Date(y, m - 1, d).getDay();
+                return day === 0 || day === 6;
+            },
+            get isEndBeforeStart() {
+                return !!(this.plannedStart && this.plannedEnd && this.plannedEnd < this.plannedStart);
+            }
+        }"
+        @input="sync()"
+        @change="sync()"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
         {% csrf_token %}
-        <div class="panel-head">
+        <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-                <h2 id="task-form-heading">Schedule this work</h2>
-                <p>Priority is calculated automatically from urgency and cost class.</p>
+                <h2 id="task-form-heading" class="text-lg font-bold text-cpu-ink">Schedule this work</h2>
+                <p class="text-sm text-cpu-muted mt-0.5">Priority is calculated automatically from urgency and cost class.</p>
+            </div>
+            <div x-show="derivedPriority !== null" x-cloak class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold"
+                :class="{
+                    'bg-red-50 text-st-red border-red-200': derivedPriority === 4,
+                    'bg-amber-50 text-st-amber border-amber-200': derivedPriority === 3,
+                    'bg-blue-50 text-st-blue border-blue-200': derivedPriority === 2,
+                    'bg-slate-100 text-st-gray border-slate-200': derivedPriority === 1
+                }"
+            >
+                <span>Preview:</span>
+                <span x-text="'Priority ' + derivedPriority"></span>
             </div>
         </div>
 
-        {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
 
         {% if form.non_field_errors %}
         {% for error in form.non_field_errors %}
@@ -28,28 +100,54 @@
         {% endfor %}
         {% endif %}
 
+        <!-- Live Rule Previews -->
+        <div x-show="isOverBudget || isWeekendStart || isEndBeforeStart" x-cloak class="space-y-2.5">
+            <div x-show="isOverBudget" class="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-st-amber">
+                Estimated cost exceeds this unit's budget limit (₱{{ service_request.unit.budget_limit|floatformat:"2g" }}). This task will route to <strong>For VPA Approval / Awaiting Approval</strong> automatically.
+            </div>
+            <div x-show="isWeekendStart" class="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-st-amber">
+                Planned start falls on a weekend. Overtime status will be set to <strong>Awaiting VPA</strong> until authorized.
+            </div>
+            <div x-show="isEndBeforeStart" class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red">
+                Planned end date cannot be before the planned start date.
+            </div>
+        </div>
+
         {% for field in form %}
         <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
-            {{ field.label_tag }}
+            <div class="flex items-center justify-between gap-2">
+                {{ field.label_tag }}
+                {% if field.name == "description" %}
+                <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="descLen.toLocaleString() + ' / 1,000'" aria-hidden="true"></span>
+                {% elif field.name == "materials" %}
+                <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="matLen + ' / 500'" aria-hidden="true"></span>
+                {% endif %}
+            </div>
             {{ field }}
-            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="hint">{{ field.help_text }}</p>{% endif %}
+            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="text-xs sm:text-sm text-cpu-muted">{{ field.help_text }}</p>{% endif %}
             {% for error in field.errors %}
             <p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ error }}</p>
             {% endfor %}
         </div>
         {% endfor %}
 
-        <div class="form-actions">
-            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
-            <button class="btn btn-navy" type="submit">Convert to task</button>
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                <span x-text="submitting ? 'Converting…' : 'Convert to task'">Convert to task</span>
+            </button>
         </div>
     </form>
 
-    <aside class="narrow">
-        <section class="side-card glass" aria-labelledby="request-summary-heading">
-            <div class="panel-head">
-                <h2 id="request-summary-heading">{{ service_request.request_number }}</h2>
-                <span class="status st-{{ service_request.status|slugify }}">{{ service_request.status }}</span>
+    <aside class="lg:col-span-4 lg:sticky lg:top-6">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="request-summary-heading">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="request-summary-heading" class="text-base font-bold text-cpu-ink">{{ service_request.request_number }}</h2>
+                {% include "core/partials/_status_badge.html" with status=service_request.status %}
             </div>
             <dl class="facts">
                 <div>

@@ -1,0 +1,86 @@
+<tr class="hover:bg-cpu-paper/60 transition">
+    <td class="py-3.5 pr-4 align-top whitespace-nowrap">
+        {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+    </td>
+    <td class="py-3.5 px-4 align-top max-w-xs">
+        <p class="font-medium text-cpu-ink">{{ task.description }}</p>
+        {% if today and task.planned_end < today and task.status != "Finished" and task.status != "Confirmed" and task.status != "Discarded" %}
+        <div class="mt-1.5">
+            {% include "core/partials/_status_badge.html" with status="Overdue" %}
+        </div>
+        {% endif %}
+    </td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap font-semibold text-cpu-ink-2">{{ task.request.request_number }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_start|date:"Y-m-d" }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_end|date:"Y-m-d" }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-ink-2">{{ task.urgency }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap">
+        {% include "core/partials/_status_badge.html" with status=task.overtime_status %}
+    </td>
+    <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
+        {% if task.status == "Pending" or task.status == "In Progress" or task.status == "Awaiting Approval" %}
+        <div class="inline-flex items-center justify-end gap-2">
+            {% if task.status == "Pending" %}
+            <form
+                class="inline-flex m-0"
+                method="post"
+                action="{% url 'unit:task_start' task.task_id %}"
+                hx-post="{% url 'unit:task_start' task.task_id %}"
+                hx-target="#prioritized-tasks"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button"
+            >
+                {% csrf_token %}
+                <button class="inline-flex min-h-[40px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover active:bg-cpu-gold-press px-4 text-xs font-bold text-cpu-navy shadow-xs transition cursor-pointer disabled:opacity-60" type="submit">Start work</button>
+            </form>
+            {% elif task.status == "In Progress" %}
+            <form
+                class="inline-flex m-0"
+                method="post"
+                action="{% url 'unit:task_finish' task.task_id %}"
+                hx-post="{% url 'unit:task_finish' task.task_id %}"
+                hx-target="#prioritized-tasks"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button"
+            >
+                {% csrf_token %}
+                <button class="inline-flex min-h-[40px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover active:bg-cpu-gold-press px-4 text-xs font-bold text-cpu-navy shadow-xs transition cursor-pointer disabled:opacity-60" type="submit">Mark Finished</button>
+            </form>
+            {% endif %}
+
+            <div class="relative inline-block text-left" x-data="{ open: false }" @click.outside="open = false" @keydown.escape="open = false">
+                <button
+                    type="button"
+                    class="inline-flex min-w-[40px] min-h-[40px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-2.5 text-cpu-ink-2 hover:border-cpu-navy hover:text-cpu-navy transition cursor-pointer"
+                    @click="open = !open"
+                    aria-haspopup="menu"
+                    :aria-expanded="String(open)"
+                    aria-label="More actions for Task #{{ task.task_id }}"
+                >
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+                    </svg>
+                </button>
+
+                <div
+                    x-show="open"
+                    x-cloak
+                    x-transition
+                    role="menu"
+                    class="absolute right-0 mt-1.5 w-48 rounded-2xl border border-cpu-ink/15 bg-white p-1.5 shadow-xl z-30 text-left"
+                >
+                    {% if task.status == "Pending" or task.status == "In Progress" %}
+                    <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
+                    {% endif %}
+                    {% if task.status == "Pending" or task.status == "Awaiting Approval" %}
+                    <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
+                    {% endif %}
+                    <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
+                </div>
+            </div>
+        </div>
+        {% else %}
+        <span class="text-cpu-muted">—</span>
+        {% endif %}
+    </td>
+</tr>

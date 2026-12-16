@@ -6,34 +6,69 @@
 {% block heading %}Encode Phone Request{% endblock %}
 {% block subheading %}<p>Log a phone-in emergency request directly into your unit queue as Submitted.</p>{% endblock %}
 {% block actions %}
-<a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Back to overview</a>
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Back to overview</a>
 {% endblock %}
 
 {% block content %}
-<section class="panel glass" aria-labelledby="phone-request-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="phone-request-heading">Emergency phone-in details</h2>
-            <p>Saved with source = Phone, emergency flag enabled, and an SR-YYYY-NNNNN tracking ID. Caller department is required even if caller name is unknown.</p>
-        </div>
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 space-y-6 max-w-3xl" aria-labelledby="phone-request-heading">
+    <div>
+        <h2 id="phone-request-heading" class="text-lg font-bold text-cpu-ink">Emergency phone-in details</h2>
+        <p class="text-sm text-cpu-muted mt-1">Saved with source = Phone, emergency flag enabled, and an SR-YYYY-NNNNN tracking ID. Caller department is required even if caller name is unknown.</p>
     </div>
 
-    {% if error_message %}<p class="notice notice-error" role="alert">{{ error_message }}</p>{% endif %}
+    {% if error_message %}
+    <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
 
-    <form class="form" method="post" novalidate>
+    <form
+        class="flex flex-col gap-5"
+        method="post"
+        novalidate
+        x-data="{
+            workCategory: '',
+            detailsLen: 0,
+            submitting: false,
+            init() {
+                this.sync();
+            },
+            sync() {
+                this.workCategory = this.$el.querySelector('[name=work_category]')?.value || '';
+                this.detailsLen = (this.$el.querySelector('[name=details]')?.value || '').length;
+            }
+        }"
+        @input="sync()"
+        @change="sync()"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
         {% csrf_token %}
         {% for field in form %}
-        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
-            {{ field.label_tag }}
+        <div
+            class="field {% if field.name == 'other_category_text' %}rounded-2xl p-3 transition{% endif %}"
+            {% if field.name == 'other_category_text' %}:class="workCategory === 'Others' ? 'bg-amber-50/60 border border-amber-200' : ''"{% endif %}
+            {% if field.errors %} data-invalid="true"{% endif %}
+        >
+            <div class="flex items-center justify-between gap-2">
+                {{ field.label_tag }}
+                {% if field.name == "details" %}
+                <span class="text-xs font-semibold tabular-nums" :class="detailsLen >= 10 ? 'text-st-green' : 'text-st-amber'" x-text="detailsLen.toLocaleString() + ' / 1,000'" aria-hidden="true"></span>
+                {% endif %}
+            </div>
             {{ field }}
             {% for error in field.errors %}
             <p class="field-error" role="alert">{{ error }}</p>
             {% endfor %}
         </div>
         {% endfor %}
-        <div class="form-actions">
-            <a class="btn btn-ghost" href="{% url 'unit:dashboard' %}">Cancel</a>
-            <button class="btn btn-gold" type="submit">Submit Emergency Request</button>
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-6 text-sm font-bold text-cpu-navy shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                <span x-text="submitting ? 'Submitting…' : 'Submit Emergency Request'">Submit Emergency Request</span>
+            </button>
         </div>
     </form>
 </section>

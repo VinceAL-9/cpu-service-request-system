@@ -1,0 +1,157 @@
+<section
+    class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
+    id="prioritized-tasks"
+    aria-labelledby="task-list-heading"
+    x-data="{ activeStatus: 'all' }"
+>
+    {% if task_action_error %}
+    <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ task_action_error }}</p>
+    {% endif %}
+
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+            <h2 id="task-list-heading" class="text-lg font-bold text-cpu-ink">Prioritized tasks</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Tasks are grouped by status, then ordered by priority level and planned start date.</p>
+        </div>
+        <span class="inline-flex items-center self-start rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2 shrink-0">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
+    </div>
+
+    {% if unit and task_groups %}
+    <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full" role="tablist" aria-label="Filter tasks by status">
+        <button
+            type="button"
+            role="tab"
+            @click="activeStatus = 'all'"
+            :aria-selected="String(activeStatus === 'all')"
+            :class="activeStatus === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            All ({{ tasks|length }})
+        </button>
+        {% for group in task_groups %}
+        <button
+            type="button"
+            role="tab"
+            @click="activeStatus = '{{ group.status }}'"
+            :aria-selected="String(activeStatus === '{{ group.status }}')"
+            :class="activeStatus === '{{ group.status }}' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            {{ group.status }} ({{ group.tasks|length }})
+        </button>
+        {% endfor %}
+    </div>
+
+    {% for group in task_groups %}
+    <div x-show="activeStatus === 'all' || activeStatus === '{{ group.status }}'" class="space-y-3">
+        <h3 id="task-group-{{ forloop.counter }}" class="text-sm font-bold uppercase tracking-wider text-cpu-navy pt-1">{{ group.status }} ({{ group.tasks|length }})</h3>
+
+        <!-- Desktop Table -->
+        <div class="hidden md:block overflow-x-auto">
+            <table class="w-full border-collapse text-left tabular-nums" aria-labelledby="task-group-{{ forloop.counter }}">
+                <thead>
+                    <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                        <th scope="col" class="py-2.5 pr-4">Priority</th>
+                        <th scope="col" class="py-2.5 px-4">Task</th>
+                        <th scope="col" class="py-2.5 px-4">Request</th>
+                        <th scope="col" class="py-2.5 px-4">Planned start</th>
+                        <th scope="col" class="py-2.5 px-4">Planned end</th>
+                        <th scope="col" class="py-2.5 px-4">Urgency</th>
+                        <th scope="col" class="py-2.5 px-4">Overtime</th>
+                        <th scope="col" class="py-2.5 pl-4 text-right">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                    {% for task in group.tasks %}
+                    {% include "unit/partials/_task_row.html" %}
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Mobile Stacked Cards -->
+        <div class="md:hidden space-y-3">
+            {% for task in group.tasks %}
+            <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+                        {% if today and task.planned_end < today and task.status != "Finished" and task.status != "Confirmed" and task.status != "Discarded" %}
+                        {% include "core/partials/_status_badge.html" with status="Overdue" %}
+                        {% endif %}
+                    </div>
+                    <span class="text-xs font-bold text-cpu-muted">{{ task.request.request_number }}</span>
+                </div>
+
+                <p class="text-sm font-semibold text-cpu-ink">{{ task.description }}</p>
+
+                <div class="grid grid-cols-2 gap-2 text-xs text-cpu-muted">
+                    <div>
+                        <span class="block font-semibold text-cpu-ink-2">Planned dates</span>
+                        <span>{{ task.planned_start|date:"Y-m-d" }} – {{ task.planned_end|date:"Y-m-d" }}</span>
+                    </div>
+                    <div>
+                        <span class="block font-semibold text-cpu-ink-2">Urgency / Overtime</span>
+                        <span>{{ task.urgency }} · {{ task.overtime_status }}</span>
+                    </div>
+                </div>
+
+                {% if task.status == "Pending" or task.status == "In Progress" or task.status == "Awaiting Approval" %}
+                <div class="pt-2 border-t border-cpu-ink/10 flex flex-col gap-2">
+                    {% if task.status == "Pending" %}
+                    <form
+                        method="post"
+                        action="{% url 'unit:task_start' task.task_id %}"
+                        hx-post="{% url 'unit:task_start' task.task_id %}"
+                        hx-target="#prioritized-tasks"
+                        hx-swap="outerHTML"
+                        hx-disabled-elt="find button"
+                    >
+                        {% csrf_token %}
+                        <button class="w-full min-h-[44px] rounded-full bg-cpu-gold hover:bg-cpu-gold-hover text-sm font-bold text-cpu-navy transition cursor-pointer" type="submit">Start work</button>
+                    </form>
+                    {% elif task.status == "In Progress" %}
+                    <form
+                        method="post"
+                        action="{% url 'unit:task_finish' task.task_id %}"
+                        hx-post="{% url 'unit:task_finish' task.task_id %}"
+                        hx-target="#prioritized-tasks"
+                        hx-swap="outerHTML"
+                        hx-disabled-elt="find button"
+                    >
+                        {% csrf_token %}
+                        <button class="w-full min-h-[44px] rounded-full bg-cpu-gold hover:bg-cpu-gold-hover text-sm font-bold text-cpu-navy transition cursor-pointer" type="submit">Mark Finished</button>
+                    </form>
+                    {% endif %}
+                    <div class="flex flex-wrap gap-2">
+                        {% if task.status == "Pending" or task.status == "In Progress" %}
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
+                        {% endif %}
+                        {% if task.status == "Pending" or task.status == "Awaiting Approval" %}
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
+                        {% endif %}
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
+                    </div>
+                </div>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+    </div>
+    {% endfor %}
+    {% elif unit %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">No tasks are assigned to your unit yet</strong>
+        <p class="text-sm text-cpu-muted">Tasks will appear here in priority order when they are scheduled.</p>
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">Tasks are unavailable without an assigned unit</strong>
+        <p class="text-sm text-cpu-muted">Please contact the VPA to be linked to a service unit.</p>
+    </div>
+    {% endif %}
+
+    {% if oob_toast_message %}
+    {% include "core/partials/_toast_container.html" with oob=True toast_message=oob_toast_message toast_level=oob_toast_level %}
+    {% endif %}
+</section>

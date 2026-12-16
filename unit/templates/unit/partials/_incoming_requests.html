@@ -1,0 +1,108 @@
+<section
+    class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
+    id="incoming-requests"
+    aria-labelledby="incoming-requests-heading"
+    x-data="{ activeStatus: 'all' }"
+>
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+            <h2 id="incoming-requests-heading" class="text-lg font-bold text-cpu-ink">Incoming requests</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Requests routed to your unit, grouped by status. Convert submitted requests into scheduled tasks.</p>
+        </div>
+        <span class="inline-flex items-center self-start rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2 shrink-0">{{ request_count }} request{{ request_count|pluralize }}</span>
+    </div>
+
+    {% if unit and request_groups %}
+    <div class="flex items-center gap-1 p-1 rounded-full bg-cpu-ink/5 overflow-x-auto max-w-full" role="tablist" aria-label="Filter incoming requests by status">
+        <button
+            type="button"
+            role="tab"
+            @click="activeStatus = 'all'"
+            :aria-selected="String(activeStatus === 'all')"
+            :class="activeStatus === 'all' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            All ({{ request_count }})
+        </button>
+        {% for group in request_groups %}
+        <button
+            type="button"
+            role="tab"
+            @click="activeStatus = '{{ group.status }}'"
+            :aria-selected="String(activeStatus === '{{ group.status }}')"
+            :class="activeStatus === '{{ group.status }}' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            class="shrink-0 min-h-[38px] px-3.5 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
+        >
+            {{ group.status }} ({{ group.requests|length }})
+        </button>
+        {% endfor %}
+    </div>
+
+    {% for group in request_groups %}
+    <div x-show="activeStatus === 'all' || activeStatus === '{{ group.status }}'" class="space-y-3">
+        <h3 id="request-group-{{ forloop.counter }}" class="text-sm font-bold uppercase tracking-wider text-cpu-navy pt-1">{{ group.status }} ({{ group.requests|length }})</h3>
+
+        <!-- Desktop Table -->
+        <div class="hidden md:block overflow-x-auto">
+            <table class="w-full border-collapse text-left tabular-nums" aria-labelledby="request-group-{{ forloop.counter }}">
+                <thead>
+                    <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                        <th scope="col" class="py-2.5 pr-4">Request</th>
+                        <th scope="col" class="py-2.5 px-4">Job type</th>
+                        <th scope="col" class="py-2.5 px-4">Work category</th>
+                        <th scope="col" class="py-2.5 px-4">Building and room</th>
+                        <th scope="col" class="py-2.5 px-4">Submitted</th>
+                        <th scope="col" class="py-2.5 pl-4 text-right">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                    {% for service_request in group.requests %}
+                    <tr class="hover:bg-cpu-paper/60 transition">
+                        <td class="py-3.5 pr-4 font-bold text-cpu-ink whitespace-nowrap">{{ service_request.request_number }}</td>
+                        <td class="py-3.5 px-4 text-cpu-ink-2">{{ service_request.get_job_type_display }}</td>
+                        <td class="py-3.5 px-4 text-cpu-ink-2">{% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</td>
+                        <td class="py-3.5 px-4 text-cpu-ink-2">{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
+                        <td class="py-3.5 px-4 text-cpu-muted whitespace-nowrap">{{ service_request.submitted_at|date:"Y-m-d" }}</td>
+                        <td class="py-3.5 pl-4 text-right whitespace-nowrap">
+                            {% if service_request.status == "Submitted" %}
+                            <a class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-cpu-navy/35 px-4 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
+                            {% else %}
+                            <span class="text-cpu-muted">—</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Mobile Cards -->
+        <div class="md:hidden space-y-3">
+            {% for service_request in group.requests %}
+            <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                    <strong class="text-base font-bold text-cpu-ink">{{ service_request.request_number }}</strong>
+                    <span class="text-xs text-cpu-muted">{{ service_request.submitted_at|date:"Y-m-d" }}</span>
+                </div>
+                <p class="text-sm font-semibold text-cpu-ink-2">{{ service_request.get_job_type_display }} · {% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</p>
+                <p class="text-xs text-cpu-muted">{{ service_request.building.name }}, Room {{ service_request.room_number }}</p>
+                {% if service_request.status == "Submitted" %}
+                <a class="inline-flex w-full min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white text-sm font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+    </div>
+    {% endfor %}
+    {% elif unit %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">No requests have been routed to your unit yet</strong>
+        <p class="text-sm text-cpu-muted">New requests will appear here grouped by status.</p>
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 space-y-1">
+        <strong class="text-sm font-bold text-cpu-ink">Requests are unavailable without an assigned unit</strong>
+        <p class="text-sm text-cpu-muted">Please contact the VPA to be linked to a service unit.</p>
+    </div>
+    {% endif %}
+</section>

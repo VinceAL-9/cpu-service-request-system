@@ -7,14 +7,14 @@
 {% block subheading %}<p>{% now "l, F j" %}.{% if unit %} You are working in {{ unit.name }}.{% endif %}</p>{% endblock %}
 {% block actions %}
 {% if unit %}
-<a class="btn btn-outline" href="{% url 'unit:phone_request_encode' %}">Encode Phone Request</a>
-<form method="post" action="{% url 'crew:create_task_display_link' %}">
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white hover:bg-cpu-paper px-4 text-sm font-bold text-cpu-navy transition" href="{% url 'unit:phone_request_encode' %}">Encode Phone Request</a>
+<form method="post" action="{% url 'crew:create_task_display_link' %}" class="inline-flex m-0">
     {% csrf_token %}
-    <button class="btn btn-navy" type="submit">Open FMS task display</button>
+    <button class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-4 text-sm font-bold text-white shadow-xs transition cursor-pointer" type="submit">Open FMS task display</button>
 </form>
 {% endif %}
-<a class="btn btn-gold" href="{% url 'crew:dashboard' %}">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+<a class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-4 text-sm font-bold text-cpu-navy shadow-xs transition" href="{% url 'crew:dashboard' %}">
+    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
         <circle cx="9" cy="8" r="3.5" />
         <path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5" />
         <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2" />
@@ -25,203 +25,93 @@
 
 {% block content %}
 {% if unit %}
-<section class="tally" aria-label="Your unit">
-    <div class="tally-item">
-        <span class="tally-k">Budget limit</span>
-        <span class="tally-v">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+<section class="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Your unit">
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
+        <span class="text-sm font-semibold text-cpu-muted">Budget limit</span>
+        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
     </div>
-    <div class="tally-item">
-        <span class="tally-k">Supervisor</span>
-        <span class="tally-v is-text">{{ unit.supervisor.full_name }}</span>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
+        <span class="text-sm font-semibold text-cpu-muted">Supervisor</span>
+        <span class="text-sm font-bold text-cpu-ink text-right truncate">{{ unit.supervisor.full_name }}</span>
     </div>
-    <div class="tally-item">
-        <span class="tally-k">Secretary</span>
-        <span class="tally-v is-text">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
+        <span class="text-sm font-semibold text-cpu-muted">Secretary</span>
+        <span class="text-sm font-bold text-cpu-ink text-right truncate">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}Not assigned{% endif %}</span>
     </div>
 </section>
 
-<section class="panel glass" aria-labelledby="unit-overview-heading">
-    <div class="panel-head">
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-3" aria-labelledby="unit-overview-heading" x-data="{ open: false }">
+    <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <h2 id="unit-overview-heading">{{ unit.name }}</h2>
-            <p>Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
+            <h2 id="unit-overview-heading" class="text-lg font-bold text-cpu-ink">{{ unit.name }}</h2>
+            <p class="text-sm text-cpu-muted">Signed in as {{ user_account.full_name }} · {{ user_account.role }}</p>
         </div>
+        <button
+            type="button"
+            class="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-cpu-ink/15 px-3.5 text-xs font-bold text-cpu-navy hover:bg-cpu-paper transition cursor-pointer"
+            @click="open = !open"
+            :aria-expanded="String(open)"
+            aria-controls="unit-guidance-body"
+        >
+            <span x-text="open ? 'Hide guidance' : 'Request guidance'">Request guidance</span>
+            <svg class="w-4 h-4 transition-transform" :class="open ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
     </div>
-    <dl class="facts">
-        <div class="span-all">
-            <dt>Request guidance</dt>
-            <dd class="prose">{{ unit.request_form_details }}</dd>
-        </div>
-    </dl>
-    <p class="hint">Keep the FMS task display link private; anyone with it can view this unit’s task display.</p>
+    <div id="unit-guidance-body" x-show="open" x-collapse x-cloak class="pt-3 border-t border-cpu-ink/10 space-y-2">
+        <dl class="facts">
+            <div class="span-all">
+                <dt>Request guidance</dt>
+                <dd class="prose">{{ unit.request_form_details }}</dd>
+            </div>
+        </dl>
+        <p class="text-xs sm:text-sm text-cpu-muted">Keep the FMS task display link private; anyone with it can view this unit’s task display.</p>
+    </div>
 </section>
 {% else %}
-<section class="panel glass" aria-labelledby="no-unit-heading">
-    <div class="empty">
-        <strong id="no-unit-heading">No unit is assigned to this account</strong>
-        <p>Please contact the VPA to be linked to a service unit.</p>
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-6" aria-labelledby="no-unit-heading">
+    <div class="space-y-1">
+        <strong id="no-unit-heading" class="text-base font-bold text-cpu-ink">No unit is assigned to this account</strong>
+        <p class="text-sm text-cpu-muted">Please contact the VPA to be linked to a service unit.</p>
     </div>
 </section>
 {% endif %}
 
 {% if notifications %}
-<section class="panel glass" aria-labelledby="unit-notifications-heading">
-    <div class="panel-head">
-        <h2 id="unit-notifications-heading">Notifications</h2>
+<section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="unit-notifications-heading">
+    <div class="flex items-center justify-between gap-2">
+        <h2 id="unit-notifications-heading" class="text-lg font-bold text-cpu-ink">Notifications</h2>
+        <span class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-st-amber">{{ notifications|length }} alert{{ notifications|length|pluralize }}</span>
     </div>
-    <div class="table-scroll">
-        <table class="data">
-            <thead><tr><th scope="col">Message</th><th scope="col">Received</th></tr></thead>
-            <tbody>
+    <div class="hidden sm:block overflow-x-auto">
+        <table class="w-full border-collapse text-left tabular-nums">
+            <thead>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-2.5 pr-4">Message</th>
+                    <th scope="col" class="py-2.5 pl-4 text-right">Received</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
                 {% for notification in notifications %}
                 <tr>
-                    <td class="wrap">{{ notification.message }}</td>
-                    <td class="muted" data-label="Received">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
+                    <td class="py-3 pr-4 text-cpu-ink">{{ notification.message }}</td>
+                    <td class="py-3 pl-4 text-right text-xs text-cpu-muted whitespace-nowrap">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
+    </div>
+    <div class="sm:hidden space-y-2">
+        {% for notification in notifications %}
+        <div class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-3.5 space-y-1">
+            <p class="text-sm text-cpu-ink">{{ notification.message }}</p>
+            <p class="text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</p>
+        </div>
+        {% endfor %}
     </div>
 </section>
 {% endif %}
 
-<section class="panel glass" id="incoming-requests" aria-labelledby="incoming-requests-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="incoming-requests-heading">Incoming requests</h2>
-            <p>Requests routed to your unit, grouped by status. Convert submitted requests into scheduled tasks.</p>
-        </div>
-        <span class="muted">{{ request_count }} request{{ request_count|pluralize }}</span>
-    </div>
-    {% if unit and request_groups %}
-    {% for group in request_groups %}
-    <div class="panel-head">
-        <h3 id="request-group-{{ forloop.counter }}">{{ group.status }} ({{ group.requests|length }})</h3>
-    </div>
-    <div class="table-scroll">
-        <table class="data stack" aria-labelledby="request-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Request</th>
-                    <th scope="col">Job type</th>
-                    <th scope="col">Work category</th>
-                    <th scope="col">Building and room</th>
-                    <th scope="col">Submitted</th>
-                    <th scope="col" class="end">Action</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for service_request in group.requests %}
-                <tr>
-                    <td><strong>{{ service_request.request_number }}</strong></td>
-                    <td data-label="Job type">{{ service_request.get_job_type_display }}</td>
-                    <td data-label="Work category">{% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</td>
-                    <td class="wrap" data-label="Building and room">{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
-                    <td class="muted" data-label="Submitted">{{ service_request.submitted_at|date:"Y-m-d" }}</td>
-                    <td class="end" data-label="Action">
-                        {% if service_request.status == "Submitted" %}
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
-                        {% else %}
-                        <span class="muted">—</span>
-                        {% endif %}
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% elif unit %}
-    <div class="empty">
-        <strong>No requests have been routed to your unit yet</strong>
-        <p>New requests will appear here grouped by status.</p>
-    </div>
-    {% else %}
-    <div class="empty">
-        <strong>Requests are unavailable without an assigned unit</strong>
-        <p>Please contact the VPA to be linked to a service unit.</p>
-    </div>
-    {% endif %}
-</section>
+{% include "unit/partials/_incoming_requests.html" %}
 
-<section class="panel glass" id="prioritized-tasks" aria-labelledby="task-list-heading">
-    <div class="panel-head">
-        <div>
-            <h2 id="task-list-heading">Prioritized tasks</h2>
-            <p>Tasks are grouped by status, then ordered by priority level and planned start date.</p>
-        </div>
-        <span class="muted">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
-    </div>
-    {% if unit and task_groups %}
-    {% for group in task_groups %}
-    <div class="panel-head">
-        <h3 id="task-group-{{ forloop.counter }}">{{ group.status }} ({{ group.tasks|length }})</h3>
-    </div>
-    <div class="table-scroll">
-        <table class="data stack" aria-labelledby="task-group-{{ forloop.counter }}">
-            <thead>
-                <tr>
-                    <th scope="col">Priority</th>
-                    <th scope="col">Task</th>
-                    <th scope="col">Request</th>
-                    <th scope="col">Planned start</th>
-                    <th scope="col">Planned end</th>
-                    <th scope="col">Urgency</th>
-                    <th scope="col">Overtime</th>
-                    <th scope="col" class="end">Action</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for task in group.tasks %}
-                <tr>
-                    <td data-label="Priority">
-                        <span class="status {% if task.priority_level == 4 %}st-declined{% elif task.priority_level == 3 %}st-pending{% else %}st-submitted{% endif %}">Priority {{ task.priority_level }}</span>
-                    </td>
-                    <td class="wrap" data-label="Task">{{ task.description }}</td>
-                    <td data-label="Request">{{ task.request.request_number }}</td>
-                    <td class="muted" data-label="Planned start">{{ task.planned_start|date:"Y-m-d" }}</td>
-                    <td class="muted" data-label="Planned end">{{ task.planned_end|date:"Y-m-d" }}</td>
-                    <td data-label="Urgency">{{ task.urgency }}</td>
-                    <td data-label="Overtime"><span class="status st-{{ task.overtime_status|slugify }}">{{ task.overtime_status }}</span></td>
-                    <td class="end" data-label="Action">
-                        {% if task.status == "Pending" %}
-                        <form class="inline-form" method="post" action="{% url 'unit:task_start' task.task_id %}">
-                            {% csrf_token %}
-                            <button class="btn btn-gold btn-sm" type="submit">Start work</button>
-                        </form>
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
-                        {% elif task.status == "In Progress" %}
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
-                        <form class="inline-form" method="post" action="{% url 'unit:task_finish' task.task_id %}">
-                            {% csrf_token %}
-                            <button class="btn btn-gold btn-sm" type="submit">Mark Finished</button>
-                        </form>
-                        {% elif task.status == "Awaiting Approval" %}
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
-                        <a class="btn btn-outline btn-sm" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
-                        {% else %}
-                        <span class="muted">—</span>
-                        {% endif %}
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% elif unit %}
-    <div class="empty">
-        <strong>No tasks are assigned to your unit yet</strong>
-        <p>Tasks will appear here in priority order when they are scheduled.</p>
-    </div>
-    {% else %}
-    <div class="empty">
-        <strong>Tasks are unavailable without an assigned unit</strong>
-        <p>Please contact the VPA to be linked to a service unit.</p>
-    </div>
-    {% endif %}
-</section>
+{% include "unit/partials/_prioritized_tasks.html" %}
 {% endblock %}

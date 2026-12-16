@@ -4058,3 +4058,231 @@ class UnitTaskPriorityOverrideTC166Tests(TestCase):
                     secure=True,
                 )
                 self.assertEqual(resp.status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class Phase4UnitHTMXOperationsTests(TestCase):
+    """Phase 4: Verify Unit Staff HTMX operations, Overdue badge, Alpine previews, and crew preemption refresh."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Uy Building")
+        self.supervisor = UserAccount.objects.create(
+            login_id="sup_p4",
+            full_name="Engr. Ramon Dela Cruz",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="req_p4",
+            full_name="Prof. Liza Mendoza",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.req_submitted = ServiceRequest.objects.create(
+            request_number="SR-2026-04001",
+            job_type=ServiceRequest.JobType.PLUMBING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Fix broken drain valve in room 105.",
+            room_number="105",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.req_task = ServiceRequest.objects.create(
+            request_number="SR-2026-04002",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Repair classroom door lock.",
+            room_number="204",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        today = timezone.localdate()
+        self.overdue_task = Task.objects.create(
+            description="Repair classroom door lock",
+            urgency=Task.Urgency.URGENT,
+            cost_class=Task.CostClass.SIGNIFICANT,
+            priority_level=4,
+            estimated_total_cost=Decimal("1500.00"),
+            planned_start=today - timedelta(days=4),
+            planned_end=today - timedelta(days=1),
+            status=Task.Status.PENDING,
+            request=self.req_task,
+        )
+        login_resp = self.client.post(
+            reverse("unit:login"),
+            data={"login_id": self.supervisor.login_id, "passcode": self.staff_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_dashboard_shows_overdue_badge_only_when_unfinished(self) -> None:
+        dash_url = reverse("unit:dashboard")
+        resp = self.client.get(dash_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Overdue")
+
+        self.overdue_task.status = Task.Status.FINISHED
+        self.overdue_task.save(update_fields=["status"])
+        resp_done = self.client.get(dash_url, secure=True)
+        self.assertEqual(resp_done.status_code, 200)
+        self.assertNotContains(resp_done, "Overdue")
+
+    def test_htmx_task_start_finish_and_overtime_error(self) -> None:
+        req_ot = ServiceRequest.objects.create(
+            request_number="SR-2026-04003",
+            job_type=ServiceRequest.JobType.REPAINTING,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Weekend repainting request.",
+            room_number="301",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        ot_task = Task.objects.create(
+            description="Weekend repainting",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("500.00"),
+            planned_start=date(2026, 12, 19),
+            planned_end=date(2026, 12, 20),
+            status=Task.Status.PENDING,
+            overtime_status=Task.OvertimeStatus.AWAITING_VPA,
+            request=req_ot,
+        )
+        ot_start_url = reverse("unit:task_start", kwargs={"task_id": ot_task.task_id})
+        plain_err = self.client.post(ot_start_url, secure=True)
+        self.assertEqual(plain_err.status_code, 409)
+        self.assertEqual(plain_err.content.decode("utf-8"), "Overtime not approved.")
+
+        htmx_err = self.client.post(ot_start_url, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(htmx_err.status_code, 409)
+        err_body = htmx_err.content.decode("utf-8")
+        self.assertIn('id="prioritized-tasks"', err_body)
+        self.assertIn('role="alert"', err_body)
+        self.assertIn("Overtime not approved.", err_body)
+        self.assertIn('hx-swap-oob="beforeend"', err_body)
+
+        start_url = reverse("unit:task_start", kwargs={"task_id": self.overdue_task.task_id})
+        htmx_start = self.client.post(start_url, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(htmx_start.status_code, 200)
+        start_body = htmx_start.content.decode("utf-8")
+        self.assertIn('id="prioritized-tasks"', start_body)
+        self.assertIn("Mark Finished", start_body)
+        self.assertIn('hx-swap-oob="beforeend"', start_body)
+        self.assertNotIn("<!DOCTYPE html>", start_body)
+
+        finish_url = reverse("unit:task_finish", kwargs={"task_id": self.overdue_task.task_id})
+        htmx_finish = self.client.post(finish_url, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(htmx_finish.status_code, 200)
+        finish_body = htmx_finish.content.decode("utf-8")
+        self.assertIn('id="prioritized-tasks"', finish_body)
+        self.assertIn("marked as Finished", finish_body)
+        self.assertIn('hx-swap-oob="beforeend"', finish_body)
+        self.assertNotIn("<!DOCTYPE html>", finish_body)
+
+    def test_htmx_task_assign_crew_and_preemption_validation(self) -> None:
+        avail_crew = CrewMember.objects.create(
+            full_name="Pedro Garcia",
+            trade=CrewMember.Trade.CARPENTRY,
+            maintenance_level=3,
+            status=CrewMember.Status.AVAILABLE,
+            unit=self.unit,
+        )
+        occ_crew = CrewMember.objects.create(
+            full_name="Juan Lopez",
+            trade=CrewMember.Trade.GENERAL,
+            maintenance_level=2,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        low_req = ServiceRequest.objects.create(
+            request_number="SR-2026-04004",
+            job_type=ServiceRequest.JobType.CARPENTRY,
+            work_category=ServiceRequest.WorkCategory.REPAIR,
+            details="Minor hinge oil.",
+            room_number="102",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        low_task = Task.objects.create(
+            description="Minor hinge oil",
+            urgency=Task.Urgency.NOT_URGENT,
+            cost_class=Task.CostClass.AFFORDABLE,
+            priority_level=1,
+            estimated_total_cost=Decimal("100.00"),
+            planned_start=timezone.localdate(),
+            planned_end=timezone.localdate(),
+            status=Task.Status.IN_PROGRESS,
+            request=low_req,
+        )
+        TaskAssignment.objects.create(task=low_task, crew=occ_crew)
+
+        assign_url = reverse("unit:task_assign_crew", kwargs={"task_id": self.overdue_task.task_id})
+        ok_assign = self.client.post(
+            assign_url,
+            data={"crew_id": str(avail_crew.crew_id)},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok_assign.status_code, 200)
+        ok_body = ok_assign.content.decode("utf-8")
+        self.assertIn('id="assignment-panels"', ok_body)
+        self.assertIn("Pedro Garcia", ok_body)
+        self.assertIn('hx-swap-oob="beforeend"', ok_body)
+        self.assertNotIn("<!DOCTYPE html>", ok_body)
+
+        bad_preempt = self.client.post(
+            assign_url,
+            data={"crew_id": str(occ_crew.crew_id), "release_reason": ""},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(bad_preempt.status_code, 400)
+        bad_body = bad_preempt.content.decode("utf-8")
+        self.assertIn('id="assignment-panels"', bad_body)
+        self.assertIn('role="alert"', bad_body)
+
+    def test_task_convert_renders_budget_limit_json_and_alpine_preview(self) -> None:
+        convert_url = reverse("unit:task_convert", kwargs={"request_id": self.req_submitted.request_id})
+        resp = self.client.get(convert_url, secure=True)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+        self.assertIn('id="unit-budget-limit"', body)
+        self.assertIn("100000.0", body)
+        self.assertIn("derivedPriority", body)
+        self.assertIn("isOverBudget", body)
+        self.assertIn("isWeekendStart", body)
+
