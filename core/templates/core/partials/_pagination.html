@@ -1,0 +1,23 @@
+<nav class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-cpu-ink/10 text-sm text-cpu-muted" aria-label="{{ aria_label|default:'Pagination' }}">
+    <p class="font-medium">{{ summary }}</p>
+    <div class="flex items-center gap-2">
+        {% if prev_url %}
+        <a
+            class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+            href="{{ prev_url }}"
+            {% if hx_target %}hx-get="{{ prev_url }}" hx-target="{{ hx_target }}" hx-swap="outerHTML" hx-push-url="true"{% endif %}
+        >
+            Previous
+        </a>
+        {% endif %}
+        {% if next_url %}
+        <a
+            class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
+            href="{{ next_url }}"
+            {% if hx_target %}hx-get="{{ next_url }}" hx-target="{{ hx_target }}" hx-swap="outerHTML" hx-push-url="true"{% endif %}
+        >
+            Next
+        </a>
+        {% endif %}
+    </div>
+</nav>

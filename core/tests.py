@@ -2504,3 +2504,154 @@ class RBACAndIDORSecurityNFR011TC170Tests(TestCase):
             self._assert_blocked_and_audited(actor=self.unit_b_staff, method=method, url=url)
 
         self.assertTrue(CrewMember.objects.filter(crew_id=self.crew_a.crew_id).exists())
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class FrontendShellAndPartialsPhase1Tests(TestCase):
+    """Phase 1: Verify Tailwind/HTMX/Alpine shared shell, CSRF hx-headers, zero external CDNs, and partials."""
+
+    def setUp(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+        self.vpa_passcode = "Vpa#2026!ShellTest1!"
+        self.staff_passcode = "UnitStaff#2026!"
+        self.req_passcode = "Requester#2026!"
+
+        self.vpa = UserAccount.objects.create(
+            login_id="vpa_p1",
+            full_name="Dr. Maria Santos",
+            passcode_hash=hash_passcode(self.vpa_passcode),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_staff = UserAccount.objects.create(
+            login_id="sup_p1",
+            full_name="Ramon Dela Cruz",
+            passcode_hash=hash_passcode(self.staff_passcode),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            budget_limit=Decimal("100000.00"),
+            request_form_details="FMS standard form.",
+            supervisor=self.unit_staff,
+        )
+        self.unit_staff.unit = self.unit
+        self.unit_staff.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Computer Studies")
+        self.requester = UserAccount.objects.create(
+            login_id="req_p1",
+            full_name="Prof. Liza Mendoza",
+            passcode_hash=hash_passcode(self.req_passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_is_htmx_helper(self) -> None:
+        from django.test import RequestFactory
+
+        from core.responses import is_htmx
+
+        factory = RequestFactory()
+        plain_req = factory.get("/login/")
+        self.assertFalse(is_htmx(plain_req))
+
+        hx_req = factory.get("/login/", headers={"HX-Request": "true"})
+        self.assertTrue(is_htmx(hx_req))
+
+    def test_login_page_loads_local_assets_csrf_headers_and_no_cdns(self) -> None:
+        import re
+
+        resp = self.client.get(reverse("core:login"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        self.assertIn("css/app.css", html)
+        self.assertIn("js/vendor/htmx.min.js", html)
+        self.assertIn("js/vendor/alpine-collapse.min.js", html)
+        self.assertIn("js/vendor/alpine-focus.min.js", html)
+        self.assertIn("js/vendor/alpine.min.js", html)
+        self.assertIn('hx-headers=\'{"X-CSRFToken":', html)
+
+        external_tags = re.findall(r"<(?:script|link)\b[^>]*(?:src|href)=[\"']https?://", html, re.IGNORECASE)
+        self.assertEqual(external_tags, [])
+
+    def test_app_base_renders_role_isolated_nav_mobile_drawer_and_rail_toggle(self) -> None:
+        role_cases = [
+            (self.requester, self.req_passcode, reverse("requester:dashboard"), "IF-003", "My requests", "Approvals"),
+            (self.unit_staff, self.staff_passcode, reverse("unit:dashboard"), "IF-002", "Overview", "Register a unit"),
+            (self.vpa, self.vpa_passcode, reverse("vpa:dashboard"), "IF-001", "Approvals", "New request"),
+        ]
+        for account, passcode, target_url, expected_if, expected_nav, forbidden_nav in role_cases:
+            with self.subTest(role=account.role):
+                self.client.logout()
+                login_resp = self.client.post(
+                    reverse("core:login"),
+                    data={"login_id": account.login_id, "passcode": passcode},
+                    secure=True,
+                )
+                self.assertEqual(login_resp.status_code, 302)
+                resp = self.client.get(target_url, secure=True)
+                self.assertEqual(resp.status_code, 200)
+                html = resp.content.decode("utf-8")
+                self.assertIn(f'data-interface="{expected_if}"', html)
+                self.assertIn('hx-headers=\'{"X-CSRFToken":', html)
+                self.assertIn('aria-controls="mobile-nav-drawer"', html)
+                self.assertIn('aria-controls="side-nav"', html)
+                self.assertIn(expected_nav, html)
+                self.assertNotIn(forbidden_nav, html)
+
+    def test_shared_partials_render_accessible_markup(self) -> None:
+        from django.template.loader import render_to_string
+
+        badge_html = render_to_string("core/partials/_status_badge.html", {"status": "In Progress"})
+        self.assertIn("In Progress", badge_html)
+        self.assertIn('aria-hidden="true"', badge_html)
+
+        priority_html = render_to_string("core/partials/_priority_badge.html", {"level": 4})
+        self.assertIn("Priority 4", priority_html)
+        self.assertIn("text-st-red", priority_html)
+
+        toast_html = render_to_string(
+            "core/partials/_toast_container.html",
+            {"toast_message": "Saved successfully.", "toast_level": "success", "oob": True},
+        )
+        self.assertIn('id="toast-container"', toast_html)
+        self.assertIn('hx-swap-oob="beforeend"', toast_html)
+        self.assertIn('role="status"', toast_html)
+        self.assertIn("Saved successfully.", toast_html)
+
+        pager_html = render_to_string(
+            "core/partials/_pagination.html",
+            {
+                "summary": "Page 2 of 3",
+                "prev_url": "?page=1",
+                "next_url": "?page=3",
+                "hx_target": "#requests-list-region",
+            },
+        )
+        self.assertIn('hx-get="?page=1"', pager_html)
+        self.assertIn('hx-target="#requests-list-region"', pager_html)
+        self.assertIn('hx-push-url="true"', pager_html)
+
+        pass_html = render_to_string(
+            "core/partials/passcode_field.html",
+            {"field_id": "id_passcode", "name": "passcode", "label": "Passcode", "maxlength": 15, "invalid": True},
+        )
+        self.assertIn('data-invalid="true"', pass_html)
+        self.assertIn('aria-invalid="true"', pass_html)
+        self.assertIn('aria-controls="id_passcode"', pass_html)
+        self.assertIn("x-model=\"val\"", pass_html)
+

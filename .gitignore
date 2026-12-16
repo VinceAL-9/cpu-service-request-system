@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# django-tailwind-cli downloaded binary cache
+.django_tailwind_cli/
+

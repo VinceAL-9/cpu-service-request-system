@@ -119,6 +119,18 @@ uv run python manage.py test
 uv run python manage.py runserver
 ```
 
+### 5. Frontend Build & Assets (Tailwind CSS v4 + HTMX + Alpine.js)
+
+- **CSS Source & Output:** `assets/css/input.css` is compiled via `django-tailwind-cli` (standalone Tailwind v4 binary, zero Node.js required) into `static/css/app.css`.
+- **Vendored JS:** Minified `htmx.min.js`, `alpine-collapse.min.js`, `alpine-focus.min.js`, and `alpine.min.js` are self-hosted in `static/js/vendor/` (no external runtime CDNs).
+- **Commands:**
+  ```powershell
+  uv run python manage.py tailwind build
+  uv run python manage.py tailwind watch
+  uv run python manage.py collectstatic --noinput
+  ```
+- **Production / Render Build:** Run `uv run python manage.py tailwind build` before `uv run python manage.py collectstatic --noinput`.
+
 Unit Secretaries and Supervisors sign in at `/unit/login/` with their account ID and
 15-character passcode. Successful sign-in opens the existing unit operations dashboard at
 `/unit/`; failed attempts trigger a five-second cooldown. The shared `/login/` route also

@@ -1,180 +1,375 @@
-{% load static ui %}
-<!DOCTYPE html>
+{% load static ui %}<!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#16206A">
     <title>{% block title %}SRD Service Request Desk{% endblock %}</title>
-    <link rel="preload" href="{% static 'fonts/plus-jakarta-sans-latin.woff2' %}" as="font" type="font/woff2"
-        crossorigin>
-    <link rel="stylesheet" href="{% asset 'css/design-system.css' %}">
+    <link rel="preload" href="{% static 'fonts/plus-jakarta-sans-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="{% asset 'css/app.css' %}">
     <link rel="icon" href="{% static 'img/cpu-seal-64.png' %}" type="image/png">
     <link rel="apple-touch-icon" href="{% static 'img/cpu-seal-180.png' %}">
-    <script>try { if (localStorage.getItem("fms-rail") === "collapsed") document.documentElement.classList.add("rail-collapsed") } catch (e) { }</script>
-    <script src="{% asset 'js/app.js' %}" defer></script>
+    <script>try{if(localStorage.getItem("fms-rail")==="collapsed")document.documentElement.classList.add("rail-collapsed")}catch(e){}</script>
+    <script src="{% asset 'js/vendor/htmx.min.js' %}" defer></script>
+    <script src="{% asset 'js/vendor/alpine-collapse.min.js' %}" defer></script>
+    <script src="{% asset 'js/vendor/alpine-focus.min.js' %}" defer></script>
+    <script src="{% asset 'js/vendor/alpine.min.js' %}" defer></script>
 </head>
 {% with account=request.user_account %}
-
 <body
-    data-interface="{% if account.role == 'VPA' %}IF-001{% elif account.role == 'Unit Secretary or Supervisor' %}IF-002{% else %}{{ interface_id|default:'IF-003' }}{% endif %}">
-    <div class="app">
-        <aside class="sidebar" aria-label="Sidebar">
-            <div class="rail-head">
-                <a class="brand" href="{% url 'core:home' %}">
-                    <img class="seal" src="{% static 'img/cpu-seal-180.png' %}" width="180" height="180" alt="">
-                    <span class="brand-copy">
-                        <span class="brand-name">Service Request Desk</span>
-                        <span class="brand-sub">Central Philippine University</span>
+    class="min-h-screen bg-cpu-app text-cpu-ink antialiased"
+    data-interface="{% if account.role == 'VPA' %}IF-001{% elif account.role == 'Unit Secretary or Supervisor' %}IF-002{% else %}{{ interface_id|default:'IF-003' }}{% endif %}"
+    hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+>
+<div
+    class="min-h-screen flex flex-col lg:flex-row lg:items-stretch"
+    x-data="{
+        railCollapsed: document.documentElement.classList.contains('rail-collapsed'),
+        mobileNavOpen: false,
+        accountMenuOpen: false,
+        toggleRail() {
+            this.railCollapsed = !this.railCollapsed;
+            document.documentElement.classList.toggle('rail-collapsed', this.railCollapsed);
+            try { localStorage.setItem('fms-rail', this.railCollapsed ? 'collapsed' : 'open'); } catch (e) {}
+        }
+    }"
+    @keydown.escape.window="mobileNavOpen = false; accountMenuOpen = false"
+>
+    {% preview_mode as previewing %}
+
+    <!-- Mobile & Tablet Sticky Header -->
+    <header class="lg:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-4 py-2.5 bg-cpu-navy-deep/95 backdrop-blur-md border-b border-white/15 text-white">
+        <div class="flex items-center gap-3 min-w-0">
+            <button
+                type="button"
+                class="inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+                @click="mobileNavOpen = true"
+                :aria-expanded="String(mobileNavOpen)"
+                aria-controls="mobile-nav-drawer"
+                aria-label="Open navigation menu"
+            >
+                <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h16"/>
+                </svg>
+            </button>
+            <a class="flex items-center gap-2.5 min-w-0 text-white no-underline" href="{% url 'core:home' %}">
+                <img class="w-9 h-9 object-contain shrink-0" src="{% static 'img/cpu-seal-180.png' %}" width="180" height="180" alt="">
+                <span class="truncate text-base font-extrabold tracking-tight">Service Request Desk</span>
+            </a>
+        </div>
+        {% if account %}
+        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white" title="{{ account.full_name }}">
+            {{ account.full_name|initials }}
+        </span>
+        {% endif %}
+    </header>
+
+    <!-- Mobile Off-Canvas Drawer -->
+    <div
+        x-show="mobileNavOpen"
+        x-cloak
+        class="lg:hidden fixed inset-0 z-50 flex"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation menu"
+    >
+        <div
+            x-show="mobileNavOpen"
+            x-transition:enter="transition-opacity ease-out duration-200"
+            x-transition:enter-start="opacity-0"
+            x-transition:enter-end="opacity-100"
+            x-transition:leave="transition-opacity ease-in duration-150"
+            x-transition:leave-start="opacity-100"
+            x-transition:leave-end="opacity-0"
+            class="fixed inset-0 bg-cpu-ink/60 backdrop-blur-xs"
+            @click="mobileNavOpen = false"
+            aria-hidden="true"
+        ></div>
+
+        <aside
+            id="mobile-nav-drawer"
+            x-show="mobileNavOpen"
+            x-trap.noscroll="mobileNavOpen"
+            x-transition:enter="transition ease-out duration-200"
+            x-transition:enter-start="-translate-x-full"
+            x-transition:enter-end="translate-x-0"
+            x-transition:leave="transition ease-in duration-150"
+            x-transition:leave-start="translate-x-0"
+            x-transition:leave-end="-translate-x-full"
+            class="relative z-10 flex w-72 max-w-[85vw] flex-col bg-cpu-navy-deep text-white p-4 shadow-2xl overflow-y-auto"
+        >
+            <div class="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-white/15">
+                <a class="flex items-center gap-2.5 min-w-0 text-white no-underline" href="{% url 'core:home' %}">
+                    <img class="w-10 h-10 object-contain shrink-0" src="{% static 'img/cpu-seal-180.png' %}" width="180" height="180" alt="">
+                    <span class="flex flex-col min-w-0">
+                        <span class="truncate text-sm font-extrabold">Service Request Desk</span>
+                        <span class="truncate text-xs text-white/75">Central Philippine University</span>
                     </span>
                 </a>
-                <button class="rail-toggle" type="button" aria-controls="side-nav" aria-expanded="true"
-                    aria-label="Collapse sidebar" hidden>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
-                        stroke-linejoin="round" aria-hidden="true">
-                        <path d="M15 6l-6 6 6 6" />
+                <button
+                    type="button"
+                    class="inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-xl text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                    @click="mobileNavOpen = false"
+                    aria-label="Close navigation menu"
+                >
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                        <path d="M18 6L6 18M6 6l12 12"/>
                     </svg>
                 </button>
             </div>
 
-            <nav class="side-nav" id="side-nav" aria-label="Main">
+            <nav class="flex flex-col gap-2" aria-label="Mobile navigation">
                 {% with ns=request.resolver_match.namespace url=request.resolver_match.url_name %}
                 {% if account.role == 'Requester' %}
-                <a class="nav-link" href="{% url 'requester:dashboard' %}" title="My requests"{% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" aria-hidden="true">
-                        <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
-                    </svg>
-                    <span class="nav-label">My requests</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'requester' and url != 'request_create' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'requester:dashboard' %}"{% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+                    <span>My requests</span>
                 </a>
-                <a class="nav-link" href="{% url 'requester:request_create' %}" title="New request"{% if url == 'request_create' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" aria-hidden="true">
-                        <path d="M12 5v14M5 12h14" />
-                    </svg>
-                    <span class="nav-label">New request</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if url == 'request_create' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'requester:request_create' %}"{% if url == 'request_create' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>New request</span>
                 </a>
                 {% elif account.role == 'Unit Secretary or Supervisor' %}
-                <a class="nav-link" href="{% url 'unit:dashboard' %}" title="Overview"{% if ns == 'unit' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-                    </svg>
-                    <span class="nav-label">Overview</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'unit' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'unit:dashboard' %}"{% if ns == 'unit' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                    <span>Overview</span>
                 </a>
-                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members"{% if ns == 'crew' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" aria-hidden="true">
-                        <circle cx="9" cy="8" r="3.5" />
-                        <path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5" />
-                        <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2" />
-                    </svg>
-                    <span class="nav-label">Crew members</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'crew' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'crew:dashboard' %}"{% if ns == 'crew' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                    <span>Crew members</span>
                 </a>
                 {% elif account.role == 'VPA' %}
-                <a class="nav-link" href="{% url 'vpa:dashboard' %}" title="Overview"{% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-                        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-                        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-                    </svg>
-                    <span class="nav-label">Overview</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'vpa' and url == 'dashboard' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'vpa:dashboard' %}"{% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                    <span>Overview</span>
                 </a>
-                <a class="nav-link" href="{% url 'vpa:approvals' %}" title="Approvals"{% if url == 'approvals' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9 11l3 3L22 4" />
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-                    </svg>
-                    <span class="nav-label">Approvals</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if url == 'approvals' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'vpa:approvals' %}"{% if url == 'approvals' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <span>Approvals</span>
                 </a>
-                <a class="nav-link" href="{% url 'vpa:unit_register' %}" title="Register a unit"{% if url == 'unit_register' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M3 21h18M5 21V8l7-5 7 5v13" />
-                        <path d="M12 11v6M9 14h6" />
-                    </svg>
-                    <span class="nav-label">Register a unit</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if url == 'unit_register' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'vpa:unit_register' %}"{% if url == 'unit_register' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M12 11v6M9 14h6"/></svg>
+                    <span>Register a unit</span>
                 </a>
-                <a class="nav-link" href="{% url 'crew:dashboard' %}" title="Crew members"{% if ns == 'crew' %} aria-current="page"{% endif %}>
-                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                        stroke-linecap="round" aria-hidden="true">
-                        <circle cx="9" cy="8" r="3.5" />
-                        <path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5" />
-                        <path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2" />
-                    </svg>
-                    <span class="nav-label">Crew members</span>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'crew' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'crew:dashboard' %}"{% if ns == 'crew' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                    <span>Crew members</span>
                 </a>
                 {% endif %}
                 {% endwith %}
             </nav>
 
-            <div class="sidebar-spacer"></div>
-
-            {% preview_mode as previewing %}
-            {% if previewing %}
-            <a class="preview-switch" href="{% url 'core:preview' %}" title="Switch role">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M7 7h11l-3-3M17 17H6l3 3" />
-                </svg>
-                <span class="nav-label">Switch role</span>
-            </a>
-            {% endif %}
-
-            {% if account %}
-            <details class="user-menu">
-                <summary aria-label="Account menu for {{ account.full_name }}">
-                    <span class="avatar" aria-hidden="true">{{ account.full_name|initials }}</span>
-                    <span class="user-copy">
-                        <span class="user-name">{{ account.full_name }}</span>
-                        <span class="user-id">{{ account.login_id }}</span>
-                    </span>
-                    <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M6 15l6-6 6 6" />
-                    </svg>
-                </summary>
-                <div class="menu">
-                    <p class="menu-meta">{{ account.role }}</p>
+            <div class="mt-auto pt-6 space-y-3">
+                {% if previewing %}
+                <a class="flex items-center gap-3 min-h-[44px] px-3 rounded-xl border border-dashed border-white/50 text-sm font-bold text-white hover:bg-white/10" href="{% url 'core:preview' %}">
+                    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>
+                    <span>Switch role</span>
+                </a>
+                {% endif %}
+                {% if account %}
+                <div class="border-t border-white/15 pt-3 space-y-3">
+                    <div class="flex items-center gap-3">
+                        <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold text-white" aria-hidden="true">{{ account.full_name|initials }}</span>
+                        <div class="min-w-0">
+                            <p class="truncate text-sm font-bold text-white">{{ account.full_name }}</p>
+                            <p class="truncate text-xs text-white/75">{{ account.login_id }} · {{ account.role }}</p>
+                        </div>
+                    </div>
                     <form method="post" action="{% url 'core:logout' %}">
                         {% csrf_token %}
-                        <button class="menu-item is-danger" type="submit">Log Out</button>
+                        <button class="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-red-500/20 text-sm font-semibold text-white transition cursor-pointer" type="submit">Log Out</button>
                     </form>
                 </div>
-            </details>
-            {% endif %}
+                {% endif %}
+            </div>
         </aside>
-
-        <main class="main" id="main">
-            <header class="page-header">
-                <div class="page-title">
-                    {% block crumb %}{% endblock %}
-                    <h1>{% block heading %}{% endblock %}</h1>
-                    {% block subheading %}{% endblock %}
-                </div>
-                <div class="page-actions">{% block actions %}{% endblock %}</div>
-            </header>
-
-            {% if messages %}
-            <section class="messages" aria-label="Status messages">
-                {% for message in messages %}
-                <p class="notice{% if message.tags %} notice-{{ message.tags }}{% endif %}" role="status">{{ message }}
-                </p>
-                {% endfor %}
-            </section>
-            {% endif %}
-
-            {% block content %}{% endblock %}
-        </main>
     </div>
+
+    <!-- Desktop Collapsible Sidebar Rail -->
+    <aside
+        class="desktop-sidebar hidden lg:flex flex-col sticky top-3.5 self-start min-h-[calc(100vh-1.75rem)] w-64 shrink-0 pl-4 py-4 pr-0 text-white relative transition-[width] duration-200"
+        :class="railCollapsed ? 'w-20' : 'w-64'"
+        aria-label="Sidebar"
+    >
+        <div class="flex items-center pb-7 pl-1 pr-4">
+            <a class="flex items-center gap-3 min-w-0 text-white no-underline rounded-xl" href="{% url 'core:home' %}">
+                <img class="w-11 h-11 object-contain shrink-0" src="{% static 'img/cpu-seal-180.png' %}" width="180" height="180" alt="">
+                <span class="rail-label flex flex-col min-w-0" x-show="!railCollapsed">
+                    <span class="truncate text-base font-extrabold tracking-tight">Service Request Desk</span>
+                    <span class="truncate text-xs text-white/80">Central Philippine University</span>
+                </span>
+            </a>
+            <button
+                type="button"
+                class="desktop-rail-toggle absolute top-9 -right-5 z-20 inline-flex w-11 h-11 items-center justify-center rounded-full border border-cpu-ink/20 bg-white text-cpu-navy shadow-md hover:bg-cpu-paper transition cursor-pointer"
+                @click="toggleRail()"
+                aria-controls="side-nav"
+                :aria-expanded="String(!railCollapsed)"
+                aria-expanded="true"
+                :aria-label="railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+                aria-label="Collapse sidebar"
+            >
+                <svg class="w-5 h-5 transition-transform duration-200" :class="railCollapsed ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M15 6l-6 6 6 6"/>
+                </svg>
+            </button>
+        </div>
+
+        <nav class="flex flex-col gap-2" id="side-nav" aria-label="Main">
+            {% with ns=request.resolver_match.namespace url=request.resolver_match.url_name %}
+            {% if account.role == 'Requester' %}
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'requester' and url != 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'requester:dashboard' %}"
+                title="My requests"
+                {% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'requester' and url != 'request_create' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">My requests</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'requester:request_create' %}"
+                title="New request"
+                {% if url == 'request_create' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if url == 'request_create' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">New request</span>
+            </a>
+            {% elif account.role == 'Unit Secretary or Supervisor' %}
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'unit' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'unit:dashboard' %}"
+                title="Overview"
+                {% if ns == 'unit' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'unit' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Overview</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'crew:dashboard' %}"
+                title="Crew members"
+                {% if ns == 'crew' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'crew' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Crew members</span>
+            </a>
+            {% elif account.role == 'VPA' %}
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'vpa' and url == 'dashboard' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'vpa:dashboard' %}"
+                title="Overview"
+                {% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'vpa' and url == 'dashboard' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Overview</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'approvals' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'vpa:approvals' %}"
+                title="Approvals"
+                {% if url == 'approvals' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if url == 'approvals' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Approvals</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'unit_register' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'vpa:unit_register' %}"
+                title="Register a unit"
+                {% if url == 'unit_register' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if url == 'unit_register' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M12 11v6M9 14h6"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Register a unit</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : ''"
+                href="{% url 'crew:dashboard' %}"
+                title="Crew members"
+                {% if ns == 'crew' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'crew' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Crew members</span>
+            </a>
+            {% endif %}
+            {% endwith %}
+        </nav>
+
+        <div class="flex-1 min-h-8"></div>
+
+        {% if previewing %}
+        <a
+            class="flex items-center gap-2.5 mr-3.5 mb-3 px-3 py-2.5 rounded-xl border border-dashed border-white/50 text-sm font-bold text-white whitespace-nowrap hover:bg-white/10 hover:border-solid transition"
+            :class="railCollapsed ? 'justify-center px-0' : ''"
+            href="{% url 'core:preview' %}"
+            title="Switch role"
+        >
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>
+            <span class="rail-label" x-show="!railCollapsed">Switch role</span>
+        </a>
+        {% endif %}
+
+        {% if account %}
+        <div class="relative mr-3.5 border-t border-white/20 pt-3.5" @click.outside="accountMenuOpen = false">
+            <button
+                type="button"
+                class="w-full flex items-center gap-3 p-1.5 rounded-xl text-left text-white hover:bg-white/10 transition cursor-pointer"
+                :class="railCollapsed ? 'justify-center' : ''"
+                @click="accountMenuOpen = !accountMenuOpen"
+                :aria-expanded="String(accountMenuOpen)"
+                aria-expanded="false"
+                aria-label="Account menu for {{ account.full_name }}"
+            >
+                <span class="w-10 h-10 shrink-0 rounded-full bg-white/15 text-white text-xs font-bold inline-flex items-center justify-center" aria-hidden="true">{{ account.full_name|initials }}</span>
+                <span class="rail-label flex-1 min-w-0 flex flex-col" x-show="!railCollapsed">
+                    <span class="truncate text-sm font-bold">{{ account.full_name }}</span>
+                    <span class="truncate text-xs text-white/80">{{ account.login_id }}</span>
+                </span>
+                <svg class="rail-label w-4 h-4 shrink-0 text-white/80 transition-transform" :class="accountMenuOpen ? 'rotate-180' : ''" x-show="!railCollapsed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 15l6-6 6 6"/>
+                </svg>
+            </button>
+
+            <div
+                x-show="accountMenuOpen"
+                x-cloak
+                x-transition
+                class="absolute left-0 bottom-[calc(100%+8px)] w-56 p-1.5 rounded-2xl bg-white/95 backdrop-blur-xl border border-white shadow-xl text-cpu-ink z-40"
+            >
+                <p class="px-3 py-2 text-xs font-semibold text-cpu-muted border-b border-cpu-ink/10">{{ account.role }}</p>
+                <form method="post" action="{% url 'core:logout' %}" class="mt-1">
+                    {% csrf_token %}
+                    <button class="w-full flex items-center min-h-[44px] px-3 rounded-xl text-sm font-semibold text-st-red hover:bg-red-50 transition cursor-pointer" type="submit">Log Out</button>
+                </form>
+            </div>
+        </div>
+        {% endif %}
+    </aside>
+
+    <!-- Main Sheet -->
+    <main class="flex-1 min-w-0 flex flex-col gap-5 bg-cpu-paper text-cpu-ink px-4 py-6 sm:px-7 lg:px-10 lg:py-8 lg:my-3.5 lg:mr-3.5 lg:rounded-[28px] shadow-xl" id="main">
+        <header class="flex flex-wrap items-center justify-between gap-4 px-1 pt-1">
+            <div class="flex-1 basis-64 min-w-0 flex flex-col gap-1">
+                {% block crumb %}{% endblock %}
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-cpu-ink leading-tight">{% block heading %}{% endblock %}</h1>
+                <div class="text-sm sm:text-base text-cpu-ink-2">{% block subheading %}{% endblock %}</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">{% block actions %}{% endblock %}</div>
+        </header>
+
+        {% block content %}{% endblock %}
+    </main>
+</div>
+{% include "core/partials/_toast_container.html" %}
 </body>
 {% endwith %}
-
 </html>

@@ -1,0 +1,60 @@
+<div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none" aria-label="Status messages"{% if oob %} hx-swap-oob="beforeend"{% endif %}>
+    {% if messages %}
+    {% for message in messages %}
+    <div
+        x-data="{ open: true }"
+        x-init="setTimeout(() => open = false, 6000)"
+        x-show="open"
+        x-transition:enter="transition ease-out duration-200"
+        x-transition:enter-start="opacity-0 translate-y-2"
+        x-transition:enter-end="opacity-100 translate-y-0"
+        x-transition:leave="transition ease-in duration-150"
+        x-transition:leave-start="opacity-100 translate-y-0"
+        x-transition:leave-end="opacity-0 translate-y-2"
+        role="{% if 'error' in message.tags %}alert{% else %}status{% endif %}"
+        class="pointer-events-auto flex items-start gap-3 rounded-2xl border px-4 py-3.5 shadow-lg backdrop-blur-md {% if 'error' in message.tags %}bg-red-50/95 border-red-200 text-st-red{% elif 'warning' in message.tags %}bg-amber-50/95 border-amber-200 text-st-amber{% elif 'success' in message.tags %}bg-emerald-50/95 border-emerald-200 text-st-green{% else %}bg-white/95 border-cpu-ink/15 text-cpu-ink{% endif %}"
+    >
+        <span class="mt-1.5 h-2 w-2 rounded-full shrink-0 {% if 'error' in message.tags %}bg-st-red{% elif 'warning' in message.tags %}bg-st-amber{% elif 'success' in message.tags %}bg-st-green{% else %}bg-st-blue{% endif %}" aria-hidden="true"></span>
+        <p class="flex-1 text-sm font-semibold leading-snug">{{ message }}</p>
+        <button
+            type="button"
+            @click="open = false"
+            class="inline-flex min-w-[36px] min-h-[36px] -my-1.5 -mr-1.5 items-center justify-center rounded-lg hover:bg-black/5 cursor-pointer"
+            aria-label="Dismiss notification"
+        >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+        </button>
+    </div>
+    {% endfor %}
+    {% endif %}
+    {% if toast_message %}
+    <div
+        x-data="{ open: true }"
+        x-init="setTimeout(() => open = false, 6000)"
+        x-show="open"
+        x-transition:enter="transition ease-out duration-200"
+        x-transition:enter-start="opacity-0 translate-y-2"
+        x-transition:enter-end="opacity-100 translate-y-0"
+        x-transition:leave="transition ease-in duration-150"
+        x-transition:leave-start="opacity-100 translate-y-0"
+        x-transition:leave-end="opacity-0 translate-y-2"
+        role="{% if toast_level == 'error' %}alert{% else %}status{% endif %}"
+        class="pointer-events-auto flex items-start gap-3 rounded-2xl border px-4 py-3.5 shadow-lg backdrop-blur-md {% if toast_level == 'error' %}bg-red-50/95 border-red-200 text-st-red{% elif toast_level == 'warning' %}bg-amber-50/95 border-amber-200 text-st-amber{% elif toast_level == 'success' %}bg-emerald-50/95 border-emerald-200 text-st-green{% else %}bg-white/95 border-cpu-ink/15 text-cpu-ink{% endif %}"
+    >
+        <span class="mt-1.5 h-2 w-2 rounded-full shrink-0 {% if toast_level == 'error' %}bg-st-red{% elif toast_level == 'warning' %}bg-st-amber{% elif toast_level == 'success' %}bg-st-green{% else %}bg-st-blue{% endif %}" aria-hidden="true"></span>
+        <p class="flex-1 text-sm font-semibold leading-snug">{{ toast_message }}</p>
+        <button
+            type="button"
+            @click="open = false"
+            class="inline-flex min-w-[36px] min-h-[36px] -my-1.5 -mr-1.5 items-center justify-center rounded-lg hover:bg-black/5 cursor-pointer"
+            aria-label="Dismiss notification"
+        >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+        </button>
+    </div>
+    {% endif %}
+</div>

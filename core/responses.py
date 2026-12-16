@@ -1,11 +1,16 @@
 """Shared HTTP response builders used across user-class applications."""
 
-from django.http import HttpResponse
+from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 
 from core.auth import get_screens_for_role
 from core.models import UserAccount
+
+
+def is_htmx(request: HttpRequest) -> bool:
+    """Return True when the request was initiated by HTMX."""
+    return bool(getattr(request, "htmx", False)) or request.headers.get("HX-Request") == "true"
 
 
 def plain_text_response(

@@ -1,0 +1,21 @@
+{% if level == 4 %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-red-50 text-st-red border border-red-200">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-red shrink-0" aria-hidden="true"></span>
+    <span>Priority 4</span>
+</span>
+{% elif level == 3 %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-amber-50 text-st-amber border border-amber-200">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-amber shrink-0" aria-hidden="true"></span>
+    <span>Priority 3</span>
+</span>
+{% elif level == 2 %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-blue-50 text-st-blue border border-blue-200">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-blue shrink-0" aria-hidden="true"></span>
+    <span>Priority 2</span>
+</span>
+{% else %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-slate-100 text-st-gray border border-slate-200">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-gray shrink-0" aria-hidden="true"></span>
+    <span>Priority {{ level|default:"1" }}</span>
+</span>
+{% endif %}

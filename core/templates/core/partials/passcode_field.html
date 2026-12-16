@@ -1,10 +1,51 @@
-<div class="field">
-    <label for="{{ field_id }}">{{ label }}</label>
-    <div class="pass-wrap">
-        <input id="{{ field_id }}" name="{{ name }}" type="password"{% if maxlength %} maxlength="{{ maxlength }}"{% endif %}{% if minlength %} minlength="{{ minlength }}"{% endif %} autocomplete="{{ autocomplete|default:'current-password' }}"{% if describedby %} aria-describedby="{{ describedby }}"{% endif %}{% if invalid %} aria-invalid="true"{% endif %} required>
-        <button class="pass-toggle" type="button" data-pass-toggle aria-controls="{{ field_id }}" aria-pressed="false" aria-label="Show passcode">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>
+<div class="field"{% if invalid %} data-invalid="true"{% endif %} x-data="{ shown: false, val: '' }">
+    <div class="flex items-center justify-between gap-2">
+        <label for="{{ field_id }}" class="text-sm font-semibold text-cpu-ink">{{ label }}</label>
+        {% if maxlength %}
+        <span
+            class="text-xs font-medium tabular-nums"
+            :class="val.length === {{ maxlength }} ? 'text-st-green font-semibold' : 'text-cpu-muted'"
+            x-text="val.length + ' / {{ maxlength }}'"
+            aria-hidden="true"
+        ></span>
+        {% endif %}
+    </div>
+    <div class="relative">
+        <input
+            id="{{ field_id }}"
+            name="{{ name }}"
+            type="password"
+            :type="shown ? 'text' : 'password'"
+            x-model="val"
+            class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 pr-14 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
+            {% if maxlength %} maxlength="{{ maxlength }}"{% endif %}
+            {% if minlength %} minlength="{{ minlength }}"{% endif %}
+            autocomplete="{{ autocomplete|default:'current-password' }}"
+            {% if describedby %} aria-describedby="{{ describedby }}"{% endif %}
+            {% if invalid %} aria-invalid="true"{% endif %}
+            required
+        >
+        <button
+            type="button"
+            class="absolute right-1 top-1/2 -translate-y-1/2 inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-lg text-cpu-ink-2 hover:bg-cpu-ink/5 hover:text-cpu-navy transition cursor-pointer"
+            @click="shown = !shown"
+            aria-controls="{{ field_id }}"
+            :aria-pressed="String(shown)"
+            aria-pressed="false"
+            :aria-label="shown ? 'Hide passcode' : 'Show passcode'"
+            aria-label="Show passcode"
+        >
+            <svg x-show="!shown" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>
+                <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <svg x-show="shown" x-cloak class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/>
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+                <path d="M3 3l18 18"/>
+            </svg>
         </button>
     </div>
-    {% if hint %}<p class="hint">{{ hint }}</p>{% endif %}
+    {% if hint %}<p class="text-sm text-cpu-muted">{{ hint }}</p>{% endif %}
 </div>

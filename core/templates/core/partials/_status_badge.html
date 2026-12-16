@@ -1,0 +1,28 @@
+{% with text=label|default:status %}
+{% if status == "Submitted" or status == "In Progress" or status == "Processed" %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap bg-blue-50 text-st-blue border border-blue-200/80">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-blue shrink-0" aria-hidden="true"></span>
+    <span>{{ text }}</span>
+</span>
+{% elif status == "Pending" or status == "For VPA Approval" or status == "Awaiting Approval" or status == "Awaiting VPA" or status == "Occupied" or status == "Held" or status == "Held (VPA Alerted)" %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap bg-amber-50 text-st-amber border border-amber-200/80">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-amber shrink-0" aria-hidden="true"></span>
+    <span>{{ text }}</span>
+</span>
+{% elif status == "Finished" or status == "Confirmed" or status == "Approved" or status == "Active" or status == "Available" %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap bg-emerald-50 text-st-green border border-emerald-200/80">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-green shrink-0" aria-hidden="true"></span>
+    <span>{{ text }}</span>
+</span>
+{% elif status == "Declined" or status == "Rejected" or status == "Unavailable" or status == "Overdue" %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap bg-red-50 text-st-red border border-red-200/80">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-red shrink-0" aria-hidden="true"></span>
+    <span>{{ text }}</span>
+</span>
+{% else %}
+<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-100 text-st-gray border border-slate-200/80">
+    <span class="w-1.5 h-1.5 rounded-full bg-st-gray shrink-0" aria-hidden="true"></span>
+    <span>{{ text }}</span>
+</span>
+{% endif %}
+{% endwith %}
