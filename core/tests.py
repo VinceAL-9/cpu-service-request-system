@@ -2625,6 +2625,83 @@ class FrontendShellAndPartialsPhase1Tests(TestCase):
                 self.assertIn(expected_nav, html)
                 self.assertNotIn(forbidden_nav, html)
 
+    def test_desktop_sidebar_collapse_classes_and_compiled_css_have_no_override_conflict(self) -> None:
+        from html.parser import HTMLParser
+
+        class _SidebarParser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.aside_attrs: dict[str, str | None] | None = None
+                self.in_side_nav = False
+                self.side_nav_depth = 0
+                self.nav_link_attrs: list[dict[str, str | None]] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                attr_map = dict(attrs)
+                if tag == "aside" and "desktop-sidebar" in (attr_map.get("class") or "").split():
+                    self.aside_attrs = attr_map
+                if tag == "nav" and attr_map.get("id") == "side-nav":
+                    self.in_side_nav = True
+                    self.side_nav_depth = 1
+                elif self.in_side_nav:
+                    self.side_nav_depth += 1
+                    if tag == "a":
+                        self.nav_link_attrs.append(attr_map)
+
+            def handle_endtag(self, tag: str) -> None:
+                if self.in_side_nav:
+                    self.side_nav_depth -= 1
+                    if self.side_nav_depth <= 0:
+                        self.in_side_nav = False
+
+        self.client.logout()
+        login_resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.vpa_passcode},
+            secure=True,
+        )
+        self.assertEqual(login_resp.status_code, 302)
+        resp = self.client.get(reverse("vpa:dashboard"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        parser = _SidebarParser()
+        parser.feed(html)
+
+        self.assertIsNotNone(parser.aside_attrs)
+        assert parser.aside_attrs is not None
+        aside_static_classes = (parser.aside_attrs.get("class") or "").split()
+        self.assertNotIn("w-64", aside_static_classes)
+        self.assertEqual(
+            parser.aside_attrs.get(":class"),
+            "railCollapsed ? 'w-20' : 'w-64'",
+        )
+
+        self.assertGreater(len(parser.nav_link_attrs), 0)
+        for link_attrs in parser.nav_link_attrs:
+            static_classes = (link_attrs.get("class") or "").split()
+            self.assertNotIn("px-4", static_classes)
+            self.assertEqual(
+                link_attrs.get(":class"),
+                "railCollapsed ? 'justify-center px-0' : 'px-4'",
+            )
+
+        css_path = Path(settings.BASE_DIR) / "static" / "css" / "app.css"
+        css = css_path.read_text(encoding="utf-8")
+        utilities_idx = css.find("@layer utilities{")
+        base_idx = css.find("@layer base{")
+        collapsed_rule = "html.rail-collapsed .desktop-sidebar{width:5rem}"
+        collapsed_idx = css.find(collapsed_rule)
+
+        self.assertNotEqual(utilities_idx, -1)
+        self.assertNotEqual(collapsed_idx, -1)
+        self.assertGreater(collapsed_idx, utilities_idx)
+        if base_idx != -1 and base_idx < utilities_idx:
+            self.assertFalse(base_idx < collapsed_idx < utilities_idx)
+
+        self.assertIn("html.rail-collapsed .desktop-rail-toggle svg{rotate:180deg}", css)
+        self.assertNotIn("desktop-rail-toggle svg{transform:rotate(180deg)}", css)
+
     def test_shared_partials_render_accessible_markup(self) -> None:
         from django.template.loader import render_to_string
 

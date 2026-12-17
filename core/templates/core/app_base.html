@@ -188,7 +188,7 @@
 
     <!-- Desktop Collapsible Sidebar Rail -->
     <aside
-        class="desktop-sidebar hidden lg:flex flex-col sticky top-3.5 self-start min-h-[calc(100vh-1.75rem)] w-64 shrink-0 pl-4 py-4 pr-0 text-white relative transition-[width] duration-200"
+        class="desktop-sidebar hidden lg:flex flex-col sticky top-3.5 self-start min-h-[calc(100vh-1.75rem)] min-w-0 shrink-0 pl-4 py-4 pr-0 text-white transition-[width] duration-200"
         :class="railCollapsed ? 'w-20' : 'w-64'"
         aria-label="Sidebar"
     >
@@ -220,8 +220,8 @@
             {% with ns=request.resolver_match.namespace url=request.resolver_match.url_name %}
             {% if account.role == 'Requester' %}
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'requester' and url != 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'requester' and url != 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'requester:dashboard' %}"
                 title="My requests"
                 {% if ns == 'requester' and url != 'request_create' %} aria-current="page"{% endif %}
@@ -230,8 +230,8 @@
                 <span class="rail-label" x-show="!railCollapsed">My requests</span>
             </a>
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'request_create' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'requester:request_create' %}"
                 title="New request"
                 {% if url == 'request_create' %} aria-current="page"{% endif %}
@@ -241,8 +241,8 @@
             </a>
             {% elif account.role == 'Unit Secretary or Supervisor' %}
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'unit' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'unit' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'unit:dashboard' %}"
                 title="Overview"
                 {% if ns == 'unit' %} aria-current="page"{% endif %}
@@ -251,8 +251,8 @@
                 <span class="rail-label" x-show="!railCollapsed">Overview</span>
             </a>
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'crew:dashboard' %}"
                 title="Crew members"
                 {% if ns == 'crew' %} aria-current="page"{% endif %}
@@ -262,8 +262,8 @@
             </a>
             {% elif account.role == 'VPA' %}
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'vpa' and url == 'dashboard' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'vpa' and url == 'dashboard' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'vpa:dashboard' %}"
                 title="Overview"
                 {% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}
@@ -272,8 +272,8 @@
                 <span class="rail-label" x-show="!railCollapsed">Overview</span>
             </a>
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'approvals' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'approvals' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'vpa:approvals' %}"
                 title="Approvals"
                 {% if url == 'approvals' %} aria-current="page"{% endif %}
@@ -282,8 +282,8 @@
                 <span class="rail-label" x-show="!railCollapsed">Approvals</span>
             </a>
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'unit_register' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if url == 'unit_register' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'vpa:unit_register' %}"
                 title="Register a unit"
                 {% if url == 'unit_register' %} aria-current="page"{% endif %}
@@ -292,8 +292,8 @@
                 <span class="rail-label" x-show="!railCollapsed">Register a unit</span>
             </a>
             <a
-                class="flex items-center gap-3 h-12 px-4 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : ''"
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
                 href="{% url 'crew:dashboard' %}"
                 title="Crew members"
                 {% if ns == 'crew' %} aria-current="page"{% endif %}
@@ -309,8 +309,8 @@
 
         {% if previewing %}
         <a
-            class="flex items-center gap-2.5 mr-3.5 mb-3 px-3 py-2.5 rounded-xl border border-dashed border-white/50 text-sm font-bold text-white whitespace-nowrap hover:bg-white/10 hover:border-solid transition"
-            :class="railCollapsed ? 'justify-center px-0' : ''"
+            class="rail-switch-link flex items-center gap-2.5 mr-3.5 mb-3 py-2.5 rounded-xl border border-dashed border-white/50 text-sm font-bold text-white whitespace-nowrap hover:bg-white/10 hover:border-solid transition"
+            :class="railCollapsed ? 'justify-center px-0' : 'px-3'"
             href="{% url 'core:preview' %}"
             title="Switch role"
         >
@@ -323,8 +323,8 @@
         <div class="relative mr-3.5 border-t border-white/20 pt-3.5" @click.outside="accountMenuOpen = false">
             <button
                 type="button"
-                class="w-full flex items-center gap-3 p-1.5 rounded-xl text-left text-white hover:bg-white/10 transition cursor-pointer"
-                :class="railCollapsed ? 'justify-center' : ''"
+                class="rail-account-btn w-full flex items-center gap-3 py-1.5 rounded-xl text-left text-white hover:bg-white/10 transition cursor-pointer"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-1.5'"
                 @click="accountMenuOpen = !accountMenuOpen"
                 :aria-expanded="String(accountMenuOpen)"
                 aria-expanded="false"
