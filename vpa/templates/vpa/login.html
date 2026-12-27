@@ -4,7 +4,7 @@
 
 {% block content %}
 <h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">VPA log in</h2>
-<p class="mt-2 mb-6 text-base text-cpu-ink-2">Enter the 20-character VPA passcode.</p>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your Employee ID and passcode to access VPA oversight (IF-011).</p>
 
 <form
     method="post"
@@ -15,7 +15,23 @@
     :aria-busy="String(submitting)"
 >
     {% csrf_token %}
-    {% include "core/partials/passcode_field.html" with field_id="id_passcode" name="passcode" label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message hint="Exactly 20 characters." %}
+    <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
+        <label for="id_login_id" class="text-sm font-semibold text-cpu-ink">Employee ID</label>
+        <input
+            id="id_login_id"
+            name="login_id"
+            type="text"
+            maxlength="20"
+            autocomplete="username"
+            placeholder="e.g. VPA-001"
+            value="{{ form.login_id.value|default_if_none:'' }}"
+            class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
+            {% if error_message %} aria-invalid="true" aria-describedby="login-error"{% endif %}
+            required
+        >
+    </div>
+
+    {% include "core/partials/passcode_field.html" with field_id="id_passcode" name="passcode" label="Passcode" minlength=8 describedby=error_message|yesno:"login-error," invalid=error_message hint="At least 8 characters with letters, numbers, and a symbol." %}
 
     {% if error_message %}
     <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>

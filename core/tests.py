@@ -747,3 +747,738 @@ class FrontendShellAndPartialsPhase1Tests(TestCase):
         role_fn = lambda r: HttpResponse("ok")
         with self.assertRaises(ValueError):
             role_required()(role_fn)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PasscodeSecurityNFR014TC224Tests(TestCase):
+    """TC-224 / NFR-014: Unified dynamic passcode policy and 100% salted cryptographic hashing."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_legacy_fixed_length_constants_are_removed(self) -> None:
+        for legacy_name in (
+            "VPA_PASSCODE_LENGTH",
+            "REQUESTER_PASSCODE_LENGTH",
+            "UNIT_STAFF_PASSCODE_LENGTH",
+        ):
+            self.assertFalse(hasattr(settings, legacy_name), f"Legacy setting {legacy_name} must be removed.")
+
+    def test_validate_passcode_complexity_rules(self) -> None:
+        from core.auth import validate_passcode_complexity
+
+        invalid_cases = [
+            "Ab1!xyz",         # 7 chars (< 8)
+            "A" * 127 + "1!",  # 129 chars (> 128)
+            "12345678!",       # missing letter
+            "Abcdefgh!",       # missing digit
+            "Abcdef12",        # missing symbol
+            "Abcd 1234",       # space is not a symbol
+        ]
+        for candidate in invalid_cases:
+            with self.subTest(candidate=candidate):
+                self.assertTrue(validate_passcode_complexity(candidate))
+
+        valid_cases = [
+            "Abcd123!",        # 8 chars
+            "Abcdefg1234567!", # 15 chars
+            "Abcdefghij123456789!",  # 20 chars
+            "A" * 60 + "123!", # 64 chars
+        ]
+        for candidate in valid_cases:
+            with self.subTest(candidate=candidate):
+                self.assertEqual(validate_passcode_complexity(candidate), [])
+
+    def test_hash_passcode_is_salted_and_never_plaintext(self) -> None:
+        raw = "Campus#2026!Secure"
+        h1 = hash_passcode(raw)
+        h2 = hash_passcode(raw)
+        self.assertNotEqual(h1, h2)
+        self.assertNotIn(raw, h1)
+        self.assertTrue(h1.startswith(("pbkdf2_", "argon2")))
+
+        UserAccount.objects.create(
+            login_id="HASH-001",
+            given_name="Elena",
+            family_name="Santos",
+            passcode_hash=h1,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        for stored in UserAccount.objects.values_list("passcode_hash", flat=True):
+            self.assertNotEqual(stored, raw)
+            self.assertTrue(stored.startswith(("pbkdf2_", "argon2")))
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class LoginCooldownSecurityNFR017TC227Tests(TestCase):
+    """TC-227 / NFR-017: Exact 5-second per-account login cooldown across all 5 login endpoints."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Science")
+        self.vpa_pass = "Vpa#2026!Cd"
+        self.dir_pass = "Dir#2026!Cd"
+        self.sup_pass = "Sup#2026!Cd"
+        self.req_pass = "Req#2026!Cd"
+        self.req2_pass = "Req2#2026!Cd"
+
+        self.vpa = UserAccount.objects.create(
+            login_id="CD-VPA",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hash_passcode(self.vpa_pass),
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="CD-DIR",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hash_passcode(self.dir_pass),
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="CD-SUP",
+            given_name="Ramon",
+            family_name="Dela Cruz",
+            passcode_hash=hash_passcode(self.sup_pass),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Cooldown Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+        self.unlinked_staff = UserAccount.objects.create(
+            login_id="CD-NOUNIT",
+            given_name="No",
+            family_name="Unit",
+            passcode_hash=hash_passcode("NoUnit#2026!"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            unit=None,
+        )
+
+        self.requester = UserAccount.objects.create(
+            login_id="CD-REQ1",
+            given_name="Liza",
+            family_name="Mendoza",
+            passcode_hash=hash_passcode(self.req_pass),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.requester2 = UserAccount.objects.create(
+            login_id="CD-REQ2",
+            given_name="Carla",
+            family_name="Lim",
+            passcode_hash=hash_passcode(self.req2_pass),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_cooldown_enforced_across_all_five_login_portals_and_scoped_per_account(self) -> None:
+        from datetime import timedelta
+
+        base_time = datetime(2026, 12, 28, 9, 0, 0, tzinfo=MANILA_TZ)
+        portals = [
+            ("core:login", self.vpa, self.vpa_pass),
+            ("vpa:login", self.vpa, self.vpa_pass),
+            ("director:login", self.director, self.dir_pass),
+            ("unit:login", self.staff, self.sup_pass),
+            ("requester:login", self.requester, self.req_pass),
+        ]
+        for url_name, account, good_pass in portals:
+            with self.subTest(portal=url_name, login_id=account.login_id):
+                cache.clear()
+                self.client.logout()
+                with patch("core.auth.timezone.now", return_value=base_time):
+                    fail = self.client.post(
+                        reverse(url_name),
+                        data={"login_id": account.login_id, "passcode": "Wrong#Pass1"},
+                        secure=True,
+                    )
+                self.assertEqual(fail.status_code, 401)
+                self.assertEqual(fail.get("Retry-After"), "5")
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        user=account,
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                    ).exists()
+                )
+
+                # Blocked at +4.9s even with valid passcode
+                with patch("core.auth.timezone.now", return_value=base_time + timedelta(seconds=4.9)):
+                    blocked = self.client.post(
+                        reverse(url_name),
+                        data={"login_id": account.login_id, "passcode": good_pass},
+                        secure=True,
+                    )
+                self.assertEqual(blocked.status_code, 429)
+                self.assertTrue(blocked.has_header("Retry-After"))
+
+                # Succeeds at +5.0s
+                with patch("core.auth.timezone.now", return_value=base_time + timedelta(seconds=5.0)):
+                    ok = self.client.post(
+                        reverse(url_name),
+                        data={"login_id": account.login_id, "passcode": good_pass},
+                        secure=True,
+                    )
+                self.assertEqual(ok.status_code, 302)
+
+    def test_cross_portal_cooldown_and_per_account_isolation(self) -> None:
+        from datetime import timedelta
+
+        base_time = datetime(2026, 12, 28, 9, 10, 0, tzinfo=MANILA_TZ)
+        with patch("core.auth.timezone.now", return_value=base_time):
+            self.assertEqual(
+                self.client.post(
+                    reverse("requester:login"),
+                    data={"login_id": self.requester.login_id, "passcode": "Bad#Pass1"},
+                    secure=True,
+                ).status_code,
+                401,
+            )
+            # Requester 1 blocked on shared /login/
+            blocked = self.client.post(
+                reverse("core:login"),
+                data={"login_id": self.requester.login_id, "passcode": self.req_pass},
+                secure=True,
+            )
+            self.assertEqual(blocked.status_code, 429)
+
+            # Requester 2 on the same portal is unaffected
+            ok_other = self.client.post(
+                reverse("requester:login"),
+                data={"login_id": self.requester2.login_id, "passcode": self.req2_pass},
+                secure=True,
+            )
+            self.assertEqual(ok_other.status_code, 302)
+
+        # Unlinked unit staff blocked on shared /login/ too
+        self.client.logout()
+        with patch("core.auth.timezone.now", return_value=base_time + timedelta(seconds=10)):
+            no_unit = self.client.post(
+                reverse("core:login"),
+                data={"login_id": self.unlinked_staff.login_id, "passcode": "NoUnit#2026!"},
+                secure=True,
+            )
+        self.assertEqual(no_unit.status_code, 401)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.unlinked_staff,
+                action=AuditLogEntry.Action.DENIED_ACCESS,
+            ).exists()
+        )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RoleBasedAccessControlTC181Tests(TestCase):
+    """TC-181 / FR-046: 4-role isolated landing screens and navigation links."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.passcode = "Role#2026!Test"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="RBAC-VPA",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="RBAC-DIR",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="RBAC-SUP",
+            given_name="Ramon",
+            family_name="Dela Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS RBAC Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS intake form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+        self.requester = UserAccount.objects.create(
+            login_id="RBAC-REQ",
+            given_name="Liza",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_four_roles_land_on_designated_interfaces_with_isolated_nav(self) -> None:
+        cases = [
+            (
+                self.vpa,
+                reverse("vpa:dashboard"),
+                "IF-011",
+                (reverse("vpa:dashboard"), reverse("vpa:approvals"), reverse("vpa:unit_register")),
+                (reverse("unit:dashboard"), reverse("requester:dashboard"), reverse("crew:dashboard")),
+            ),
+            (
+                self.director,
+                reverse("director:dashboard"),
+                "IF-011",
+                (reverse("director:dashboard"), reverse("director:approvals")),
+                (reverse("vpa:unit_register"), reverse("unit:dashboard"), reverse("requester:dashboard"), reverse("crew:dashboard")),
+            ),
+            (
+                self.staff,
+                reverse("unit:dashboard"),
+                "IF-013",
+                (reverse("unit:dashboard"), reverse("crew:dashboard")),
+                (reverse("vpa:dashboard"), reverse("director:dashboard"), reverse("requester:dashboard")),
+            ),
+            (
+                self.requester,
+                reverse("requester:dashboard"),
+                "IF-012",
+                (reverse("requester:dashboard"), reverse("requester:request_create")),
+                (reverse("vpa:dashboard"), reverse("director:dashboard"), reverse("unit:dashboard"), reverse("crew:dashboard")),
+            ),
+        ]
+        for account, expected_url, expected_if, allowed_hrefs, forbidden_hrefs in cases:
+            with self.subTest(role=account.role):
+                self.client.logout()
+                login_resp = self.client.post(
+                    reverse("core:login"),
+                    data={"login_id": account.login_id, "passcode": self.passcode},
+                    secure=True,
+                )
+                self.assertEqual(login_resp.status_code, 302)
+                self.assertEqual(login_resp["Location"], expected_url)
+
+                page = self.client.get(expected_url, secure=True)
+                self.assertEqual(page.status_code, 200)
+                html = page.content.decode("utf-8")
+                self.assertIn(f'data-interface="{expected_if}"', html)
+                # Extract desktop side-nav block for strict link checks
+                nav_start = html.find('id="side-nav"')
+                nav_end = html.find("</nav>", nav_start)
+                nav_html = html[nav_start:nav_end]
+                for href in allowed_hrefs:
+                    self.assertIn(f'href="{href}"', nav_html)
+                for href in forbidden_hrefs:
+                    self.assertNotIn(f'href="{href}"', nav_html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RBACAndIDORSecurityNFR018TC228Tests(TestCase):
+    """TC-228 / NFR-018: 100% cross-role URL tampering and cross-requester/unit IDOR blocking + audit."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Education")
+        self.building = Building.objects.create(name="Main Hall")
+        self.passcode = "Sec#2026!RBAC"
+        hashed = hash_passcode(self.passcode)
+
+        self.vpa = UserAccount.objects.create(
+            login_id="SEC-VPA",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="SEC-DIR",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff_a = UserAccount.objects.create(
+            login_id="SEC-SUPA",
+            given_name="Ramon",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff_b = UserAccount.objects.create(
+            login_id="SEC-SUPB",
+            given_name="Nilo",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_a = Unit.objects.create(
+            name="Unit Alpha",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Alpha form.",
+            supervisor=self.staff_a,
+        )
+        self.unit_b = Unit.objects.create(
+            name="Unit Beta",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Beta form.",
+            supervisor=self.staff_b,
+        )
+        self.staff_a.unit = self.unit_a
+        self.staff_a.save(update_fields=["unit"])
+        self.staff_b.unit = self.unit_b
+        self.staff_b.save(update_fields=["unit"])
+
+        self.req_a = UserAccount.objects.create(
+            login_id="SEC-REQA",
+            given_name="Ana",
+            family_name="Lim",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.req_b = UserAccount.objects.create(
+            login_id="SEC-REQB",
+            given_name="Bea",
+            family_name="Tan",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr_b = ServiceRequest.objects.create(
+            request_number="SR-2026-00901",
+            details="Broken AC switch inside office.",
+            room_number="301",
+            requester=self.req_b,
+            office=self.office,
+            building=self.building,
+            unit=self.unit_b,
+            status=ServiceRequest.Status.ROUTED,
+        )
+        self.task_b = Task.objects.create(
+            description="Replace AC wall switch",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=datetime(2026, 12, 28, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 12, 29, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.PENDING,
+            request=self.sr_b,
+        )
+        self.crew_b = CrewMember.objects.create(
+            given_name="Pedro",
+            family_name="Gomez",
+            maintenance_level=2,
+            unit=self.unit_b,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        self.client.logout()
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def _assert_forbidden_and_audited(self, user: UserAccount, method: str, url: str) -> None:
+        before = AuditLogEntry.objects.filter(
+            user=user,
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+        ).count()
+        resp = self.client.post(url, secure=True) if method == "POST" else self.client.get(url, secure=True)
+        self.assertEqual(resp.status_code, 403, f"Expected 403 for {user.role} {method} {url}, got {resp.status_code}")
+        self.assertEqual(resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+        after = AuditLogEntry.objects.filter(
+            user=user,
+            action=AuditLogEntry.Action.DENIED_ACCESS,
+        ).count()
+        self.assertGreater(after, before, f"Expected Denied access audit log for {user.role} {method} {url}")
+
+    def test_cross_role_matrix_blocks_and_audits_all_unauthorized_routes(self) -> None:
+        matrix: list[tuple[UserAccount, list[tuple[str, str]]]] = [
+            (
+                self.req_a,
+                [
+                    ("GET", reverse("vpa:dashboard")),
+                    ("GET", reverse("director:dashboard")),
+                    ("GET", reverse("unit:dashboard")),
+                    ("GET", reverse("crew:dashboard")),
+                ],
+            ),
+            (
+                self.staff_a,
+                [
+                    ("GET", reverse("vpa:dashboard")),
+                    ("GET", reverse("director:dashboard")),
+                    ("GET", reverse("requester:dashboard")),
+                ],
+            ),
+            (
+                self.director,
+                [
+                    ("GET", reverse("vpa:dashboard")),
+                    ("GET", reverse("vpa:approvals")),
+                    ("GET", reverse("vpa:unit_register")),
+                    ("GET", reverse("unit:dashboard")),
+                    ("GET", reverse("requester:dashboard")),
+                    ("GET", reverse("crew:dashboard")),
+                ],
+            ),
+            (
+                self.vpa,
+                [
+                    ("GET", reverse("unit:dashboard")),
+                    ("GET", reverse("requester:dashboard")),
+                    ("GET", reverse("crew:dashboard")),
+                ],
+            ),
+        ]
+        for user, probes in matrix:
+            self._login(user)
+            for method, url in probes:
+                with self.subTest(role=user.role, method=method, url=url):
+                    self._assert_forbidden_and_audited(user, method, url)
+
+    def test_cross_requester_and_cross_unit_idor_blocked_and_audited(self) -> None:
+        # Cross-requester IDOR probes
+        self._login(self.req_a)
+        for method, url in (
+            ("GET", reverse("requester:request_detail", kwargs={"request_id": self.sr_b.request_id})),
+            ("POST", reverse("requester:task_confirm", kwargs={"request_id": self.sr_b.request_id})),
+            ("POST", reverse("requester:task_deny", kwargs={"request_id": self.sr_b.request_id})),
+        ):
+            with self.subTest(idor="cross_requester", method=method, url=url):
+                self._assert_forbidden_and_audited(self.req_a, method, url)
+
+        # Cross-unit IDOR probes
+        self._login(self.staff_a)
+        for method, url in (
+            ("GET", reverse("unit:task_convert", kwargs={"request_id": self.sr_b.request_id})),
+            ("GET", reverse("unit:task_reschedule", kwargs={"task_id": self.task_b.task_id})),
+            ("GET", reverse("crew:detail", kwargs={"crew_id": self.crew_b.crew_id})),
+        ):
+            with self.subTest(idor="cross_unit", method=method, url=url):
+                self._assert_forbidden_and_audited(self.staff_a, method, url)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PasscodeUpdateFR082TC217Tests(TestCase):
+    """TC-217 / FR-082: Self-service passcode update across all 4 authenticated roles."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.old_pass = "OldPass#2026!"
+        hashed = hash_passcode(self.old_pass)
+        self.vpa = UserAccount.objects.create(
+            login_id="PW-VPA",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="PW-DIR",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="PW-SUP",
+            given_name="Ramon",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="PW Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="PW form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+        self.requester = UserAccount.objects.create(
+            login_id="PW-REQ",
+            given_name="Liza",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_anonymous_user_redirected_to_login(self) -> None:
+        resp = self.client.get(reverse("core:passcode_change"), secure=True)
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("core:login"), resp["Location"])
+
+    def test_all_four_roles_can_rotate_passcode_with_session_rotation_and_audit(self) -> None:
+        for user in (self.vpa, self.director, self.staff, self.requester):
+            with self.subTest(role=user.role):
+                cache.clear()
+                self.client.logout()
+                self.assertEqual(
+                    self.client.post(
+                        reverse("core:login"),
+                        data={"login_id": user.login_id, "passcode": self.old_pass},
+                        secure=True,
+                    ).status_code,
+                    302,
+                )
+                old_hash = user.passcode_hash
+                session_before = self.client.session.session_key
+                new_pass = f"NewPass#{user.user_id}!"
+                resp = self.client.post(
+                    reverse("core:passcode_change"),
+                    data={
+                        "current_passcode": self.old_pass,
+                        "new_passcode": new_pass,
+                        "confirm_passcode": new_pass,
+                    },
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 302)
+                self.assertNotEqual(self.client.session.session_key, session_before)
+                # User stays logged in after rotation
+                self.assertEqual(self.client.get(reverse("core:passcode_change"), secure=True).status_code, 200)
+
+                user.refresh_from_db()
+                self.assertNotEqual(user.passcode_hash, old_hash)
+                self.assertNotIn(new_pass, user.passcode_hash)
+                self.assertTrue(
+                    AuditLogEntry.objects.filter(
+                        user=user,
+                        action=AuditLogEntry.Action.STATUS_CHANGE,
+                        new_value=f"Passcode rotated for {user.login_id}",
+                    ).exists()
+                )
+
+                # Old passcode no longer works, new passcode works
+                cache.clear()
+                self.client.logout()
+                self.assertEqual(
+                    self.client.post(
+                        reverse("core:login"),
+                        data={"login_id": user.login_id, "passcode": self.old_pass},
+                        secure=True,
+                    ).status_code,
+                    401,
+                )
+                cache.clear()
+                self.assertEqual(
+                    self.client.post(
+                        reverse("core:login"),
+                        data={"login_id": user.login_id, "passcode": new_pass},
+                        secure=True,
+                    ).status_code,
+                    302,
+                )
+
+    def test_invalid_passcode_update_lists_every_unmet_rule_and_preserves_hash(self) -> None:
+        self.client.post(
+            reverse("core:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.old_pass},
+            secure=True,
+        )
+        original_hash = self.requester.passcode_hash
+        resp = self.client.post(
+            reverse("core:passcode_change"),
+            data={
+                "current_passcode": "Wrong#Pass1",
+                "new_passcode": "short",
+                "confirm_passcode": "different",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 400)
+        html = resp.content.decode("utf-8")
+        self.assertIn("Current passcode is incorrect.", html)
+        self.assertIn("Must be at least 8 characters long.", html)
+        self.assertIn("Must contain at least one digit.", html)
+        self.assertIn("Must contain at least one symbol.", html)
+        self.assertIn("New passcode and confirmation do not match.", html)
+        self.requester.refresh_from_db()
+        self.assertEqual(self.requester.passcode_hash, original_hash)
+
+    def test_audit_write_failure_rolls_back_passcode_hash(self) -> None:
+        self.client.post(
+            reverse("core:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.old_pass},
+            secure=True,
+        )
+        original_hash = self.requester.passcode_hash
+        with patch("core.auth.record_audit_entry", side_effect=AuditWriteError("audit down")):
+            resp = self.client.post(
+                reverse("core:passcode_change"),
+                data={
+                    "current_passcode": self.old_pass,
+                    "new_passcode": "ValidNew#2026!",
+                    "confirm_passcode": "ValidNew#2026!",
+                },
+                secure=True,
+            )
+        self.assertEqual(resp.status_code, 500)
+        self.requester.refresh_from_db()
+        self.assertEqual(self.requester.passcode_hash, original_hash)

@@ -13,12 +13,13 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import UserAccount
+from core.models import Unit, UserAccount
 from core.responses import is_htmx, plain_text_response
 from vpa.forms import (
     EscalatedDeclineForm,
     RequesterRejectionForm,
     UnitRegistrationForm,
+    UnitUpdateForm,
     VPALoginForm,
 )
 from vpa.services import (
@@ -38,6 +39,8 @@ from vpa.services import (
     list_vpa_escalated_approvals,
     register_unit,
     reject_requester_registration,
+    set_unit_active_status,
+    update_unit,
 )
 
 
@@ -282,6 +285,141 @@ def unit_register_view(request: HttpRequest) -> HttpResponse:
     return redirect("vpa:dashboard")
 
 
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.VPA)
+def unit_edit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
+    """IF-011 / FR-049: Edit an existing Service Unit (VPA only)."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    unit = Unit.objects.select_related("supervisor", "secretary").filter(unit_id=unit_id).first()
+    if unit is None:
+        return plain_text_response("Service unit not found.", status=404, never_cache=True)
+
+    if request.method == "GET":
+        form = UnitUpdateForm(
+            unit_id=unit.unit_id,
+            initial={
+                "name": unit.name,
+                "supervision_group": unit.supervision_group,
+                "supervisor": unit.supervisor_id,
+                "secretary": unit.secretary_id,
+                "request_form_details": unit.request_form_details,
+                "is_active": unit.is_active,
+            },
+        )
+        response = render(
+            request,
+            "vpa/unit_edit.html",
+            {"interface_id": "IF-011", "user_account": user, "unit": unit, "form": form, "error_message": ""},
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = UnitUpdateForm(request.POST, unit_id=unit.unit_id)
+    if not form.is_valid():
+        status_code = 409 if form.error_code == "duplicate_unit" else 400
+        err_msg = UNIT_ALREADY_EXISTS_MESSAGE if form.error_code == "duplicate_unit" else INVALID_VALUES_MESSAGE
+        response = render(
+            request,
+            "vpa/unit_edit.html",
+            {"interface_id": "IF-011", "user_account": user, "unit": unit, "form": form, "error_message": err_msg},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated = update_unit(
+            vpa_user=user,
+            unit_id=unit.unit_id,
+            name=form.cleaned_data["name"],
+            supervision_group=form.cleaned_data["supervision_group"],
+            supervisor=form.cleaned_data["supervisor"],
+            secretary=form.cleaned_data.get("secretary"),
+            request_form_details=form.cleaned_data["request_form_details"],
+            is_active=bool(form.cleaned_data.get("is_active", False)),
+        )
+    except UnitRegistrationError as exc:
+        status_code = {"duplicate_unit": 409, "not_found": 404, "invalid_actor": 403}.get(exc.error_code, 400)
+        response = render(
+            request,
+            "vpa/unit_edit.html",
+            {"interface_id": "IF-011", "user_account": user, "unit": unit, "form": form, "error_message": exc.message},
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Updated unit {updated.name}.")
+    return redirect("vpa:dashboard")
+
+
+@require_POST
+@role_required(UserAccount.Role.VPA)
+def unit_toggle_active_view(request: HttpRequest, unit_id: int) -> HttpResponse:
+    """IF-011 / FR-049: Soft-deactivate or reactivate a Service Unit (VPA only, never hard-delete)."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    raw_active = (request.POST.get("is_active") or "").strip().lower()
+    target_active: bool | None
+    if raw_active in ("true", "1", "yes"):
+        target_active = True
+    elif raw_active in ("false", "0", "no"):
+        target_active = False
+    else:
+        target_active = None
+
+    try:
+        updated = set_unit_active_status(vpa_user=user, unit_id=unit_id, is_active=target_active)
+    except UnitRegistrationError as exc:
+        status_code = {"not_found": 404, "invalid_actor": 403}.get(exc.error_code, 400)
+        return plain_text_response(exc.message, status=status_code, never_cache=True)
+
+    state_label = "reactivated" if updated.is_active else "deactivated"
+    messages.success(request, f"Unit {updated.name} {state_label}.")
+    return redirect("vpa:dashboard")
+
+
+def _render_vpa_pending_requesters_partial(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    error_message: str = "",
+    section_error: str = "",
+    reject_error_user_id: int | None = None,
+    rejection_reason_value: str = "",
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
+    status: int = 200,
+) -> HttpResponse:
+    escalated_requests = list(list_vpa_escalated_approvals())
+    pending_requesters = list(list_pending_requesters())
+    surface = (request.POST.get("surface") or "approvals").strip()
+    response = render(
+        request,
+        "vpa/partials/_pending_requesters_section.html",
+        {
+            "interface_id": "IF-011",
+            "user_account": user,
+            "units": list(list_registered_units()),
+            "escalated_requests": escalated_requests,
+            "pending_requesters": pending_requesters,
+            "pending_approvals_count": len(escalated_requests),
+            "total_pending_approvals": len(escalated_requests) + len(pending_requesters),
+            "tally_mode": surface,
+            "error_message": error_message,
+            "section_error": section_error,
+            "reject_error_user_id": reject_error_user_id,
+            "rejection_reason_value": rejection_reason_value,
+            "oob_tally": True,
+            "oob_toast_message": oob_toast_message,
+            "oob_toast_level": oob_toast_level,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
 @require_POST
 @vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
@@ -292,8 +430,27 @@ def requester_approve_view(request: HttpRequest, user_id: int) -> HttpResponse:
         requester = approve_requester_registration(vpa_user=vpa_user, user_id=user_id)
     except RequesterApprovalError as exc:
         status_code = {"invalid_actor": 403, "not_found": 404, "invalid_state": 409}.get(exc.error_code, 500)
+        if is_htmx(request):
+            return _render_vpa_pending_requesters_partial(
+                request,
+                user=vpa_user,
+                section_error=exc.message,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
         return _render_vpa_approvals(request, user=vpa_user, error_message=exc.message, status=status_code)
-    messages.success(request, f"Approved requester {requester.login_id}.")
+
+    success_msg = f"Approved requester {requester.login_id}."
+    if is_htmx(request):
+        return _render_vpa_pending_requesters_partial(
+            request,
+            user=vpa_user,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")
 
 
@@ -305,6 +462,7 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
     form = RequesterRejectionForm(request.POST)
     form.is_valid()
+    raw_reason = request.POST.get("rejection_reason", "")
     try:
         requester = reject_requester_registration(
             vpa_user=vpa_user,
@@ -319,6 +477,28 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
             "not_found": 404,
             "invalid_state": 409,
         }.get(exc.error_code, 500)
+        if is_htmx(request):
+            return _render_vpa_pending_requesters_partial(
+                request,
+                user=vpa_user,
+                error_message=exc.message,
+                section_error=exc.message,
+                reject_error_user_id=user_id,
+                rejection_reason_value=raw_reason,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
         return _render_vpa_approvals(request, user=vpa_user, error_message=exc.message, status=status_code)
-    messages.success(request, f"Rejected requester {requester.login_id}.")
+
+    success_msg = f"Rejected requester {requester.login_id}."
+    if is_htmx(request):
+        return _render_vpa_pending_requesters_partial(
+            request,
+            user=vpa_user,
+            oob_toast_message=success_msg,
+            oob_toast_level="warning",
+            status=200,
+        )
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")

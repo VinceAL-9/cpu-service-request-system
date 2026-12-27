@@ -144,6 +144,10 @@
                     <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                     <span>Overview</span>
                 </a>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'director' and url == 'approvals' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'director:approvals' %}"{% if ns == 'director' and url == 'approvals' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <span>Approvals</span>
+                </a>
                 {% elif account.role == 'VPA' %}
                 <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'vpa' and url == 'dashboard' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'vpa:dashboard' %}"{% if ns == 'vpa' and url == 'dashboard' %} aria-current="page"{% endif %}>
                     <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -156,10 +160,6 @@
                 <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if url == 'unit_register' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'vpa:unit_register' %}"{% if url == 'unit_register' %} aria-current="page"{% endif %}>
                     <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M12 11v6M9 14h6"/></svg>
                     <span>Register a unit</span>
-                </a>
-                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'crew' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'crew:dashboard' %}"{% if ns == 'crew' %} aria-current="page"{% endif %}>
-                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
-                    <span>Crew members</span>
                 </a>
                 {% endif %}
                 {% endwith %}
@@ -181,6 +181,7 @@
                             <p class="truncate text-xs text-white/75">{{ account.login_id }} · {{ account.role }}</p>
                         </div>
                     </div>
+                    <a class="flex w-full items-center justify-center min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white transition" href="{% url 'core:passcode_change' %}">Update passcode</a>
                     <form method="post" action="{% url 'core:logout' %}">
                         {% csrf_token %}
                         <button class="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-red-500/20 text-sm font-semibold text-white transition cursor-pointer" type="submit">Log Out</button>
@@ -276,6 +277,16 @@
                 <svg class="w-5 h-5 shrink-0 {% if ns == 'director' and url == 'dashboard' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                 <span class="rail-label" x-show="!railCollapsed">Overview</span>
             </a>
+            <a
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'director' and url == 'approvals' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
+                href="{% url 'director:approvals' %}"
+                title="Approvals"
+                {% if ns == 'director' and url == 'approvals' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'director' and url == 'approvals' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Approvals</span>
+            </a>
             {% elif account.role == 'VPA' %}
             <a
                 class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'vpa' and url == 'dashboard' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
@@ -306,16 +317,6 @@
             >
                 <svg class="w-5 h-5 shrink-0 {% if url == 'unit_register' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M12 11v6M9 14h6"/></svg>
                 <span class="rail-label" x-show="!railCollapsed">Register a unit</span>
-            </a>
-            <a
-                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'crew' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
-                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
-                href="{% url 'crew:dashboard' %}"
-                title="Crew members"
-                {% if ns == 'crew' %} aria-current="page"{% endif %}
-            >
-                <svg class="w-5 h-5 shrink-0 {% if ns == 'crew' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>
-                <span class="rail-label" x-show="!railCollapsed">Crew members</span>
             </a>
             {% endif %}
             {% endwith %}
@@ -363,7 +364,8 @@
                 class="absolute left-0 bottom-[calc(100%+8px)] w-56 p-1.5 rounded-2xl bg-white/95 backdrop-blur-xl border border-white shadow-xl text-cpu-ink z-40"
             >
                 <p class="px-3 py-2 text-xs font-semibold text-cpu-muted border-b border-cpu-ink/10">{{ account.role }}</p>
-                <form method="post" action="{% url 'core:logout' %}" class="mt-1">
+                <a class="mt-1 w-full flex items-center min-h-[44px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'core:passcode_change' %}">Update passcode</a>
+                <form method="post" action="{% url 'core:logout' %}" class="mt-0.5">
                     {% csrf_token %}
                     <button class="w-full flex items-center min-h-[44px] px-3 rounded-xl text-sm font-semibold text-st-red hover:bg-red-50 transition cursor-pointer" type="submit">Log Out</button>
                 </form>

@@ -9,7 +9,7 @@
 
 {% block content %}
 <h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Unit staff log in</h2>
-<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your Supervisor ID and 15-character passcode.</p>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your Employee ID and passcode.</p>
 
 <form
     method="post"
@@ -22,7 +22,7 @@
 >
     {% csrf_token %}
     <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
-        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">Supervisor ID</label>
+        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">Employee ID</label>
         <input
             id="{{ form.login_id.id_for_label }}"
             name="{{ form.login_id.html_name }}"
@@ -36,7 +36,7 @@
         >
     </div>
 
-    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="15-character passcode" maxlength=15 describedby=error_message|yesno:"login-error," invalid=error_message hint="Exactly 15 characters." %}
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" minlength=8 describedby=error_message|yesno:"login-error," invalid=error_message hint="At least 8 characters with letters, numbers, and a symbol." %}
 
     {% if error_message %}
     <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>

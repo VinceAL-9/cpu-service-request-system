@@ -7,7 +7,7 @@
 
 {% block content %}
 <h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Register for an account</h2>
-<p class="mt-2 mb-6 text-base text-cpu-ink-2">For deans, department heads and faculty. Your account stays pending until the Office of the VPA approves it. Student registrations are not accepted.</p>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">For deans, department heads and faculty. Your account stays pending until the Unit Director or VPA approves it. Student registrations are not accepted.</p>
 
 {% if error_message %}
 <p class="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
@@ -23,37 +23,54 @@
     :aria-busy="String(submitting)"
 >
     {% csrf_token %}
+    <div class="field"{% if form.login_id.errors %} data-invalid="true"{% endif %}>
+        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.login_id.label }}</label>
+        <input
+            id="{{ form.login_id.id_for_label }}"
+            name="{{ form.login_id.html_name }}"
+            type="text"
+            maxlength="20"
+            autocomplete="username"
+            placeholder="e.g. 2024-00123"
+            value="{{ form.login_id.value|default_if_none:'' }}"
+            class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
+            {% if form.login_id.errors %} aria-invalid="true" aria-describedby="login_id_error"{% endif %}
+            required
+        >
+        {% if form.login_id.errors %}<p id="login_id_error" class="field-error" role="alert">{{ form.login_id.errors.0 }}</p>{% endif %}
+    </div>
+
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div class="field"{% if form.login_id.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.login_id.label }}</label>
+        <div class="field"{% if form.given_name.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.given_name.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.given_name.label }}</label>
             <input
-                id="{{ form.login_id.id_for_label }}"
-                name="{{ form.login_id.html_name }}"
+                id="{{ form.given_name.id_for_label }}"
+                name="{{ form.given_name.html_name }}"
                 type="text"
-                maxlength="20"
-                autocomplete="username"
-                value="{{ form.login_id.value|default_if_none:'' }}"
+                maxlength="50"
+                autocomplete="given-name"
+                value="{{ form.given_name.value|default_if_none:'' }}"
                 class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
-                {% if form.login_id.errors %} aria-invalid="true" aria-describedby="login_id_error"{% endif %}
+                {% if form.given_name.errors %} aria-invalid="true" aria-describedby="given_name_error"{% endif %}
                 required
             >
-            {% if form.login_id.errors %}<p id="login_id_error" class="field-error" role="alert">{{ form.login_id.errors.0 }}</p>{% endif %}
+            {% if form.given_name.errors %}<p id="given_name_error" class="field-error" role="alert">{{ form.given_name.errors.0 }}</p>{% endif %}
         </div>
 
-        <div class="field"{% if form.full_name.errors %} data-invalid="true"{% endif %}>
-            <label for="{{ form.full_name.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.full_name.label }}</label>
+        <div class="field"{% if form.family_name.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.family_name.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.family_name.label }}</label>
             <input
-                id="{{ form.full_name.id_for_label }}"
-                name="{{ form.full_name.html_name }}"
+                id="{{ form.family_name.id_for_label }}"
+                name="{{ form.family_name.html_name }}"
                 type="text"
-                maxlength="100"
-                autocomplete="name"
-                value="{{ form.full_name.value|default_if_none:'' }}"
+                maxlength="50"
+                autocomplete="family-name"
+                value="{{ form.family_name.value|default_if_none:'' }}"
                 class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
-                {% if form.full_name.errors %} aria-invalid="true" aria-describedby="full_name_error"{% endif %}
+                {% if form.family_name.errors %} aria-invalid="true" aria-describedby="family_name_error"{% endif %}
                 required
             >
-            {% if form.full_name.errors %}<p id="full_name_error" class="field-error" role="alert">{{ form.full_name.errors.0 }}</p>{% endif %}
+            {% if form.family_name.errors %}<p id="family_name_error" class="field-error" role="alert">{{ form.family_name.errors.0 }}</p>{% endif %}
         </div>
     </div>
 
@@ -77,13 +94,17 @@
         <div class="field"{% if form.office.errors %} data-invalid="true"{% endif %}>
             <label for="{{ form.office.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.office.label }}</label>
             {{ form.office }}
-            {% if form.office.errors %}<p class="field-error" role="alert">{{ form.office.errors.0 }}</p>{% endif %}
+            {% if form.office.errors %}<p id="office_error" class="field-error" role="alert">{{ form.office.errors.0 }}</p>{% endif %}
         </div>
     </div>
 
     <div{% if form.passcode.errors %} data-invalid="true"{% endif %}>
-        {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label=form.passcode.label minlength=15 maxlength=15 autocomplete="new-password" invalid=form.passcode.errors hint="Exactly 15 characters. It is stored as a secure hash, never as plain text." %}
-        {% if form.passcode.errors %}<p class="mt-1.5 field-error" role="alert">{{ form.passcode.errors.0 }}</p>{% endif %}
+        {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label=form.passcode.label minlength=8 autocomplete="new-password" describedby=form.passcode.errors|yesno:"passcode_error," invalid=form.passcode.errors hint="At least 8 characters with letters, numbers, and a symbol. Stored as a salted cryptographic hash." %}
+        {% if form.passcode.errors %}
+        <ul id="passcode_error" class="mt-1.5 list-disc list-inside space-y-0.5 field-error" role="alert">
+            {% for err in form.passcode.errors %}<li>{{ err }}</li>{% endfor %}
+        </ul>
+        {% endif %}
     </div>
 
     <div
@@ -98,7 +119,7 @@
             <span>{{ form.privacy_consent.label }}</span>
         </label>
         {% if form.privacy_consent.errors %}
-        <p class="mt-2 field-error" role="alert">{{ form.privacy_consent.errors.0 }}</p>
+        <p id="privacy_consent_error" class="mt-2 field-error" role="alert">{{ form.privacy_consent.errors.0 }}</p>
         {% endif %}
     </div>
 

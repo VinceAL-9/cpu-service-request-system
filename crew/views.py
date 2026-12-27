@@ -171,9 +171,9 @@ def _roster_pagination_context(
 
 @require_GET
 @vary_on_headers("HX-Request")
-@role_required(UserAccount.Role.UNIT_STAFF, UserAccount.Role.VPA)
+@role_required(UserAccount.Role.UNIT_STAFF)
 def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """List bounded crew roster records visible to the authenticated Unit staff or VPA."""
+    """List bounded crew roster records visible to the authenticated Unit staff."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     template_name = "crew/partials/_roster_region.html" if is_htmx(request) else "crew/roster.html"
     form = CrewFilterForm(request.GET)
@@ -224,7 +224,7 @@ def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_GET
-@role_required(UserAccount.Role.UNIT_STAFF, UserAccount.Role.VPA)
+@role_required(UserAccount.Role.UNIT_STAFF)
 def crew_detail_view(request: HttpRequest, crew_id: int) -> HttpResponse:
     """Inspect a single crew member with unit-level ownership enforcement."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]

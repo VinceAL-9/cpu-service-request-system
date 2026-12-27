@@ -287,7 +287,7 @@ def authenticate_account_with_cooldown(
             label=label,
         )
 
-    if require_unit and user.unit_id is None:
+    if (require_unit or user.role == UserAccount.Role.UNIT_STAFF) and user.unit_id is None:
         return _failed_auth_result(
             user=user,
             account_key=account_key,
@@ -366,14 +366,15 @@ def change_user_passcode(
     confirm_passcode: str,
 ) -> tuple[bool, list[str]]:
     """Update an authenticated user's passcode with NFR-014 checks, session rotation, and audit logging (FR-082)."""
+    errors: list[str] = []
     if not verify_passcode(current_passcode, user.passcode_hash):
-        return False, ["Current passcode is incorrect."]
+        errors.append("Current passcode is incorrect.")
 
-    complexity_errors = validate_passcode_complexity(new_passcode)
+    errors.extend(validate_passcode_complexity(new_passcode))
     if new_passcode != confirm_passcode:
-        complexity_errors.append("New passcode and confirmation do not match.")
-    if complexity_errors:
-        return False, complexity_errors
+        errors.append("New passcode and confirmation do not match.")
+    if errors:
+        return False, errors
 
     new_hash = hash_passcode(new_passcode)
     try:
@@ -392,9 +393,11 @@ def change_user_passcode(
             )
     except (AuditWriteError, DatabaseError):
         logger.exception("Passcode update failed", extra={"user_id": user.user_id})
+        user.refresh_from_db(fields=["passcode_hash"])
         return False, ["Passcode could not be updated. Try again."]
 
     request.session.cycle_key()
+    request.session[SESSION_USER_ID_KEY] = user.user_id
     return True, []
 
 

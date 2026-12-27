@@ -38,7 +38,8 @@
                         <th scope="col" class="py-2.5 px-4">Supervisor</th>
                         <th scope="col" class="py-2.5 px-4">Secretary</th>
                         <th scope="col" class="py-2.5 px-4">Group</th>
-                        <th scope="col" class="py-2.5 pl-4 text-right">View</th>
+                        <th scope="col" class="py-2.5 px-4">Status</th>
+                        <th scope="col" class="py-2.5 pl-4 text-right">Actions</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-cpu-ink/10 text-sm">
@@ -51,8 +52,25 @@
                         <td class="py-3.5 px-4 align-top text-cpu-ink-2">{{ unit.supervisor.full_name }}</td>
                         <td class="py-3.5 px-4 align-top text-cpu-muted">{% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</td>
                         <td class="py-3.5 px-4 align-top text-cpu-muted whitespace-nowrap">{{ unit.supervision_group }}</td>
+                        <td class="py-3.5 px-4 align-top whitespace-nowrap">
+                            {% if unit.is_active %}
+                            <span class="inline-flex items-center rounded-full bg-green-50 px-2.5 py-0.5 text-xs font-bold text-st-green">Active</span>
+                            {% else %}
+                            <span class="inline-flex items-center rounded-full bg-cpu-ink/10 px-2.5 py-0.5 text-xs font-bold text-cpu-muted">Inactive</span>
+                            {% endif %}
+                        </td>
                         <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
-                            <a class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-cpu-navy/35 px-4 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+                            <div class="inline-flex items-center justify-end gap-2">
+                                <a class="inline-flex min-h-[38px] items-center justify-center rounded-full border border-cpu-ink/20 px-3 text-xs font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:unit_edit' unit.unit_id %}">Edit</a>
+                                <form class="inline-flex m-0" method="post" action="{% url 'vpa:unit_toggle_active' unit.unit_id %}">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="is_active" value="{% if unit.is_active %}false{% else %}true{% endif %}">
+                                    <button type="submit" class="inline-flex min-h-[38px] items-center justify-center rounded-full border px-3 text-xs font-bold transition cursor-pointer {% if unit.is_active %}border-st-red/40 text-st-red hover:bg-red-50{% else %}border-cpu-navy/40 text-cpu-navy hover:bg-blue-50{% endif %}">
+                                        {% if unit.is_active %}Deactivate{% else %}Reactivate{% endif %}
+                                    </button>
+                                </form>
+                                <a class="inline-flex min-h-[38px] items-center justify-center rounded-full border border-cpu-navy/35 px-3 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+                            </div>
                         </td>
                     </tr>
                     {% endfor %}
@@ -68,8 +86,11 @@
                     <span class="text-xs font-semibold text-cpu-muted shrink-0">{{ unit.supervision_group }}</span>
                 </div>
                 <p class="text-xs text-cpu-muted">Unit {{ unit.unit_id }} · {{ unit.request_form_details }}</p>
-                <p class="text-xs text-cpu-ink-2">Supervisor: {{ unit.supervisor.full_name }} · Secretary: {% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %}</p>
-                <a class="inline-flex w-full min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white text-sm font-bold text-cpu-navy" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+                <p class="text-xs text-cpu-ink-2">Supervisor: {{ unit.supervisor.full_name }} · Secretary: {% if unit.secretary %}{{ unit.secretary.full_name }}{% else %}None{% endif %} · {% if unit.is_active %}Active{% else %}Inactive{% endif %}</p>
+                <div class="grid grid-cols-2 gap-2">
+                    <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white text-sm font-bold text-cpu-ink" href="{% url 'vpa:unit_edit' unit.unit_id %}">Edit</a>
+                    <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white text-sm font-bold text-cpu-navy" href="{% url 'vpa:unit_view' unit.unit_id %}">Unit view</a>
+                </div>
             </article>
             {% endfor %}
         </div>
@@ -84,29 +105,15 @@
 
     <section class="lg:col-span-4 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" id="held-requests" aria-labelledby="held-requests-heading">
         <div>
-            <h2 id="held-requests-heading" class="text-lg font-bold text-cpu-ink">Held requests</h2>
-            <p class="text-sm text-cpu-muted mt-0.5">No registered unit handles their job type yet.</p>
+            <h2 id="held-requests-heading" class="text-lg font-bold text-cpu-ink">Escalations overview</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Requests escalated for VPA review appear on the Approvals screen.</p>
         </div>
 
-        {% if held_requests %}
-        <div class="space-y-3">
-            {% for req in held_requests %}
-            <article class="rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3.5 space-y-1.5">
-                <div class="flex items-center justify-between gap-2">
-                    <span class="text-sm font-bold text-cpu-ink">{{ req.request_number }}</span>
-                    {% include "core/partials/_status_badge.html" with status=req.status %}
-                </div>
-                <p class="text-xs font-semibold text-cpu-ink-2">{{ req.job_type }}, {{ req.work_category }}</p>
-                <p class="text-xs text-cpu-muted">{{ req.building.name }}</p>
-            </article>
-            {% endfor %}
+        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-5 space-y-2">
+            <strong class="text-sm font-bold text-cpu-ink">{{ escalated_requests|length }} escalated request{{ escalated_requests|length|pluralize }}</strong>
+            <p class="text-sm text-cpu-muted">Unit Director triage routes new submissions before unit assignment.</p>
+            <a class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white px-4 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'vpa:approvals' %}">Open approvals</a>
         </div>
-        {% else %}
-        <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-5 space-y-1">
-            <strong class="text-sm font-bold text-cpu-ink">No held requests</strong>
-            <p class="text-sm text-cpu-muted">Requests that need a unit show up here.</p>
-        </div>
-        {% endif %}
     </section>
 </div>
 {% endblock %}

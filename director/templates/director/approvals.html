@@ -1,0 +1,20 @@
+{% extends "director/base.html" %}
+
+{% block title %}Approvals — Unit Director IF-011{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'director:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Approvals{% endblock %}
+{% block subheading %}<p>Review escalated requests and pending requester registrations awaiting Unit Director decision.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'director:dashboard' %}">Back to overview</a>
+{% endblock %}
+
+{% block content %}
+{% if error_message %}
+<p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+{% endif %}
+
+<div class="space-y-6">
+    {% include "core/partials/_escalated_tasks_section.html" %}
+    {% include "core/partials/_pending_requesters_section.html" with approve_url_name="director:requester_approve" reject_url_name="director:requester_reject" include_vpa_tally=False %}
+</div>
+{% endblock %}

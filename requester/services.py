@@ -201,6 +201,12 @@ def register_requester(
     if UserAccount.objects.filter(login_id__iexact=normalized_login_id).exists():
         raise RequesterRegistrationError("duplicate_employee_id", DUPLICATE_EMPLOYEE_ID_MESSAGE)
 
+    if not privacy_consent:
+        raise RequesterRegistrationError(
+            "consent_required",
+            "You must consent to data processing under RA 10173 before registering.",
+        )
+
     passcode_hash = hash_passcode(passcode)
 
     try:

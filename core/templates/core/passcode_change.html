@@ -1,0 +1,47 @@
+{% extends "core/app_base.html" %}
+
+{% block title %}Update Passcode — SRD Service Request Desk{% endblock %}
+{% block heading %}Update passcode{% endblock %}
+{% block subheading %}<p>Rotate your account passcode. New passcodes must be at least 8 characters and include a letter, a digit, and a symbol.</p>{% endblock %}
+
+{% block content %}
+<div class="max-w-xl">
+    <form
+        method="post"
+        action="{% url 'core:passcode_change' %}"
+        novalidate
+        class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        x-data="{ submitting: false }"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
+        {% csrf_token %}
+
+        {% if errors %}
+        <div class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-st-red" role="alert" id="passcode-change-errors">
+            <p class="font-bold">Please fix the following:</p>
+            <ul class="mt-1 list-disc list-inside space-y-0.5">
+                {% for err in errors %}<li>{{ err }}</li>{% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        {% include "core/partials/passcode_field.html" with field_id="id_current_passcode" name="current_passcode" label="Current passcode" autocomplete="current-password" describedby=errors|yesno:"passcode-change-errors," invalid=errors %}
+
+        {% include "core/partials/passcode_field.html" with field_id="id_new_passcode" name="new_passcode" label="New passcode" minlength=8 autocomplete="new-password" describedby=errors|yesno:"passcode-change-errors," invalid=errors hint="At least 8 characters with letters, numbers, and a symbol." %}
+
+        {% include "core/partials/passcode_field.html" with field_id="id_confirm_passcode" name="confirm_passcode" label="Confirm new passcode" minlength=8 autocomplete="new-password" describedby=errors|yesno:"passcode-change-errors," invalid=errors %}
+
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'core:home' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                <span x-text="submitting ? 'Updating…' : 'Update passcode'">Update passcode</span>
+            </button>
+        </div>
+    </form>
+</div>
+{% endblock %}

@@ -4,7 +4,7 @@
 
 {% block content %}
 <h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Log in</h2>
-<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your faculty ID and 15-character passcode.</p>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your Employee ID and passcode.</p>
 
 <form
     method="post"
@@ -17,7 +17,7 @@
 >
     {% csrf_token %}
     <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
-        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">{{ form.login_id.label }}</label>
+        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">Employee ID</label>
         <input
             id="{{ form.login_id.id_for_label }}"
             name="{{ form.login_id.html_name }}"
@@ -32,7 +32,7 @@
         >
     </div>
 
-    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" maxlength=15 describedby=error_message|yesno:"login-error," invalid=error_message hint="Exactly 15 characters." %}
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" minlength=8 describedby=error_message|yesno:"login-error," invalid=error_message hint="At least 8 characters with letters, numbers, and a symbol." %}
 
     {% if error_message %}
     <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
@@ -52,7 +52,7 @@
 </form>
 
 <div class="mt-7 pt-5 border-t border-cpu-ink/15 flex flex-col gap-3 text-sm text-cpu-ink-2">
-    <p>New faculty member? <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'requester:register' %}">Register for an account</a></p>
+    <p>New faculty or staff? <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'requester:register' %}">Register for an account</a></p>
     <p><a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'core:login' %}">Other account types</a></p>
 </div>
 {% endblock %}

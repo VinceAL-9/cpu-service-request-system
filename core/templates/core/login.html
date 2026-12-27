@@ -4,7 +4,7 @@
 
 {% block content %}
 <h2 id="auth-heading" class="text-3xl font-extrabold tracking-tight text-cpu-ink">Log in</h2>
-<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use the ID number and passcode from your account.</p>
+<p class="mt-2 mb-6 text-base text-cpu-ink-2">Use your Employee ID and passcode from your account.</p>
 
 <form
     method="post"
@@ -15,8 +15,8 @@
     :aria-busy="String(submitting)"
 >
     {% csrf_token %}
-    <div class="field" {% if error_message %} data-invalid="true" {% endif %}>
-        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">ID number</label>
+    <div class="field"{% if error_message %} data-invalid="true"{% endif %}>
+        <label for="{{ form.login_id.id_for_label }}" class="text-sm font-semibold text-cpu-ink">Employee ID</label>
         <input
             id="{{ form.login_id.id_for_label }}"
             name="{{ form.login_id.html_name }}"
@@ -26,12 +26,12 @@
             placeholder="e.g. 2019-00418"
             value="{{ form.login_id.value|default_if_none:'' }}"
             class="w-full min-h-[48px] rounded-xl border border-cpu-ink/20 bg-white px-4 text-base text-cpu-ink placeholder:text-cpu-placeholder transition focus:border-cpu-navy focus:outline-none"
-            {% if error_message %} aria-invalid="true" aria-describedby="login-error" {% endif %}
+            {% if error_message %} aria-invalid="true" aria-describedby="login-error"{% endif %}
             required
         >
     </div>
 
-    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" maxlength=20 describedby=error_message|yesno:"login-error," invalid=error_message hint="15 characters for Requester or Unit staff; 20 characters for VPA." %}
+    {% include "core/partials/passcode_field.html" with field_id=form.passcode.id_for_label name=form.passcode.html_name label="Passcode" minlength=8 describedby=error_message|yesno:"login-error," invalid=error_message hint="At least 8 characters with letters, numbers, and a symbol." %}
 
     {% if error_message %}
     <p id="login-error" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
@@ -51,8 +51,7 @@
 </form>
 
 <div class="mt-7 pt-5 border-t border-cpu-ink/15 flex flex-col gap-3 text-sm text-cpu-ink-2">
-    <p>New faculty member? <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'requester:register' %}">Register for an account</a></p>
-    <p><a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'unit:login' %}">Unit staff log in</a></p>
-    <p class="text-cpu-muted">Or use the <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'requester:login' %}">requester</a> or <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'vpa:login' %}">VPA</a> log-in page.</p>
+    <p>New faculty or staff? <a class="font-bold text-cpu-navy underline decoration-cpu-navy/35 hover:decoration-cpu-navy" href="{% url 'requester:register' %}">Register for an account</a></p>
+    <p class="text-cpu-muted">Role portals: <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'requester:login' %}">Requester</a> · <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'unit:login' %}">Unit staff</a> · <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'director:login' %}">Unit Director</a> · <a class="font-semibold text-cpu-ink-2 underline" href="{% url 'vpa:login' %}">VPA</a></p>
 </div>
 {% endblock %}

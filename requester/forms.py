@@ -177,6 +177,14 @@ class RequesterRegistrationForm(forms.Form):
             raise ValidationError(STUDENT_EXCLUDED_MESSAGE, code="student_excluded")
         return affiliation
 
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean() or {}
+        for field_name in ("office", "privacy_consent"):
+            if field_name in self.errors and field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"{field_name}_error"
+        return cleaned_data
+
 
 class ServiceRequestForm(forms.Form):
     """Validate requester New Request submission for Director triage (FR-058, FR-059, no unit field)."""

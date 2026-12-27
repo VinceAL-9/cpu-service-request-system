@@ -9,8 +9,17 @@ from django.db.models import Avg, Count, QuerySet
 from django.utils import timezone
 
 from core.approvals import (
+    APPROVAL_NOT_SAVED_MESSAGE,
+    REJECTION_NOT_SAVED_MESSAGE,
+    REJECTION_REASON_MAX_LENGTH,
+    REJECTION_REASON_REQUIRED_MESSAGE,
+    REJECTION_REASON_TOO_LONG_MESSAGE,
+    RequesterApprovalError,
+    RequesterRejectionError,
+    approve_pending_requester,
     list_escalated_requests_for_level,
     list_pending_requester_registrations,
+    reject_pending_requester,
 )
 from core.auth import (
     AuthResult,
@@ -34,11 +43,6 @@ UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH = 2000
 
 UNIT_ALREADY_EXISTS_MESSAGE = "Unit Already Exists"
 INVALID_VALUES_MESSAGE = "Invalid Values"
-APPROVAL_NOT_SAVED_MESSAGE = "Approval not saved. Try again."
-REJECTION_REASON_MAX_LENGTH = 300
-REJECTION_REASON_REQUIRED_MESSAGE = "Please enter a rejection reason."
-REJECTION_REASON_TOO_LONG_MESSAGE = "Rejection reason must be at most 300 characters."
-REJECTION_NOT_SAVED_MESSAGE = "Rejection not saved. Try again."
 DECLINE_REASON_MAX_LENGTH = 500
 DECLINE_REASON_REQUIRED_MESSAGE = "Please enter a decline reason."
 DECLINE_REASON_TOO_LONG_MESSAGE = "Decline reason must be at most 500 characters."
@@ -49,24 +53,6 @@ VPAAuthResult = AuthResult
 
 class UnitRegistrationError(Exception):
     """Domain validation error raised when unit management fails (FR-049)."""
-
-    def __init__(self, error_code: str, message: str) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
-
-
-class RequesterApprovalError(Exception):
-    """Domain or persistence error raised when approving a pending requester fails (FR-053)."""
-
-    def __init__(self, error_code: str, message: str) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
-
-
-class RequesterRejectionError(Exception):
-    """Domain or persistence error raised when rejecting a pending requester fails (FR-054)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -189,6 +175,131 @@ def register_unit(
         raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE) from exc
     except DatabaseError as exc:
         logger.exception("Failed to register unit", extra={"vpa_user_id": vpa_user.user_id})
+        raise UnitRegistrationError("save_failed", INVALID_VALUES_MESSAGE) from exc
+
+    return unit
+
+
+def update_unit(
+    *,
+    vpa_user: UserAccount,
+    unit_id: int,
+    name: str,
+    supervisor: UserAccount,
+    secretary: UserAccount | None = None,
+    supervision_group: str = Unit.SupervisionGroup.UNDER_DIRECTOR,
+    request_form_details: str,
+    is_active: bool = True,
+) -> Unit:
+    """Update a Service Unit without hard deletion and write a Unit management audit entry (FR-049)."""
+    if vpa_user.role != UserAccount.Role.VPA:
+        raise UnitRegistrationError("invalid_actor", "Only VPA accounts may update service units.")
+
+    normalized_name = (name or "").strip()
+    normalized_details = (request_form_details or "").strip()
+    if (
+        not normalized_name
+        or len(normalized_name) > UNIT_NAME_MAX_LENGTH
+        or not normalized_details
+        or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH
+        or supervision_group not in Unit.SupervisionGroup.values
+        or supervisor is None
+        or supervisor.role != UserAccount.Role.UNIT_STAFF
+        or not supervisor.is_active
+        or supervisor.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if secretary is not None and (
+        secretary.role != UserAccount.Role.UNIT_STAFF
+        or not secretary.is_active
+        or secretary.account_status != UserAccount.AccountStatus.ACTIVE
+    ):
+        raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
+
+    if Unit.objects.filter(name__iexact=normalized_name).exclude(unit_id=unit_id).exists():
+        raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            unit = Unit.objects.select_for_update().filter(unit_id=unit_id).first()
+            if unit is None:
+                raise UnitRegistrationError("not_found", "Service unit not found.")
+            old_value = f"{unit.name} ({unit.supervision_group}, active={unit.is_active})"
+            unit.name = normalized_name
+            unit.supervision_group = supervision_group
+            unit.supervisor = supervisor
+            unit.secretary = secretary
+            unit.request_form_details = normalized_details
+            unit.is_active = bool(is_active)
+            unit.save(
+                update_fields=[
+                    "name",
+                    "supervision_group",
+                    "supervisor",
+                    "secretary",
+                    "request_form_details",
+                    "is_active",
+                ]
+            )
+            if supervisor.unit_id is None:
+                supervisor.unit = unit
+                supervisor.save(update_fields=["unit"])
+            if secretary is not None and secretary.unit_id is None:
+                secretary.unit = unit
+                secretary.save(update_fields=["unit"])
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.UNIT_MANAGEMENT,
+                old_value=old_value[:500],
+                new_value=f"{unit.name} ({unit.supervision_group}, active={unit.is_active})"[:500],
+                reason="Unit updated by VPA (FR-049)",
+                user=vpa_user,
+            )
+    except UnitRegistrationError:
+        raise
+    except IntegrityError as exc:
+        raise UnitRegistrationError("duplicate_unit", UNIT_ALREADY_EXISTS_MESSAGE) from exc
+    except DatabaseError as exc:
+        logger.exception("Failed to update unit", extra={"vpa_user_id": vpa_user.user_id, "unit_id": unit_id})
+        raise UnitRegistrationError("save_failed", INVALID_VALUES_MESSAGE) from exc
+
+    return unit
+
+
+def set_unit_active_status(
+    *,
+    vpa_user: UserAccount,
+    unit_id: int,
+    is_active: bool | None = None,
+) -> Unit:
+    """Soft-deactivate or reactivate a Service Unit (never hard-delete) with atomic audit logging (FR-049)."""
+    if vpa_user.role != UserAccount.Role.VPA:
+        raise UnitRegistrationError("invalid_actor", "Only VPA accounts may update service units.")
+
+    try:
+        with transaction.atomic():
+            unit = Unit.objects.select_for_update().filter(unit_id=unit_id).first()
+            if unit is None:
+                raise UnitRegistrationError("not_found", "Service unit not found.")
+            old_active = unit.is_active
+            new_active = (not old_active) if is_active is None else bool(is_active)
+            unit.is_active = new_active
+            unit.save(update_fields=["is_active"])
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.UNIT_MANAGEMENT,
+                old_value=f"{unit.name} (active={old_active})"[:500],
+                new_value=f"{unit.name} (active={new_active})"[:500],
+                reason=(
+                    "Unit reactivated by VPA (FR-049)"
+                    if new_active
+                    else "Unit soft-deactivated by VPA (FR-049)"
+                ),
+                user=vpa_user,
+            )
+    except UnitRegistrationError:
+        raise
+    except DatabaseError as exc:
+        logger.exception("Failed to toggle unit active status", extra={"vpa_user_id": vpa_user.user_id, "unit_id": unit_id})
         raise UnitRegistrationError("save_failed", INVALID_VALUES_MESSAGE) from exc
 
     return unit
@@ -327,33 +438,10 @@ def approve_requester_registration(
     vpa_user: UserAccount,
     user_id: int,
 ) -> UserAccount:
-    """Approve a PENDING requester registration atomically (FR-053)."""
+    """Approve a PENDING requester registration atomically via shared IF-011 service (FR-053)."""
     if vpa_user.role != UserAccount.Role.VPA:
         raise RequesterApprovalError("invalid_actor", "Only VPA accounts may approve registrations.")
-
-    try:
-        with transaction.atomic():
-            requester = UserAccount.objects.select_for_update().filter(user_id=user_id).first()
-            if requester is None:
-                raise RequesterApprovalError("not_found", "Requester account not found.")
-            if requester.role != UserAccount.Role.REQUESTER or requester.account_status != UserAccount.AccountStatus.PENDING:
-                raise RequesterApprovalError("invalid_state", "Only PENDING requester registrations can be approved.")
-            requester.account_status = UserAccount.AccountStatus.ACTIVE
-            requester.rejection_reason = ""
-            requester.save(update_fields=["account_status", "rejection_reason"])
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.VPA_DECISION,
-                old_value=UserAccount.AccountStatus.PENDING,
-                new_value=UserAccount.AccountStatus.ACTIVE,
-                reason=f"Approved requester {requester.login_id}"[:300],
-                user=vpa_user,
-            )
-    except RequesterApprovalError:
-        raise
-    except DatabaseError as exc:
-        logger.exception("Failed to approve requester", extra={"user_id": user_id})
-        raise RequesterApprovalError("save_failed", APPROVAL_NOT_SAVED_MESSAGE) from exc
-    return requester
+    return approve_pending_requester(actor=vpa_user, user_id=user_id)
 
 
 def reject_requester_registration(
@@ -362,39 +450,10 @@ def reject_requester_registration(
     user_id: int,
     rejection_reason: str,
 ) -> UserAccount:
-    """Reject a PENDING requester registration with mandatory reason (FR-054)."""
+    """Reject a PENDING requester registration with mandatory reason via shared IF-011 service (FR-054)."""
     if vpa_user.role != UserAccount.Role.VPA:
         raise RequesterRejectionError("invalid_actor", "Only VPA accounts may reject registrations.")
-
-    normalized_reason = (rejection_reason or "").strip()
-    if not normalized_reason:
-        raise RequesterRejectionError("reason_required", REJECTION_REASON_REQUIRED_MESSAGE)
-    if len(normalized_reason) > REJECTION_REASON_MAX_LENGTH:
-        raise RequesterRejectionError("reason_too_long", REJECTION_REASON_TOO_LONG_MESSAGE)
-
-    try:
-        with transaction.atomic():
-            requester = UserAccount.objects.select_for_update().filter(user_id=user_id).first()
-            if requester is None:
-                raise RequesterRejectionError("not_found", "Requester account not found.")
-            if requester.role != UserAccount.Role.REQUESTER or requester.account_status != UserAccount.AccountStatus.PENDING:
-                raise RequesterRejectionError("invalid_state", "Only PENDING requester registrations can be rejected.")
-            requester.account_status = UserAccount.AccountStatus.REJECTED
-            requester.rejection_reason = normalized_reason
-            requester.save(update_fields=["account_status", "rejection_reason"])
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.VPA_DECISION,
-                old_value=UserAccount.AccountStatus.PENDING,
-                new_value=UserAccount.AccountStatus.REJECTED,
-                reason=normalized_reason[:300],
-                user=vpa_user,
-            )
-    except RequesterRejectionError:
-        raise
-    except DatabaseError as exc:
-        logger.exception("Failed to reject requester", extra={"user_id": user_id})
-        raise RequesterRejectionError("save_failed", REJECTION_NOT_SAVED_MESSAGE) from exc
-    return requester
+    return reject_pending_requester(actor=vpa_user, user_id=user_id, rejection_reason=rejection_reason)
 
 
 def approve_escalated_request(

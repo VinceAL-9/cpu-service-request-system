@@ -21,6 +21,12 @@ urlpatterns = [
         name="escalated_decline",
     ),
     path("units/register/", views.unit_register_view, name="unit_register"),
+    path("units/<int:unit_id>/edit/", views.unit_edit_view, name="unit_edit"),
+    path(
+        "units/<int:unit_id>/toggle-active/",
+        views.unit_toggle_active_view,
+        name="unit_toggle_active",
+    ),
     path("units/<int:unit_id>/", views.vpa_unit_view, name="unit_view"),
     path(
         "requesters/<int:user_id>/approve/",
