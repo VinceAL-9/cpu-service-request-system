@@ -1,4 +1,4 @@
-"""Database-level trigger preventing deletion of ServiceRequest records (FR-041, BR-017, IF-007, NFR-008)."""
+"""Database-level trigger preventing deletion of ServiceRequest records (FR-041, BR-29, NFR-016)."""
 
 from django.db import migrations
 
@@ -11,7 +11,7 @@ def create_prevent_delete_trigger(apps, schema_editor) -> None:
             CREATE OR REPLACE FUNCTION prevent_service_request_delete()
             RETURNS trigger AS $$
             BEGIN
-                RAISE EXCEPTION 'Service requests cannot be deleted (BR-017).';
+                RAISE EXCEPTION 'Service requests cannot be deleted (BR-29).';
             END;
             $$ LANGUAGE plpgsql;
 
@@ -27,7 +27,7 @@ def create_prevent_delete_trigger(apps, schema_editor) -> None:
             CREATE TRIGGER IF NOT EXISTS trg_prevent_service_request_delete
             BEFORE DELETE ON service_request
             BEGIN
-                SELECT RAISE(ABORT, 'Service requests cannot be deleted (BR-017).');
+                SELECT RAISE(ABORT, 'Service requests cannot be deleted (BR-29).');
             END;
             """
         )
@@ -50,7 +50,7 @@ def drop_prevent_delete_trigger(apps, schema_editor) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("core", "0002_alter_servicerequest_unit"),
+        ("core", "0001_initial"),
     ]
 
     operations = [

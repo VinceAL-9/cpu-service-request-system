@@ -1,4 +1,4 @@
-<section
+{% load ui %}<section
     class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
     id="prioritized-tasks"
     aria-labelledby="task-list-heading"
@@ -56,8 +56,7 @@
                         <th scope="col" class="py-2.5 px-4">Request</th>
                         <th scope="col" class="py-2.5 px-4">Planned start</th>
                         <th scope="col" class="py-2.5 px-4">Planned end</th>
-                        <th scope="col" class="py-2.5 px-4">Urgency</th>
-                        <th scope="col" class="py-2.5 px-4">Overtime</th>
+                        <th scope="col" class="py-2.5 px-4">Status</th>
                         <th scope="col" class="py-2.5 pl-4 text-right">Action</th>
                     </tr>
                 </thead>
@@ -87,12 +86,12 @@
 
                 <div class="grid grid-cols-2 gap-2 text-xs text-cpu-muted">
                     <div>
-                        <span class="block font-semibold text-cpu-ink-2">Planned dates</span>
-                        <span>{{ task.planned_start|date:"Y-m-d" }} – {{ task.planned_end|date:"Y-m-d" }}</span>
+                        <span class="block font-semibold text-cpu-ink-2">Planned window</span>
+                        <span>{{ task.planned_start|manila_dt }} – {{ task.planned_end|manila_dt }}</span>
                     </div>
                     <div>
-                        <span class="block font-semibold text-cpu-ink-2">Urgency / Overtime</span>
-                        <span>{{ task.urgency }} · {{ task.overtime_status }}</span>
+                        <span class="block font-semibold text-cpu-ink-2">Status</span>
+                        <span>{{ task.status }}</span>
                     </div>
                 </div>
 

@@ -1,4 +1,4 @@
-<tr class="hover:bg-cpu-paper/60 transition">
+{% load ui %}<tr class="hover:bg-cpu-paper/60 transition">
     <td class="py-3.5 pr-4 align-top whitespace-nowrap">
         {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
     </td>
@@ -11,11 +11,10 @@
         {% endif %}
     </td>
     <td class="py-3.5 px-4 align-top whitespace-nowrap font-semibold text-cpu-ink-2">{{ task.request.request_number }}</td>
-    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_start|date:"Y-m-d" }}</td>
-    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_end|date:"Y-m-d" }}</td>
-    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-ink-2">{{ task.urgency }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_start|manila_dt }}</td>
+    <td class="py-3.5 px-4 align-top whitespace-nowrap text-cpu-muted">{{ task.planned_end|manila_dt }}</td>
     <td class="py-3.5 px-4 align-top whitespace-nowrap">
-        {% include "core/partials/_status_badge.html" with status=task.overtime_status %}
+        {% include "core/partials/_status_badge.html" with status=task.status %}
     </td>
     <td class="py-3.5 pl-4 align-top text-right whitespace-nowrap">
         {% if task.status == "Pending" or task.status == "In Progress" or task.status == "Awaiting Approval" %}

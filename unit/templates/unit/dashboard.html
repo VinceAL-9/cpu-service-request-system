@@ -27,8 +27,8 @@
 {% if unit %}
 <section class="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Your unit">
     <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
-        <span class="text-sm font-semibold text-cpu-muted">Budget limit</span>
-        <span class="text-xl font-extrabold text-cpu-ink tabular-nums">₱{{ unit.budget_limit|floatformat:"2g" }}</span>
+        <span class="text-sm font-semibold text-cpu-muted">Supervision group</span>
+        <span class="text-sm font-bold text-cpu-ink">{{ unit.supervision_group }}</span>
     </div>
     <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
         <span class="text-sm font-semibold text-cpu-muted">Supervisor</span>
@@ -94,7 +94,7 @@
                 {% for notification in notifications %}
                 <tr>
                     <td class="py-3 pr-4 text-cpu-ink">{{ notification.message }}</td>
-                    <td class="py-3 pl-4 text-right text-xs text-cpu-muted whitespace-nowrap">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
+                    <td class="py-3 pl-4 text-right text-xs text-cpu-muted whitespace-nowrap">{{ notification.created_at|manila_dt }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -104,7 +104,7 @@
         {% for notification in notifications %}
         <div class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-3.5 space-y-1">
             <p class="text-sm text-cpu-ink">{{ notification.message }}</p>
-            <p class="text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</p>
+            <p class="text-xs text-cpu-muted">{{ notification.created_at|manila_dt }}</p>
         </div>
         {% endfor %}
     </div>

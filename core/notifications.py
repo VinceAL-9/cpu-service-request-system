@@ -10,13 +10,14 @@ from django.db import DatabaseError
 from django.utils import timezone
 
 from core.models import AuditLogEntry, Notification, ServiceRequest, Task, UserAccount
+from core.templatetags.ui import format_manila_datetime
 
 logger = logging.getLogger(__name__)
 
 NOTIFICATION_MESSAGE_MAX_LENGTH = 200  # DR-056
 NOTIFICATION_MAX_RETRIES = 3  # AS-15, FR-019
 NOTIFICATION_RETRY_INTERVAL_SECONDS = 60  # AS-15: 1-minute intervals
-NOTIFICATION_RETENTION_DAYS = 365  # AS-12, NFR-008: 1-year read notification retention
+NOTIFICATION_RETENTION_DAYS = 365  # AS-12, NFR-016: 1-year read notification retention
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,9 +36,11 @@ def format_task_finished_notification_message(
     request_number: str,
     task_id: int,
     task_description: str,
+    finished_at: datetime | None = None,
 ) -> str:
-    """Format a Finished-task confirmation notification within the 200-char DR-056 limit (FR-019, BR-008)."""
-    prefix = f"{request_number} (Task #{task_id}) Finished: "
+    """Format a Finished-task confirmation notification within 200 chars in UTC+08:00 (FR-019, NFR-019)."""
+    timestamp_label = f" at {format_manila_datetime(finished_at)}" if finished_at is not None else ""
+    prefix = f"{request_number} (Task #{task_id}) Finished{timestamp_label}: "
     suffix = " Please confirm completion and rate service."
     normalized_details = " ".join(task_description.strip().split())
     max_details_len = NOTIFICATION_MESSAGE_MAX_LENGTH - len(prefix) - len(suffix)
@@ -46,7 +49,7 @@ def format_task_finished_notification_message(
         return f"{request_number} Finished.{suffix}"[:NOTIFICATION_MESSAGE_MAX_LENGTH]
 
     if not normalized_details:
-        return f"{request_number} (Task #{task_id}) Finished.{suffix}"[
+        return f"{request_number} (Task #{task_id}) Finished{timestamp_label}.{suffix}"[
             :NOTIFICATION_MESSAGE_MAX_LENGTH
         ]
 

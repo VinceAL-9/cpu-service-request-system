@@ -1,4 +1,4 @@
-<section
+{% load ui %}<section
     class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5"
     id="incoming-requests"
     aria-labelledby="incoming-requests-heading"
@@ -48,8 +48,8 @@
                 <thead>
                     <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
                         <th scope="col" class="py-2.5 pr-4">Request</th>
-                        <th scope="col" class="py-2.5 px-4">Job type</th>
-                        <th scope="col" class="py-2.5 px-4">Work category</th>
+                        <th scope="col" class="py-2.5 px-4">Category / Type</th>
+                        <th scope="col" class="py-2.5 px-4">Priority</th>
                         <th scope="col" class="py-2.5 px-4">Building and room</th>
                         <th scope="col" class="py-2.5 px-4">Submitted</th>
                         <th scope="col" class="py-2.5 pl-4 text-right">Action</th>
@@ -59,14 +59,14 @@
                     {% for service_request in group.requests %}
                     <tr class="hover:bg-cpu-paper/60 transition">
                         <td class="py-3.5 pr-4 font-bold text-cpu-ink whitespace-nowrap">{{ service_request.request_number }}</td>
-                        <td class="py-3.5 px-4 text-cpu-ink-2">{{ service_request.get_job_type_display }}</td>
-                        <td class="py-3.5 px-4 text-cpu-ink-2">{% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</td>
+                        <td class="py-3.5 px-4 text-cpu-ink-2">{% if service_request.triage_category %}{{ service_request.triage_category }}{% elif service_request.job_type %}{{ service_request.job_type }}{% else %}—{% endif %}{% if service_request.request_type %}<div class="text-xs text-cpu-muted">{{ service_request.request_type }}</div>{% endif %}</td>
+                        <td class="py-3.5 px-4">{% if service_request.triage_priority %}{% include "core/partials/_priority_badge.html" with level=service_request.triage_priority %}{% else %}<span class="text-xs text-cpu-muted">—</span>{% endif %}</td>
                         <td class="py-3.5 px-4 text-cpu-ink-2">{{ service_request.building.name }}, Room {{ service_request.room_number }}</td>
-                        <td class="py-3.5 px-4 text-cpu-muted whitespace-nowrap">{{ service_request.submitted_at|date:"Y-m-d" }}</td>
+                        <td class="py-3.5 px-4 text-cpu-muted whitespace-nowrap">{{ service_request.submitted_at|manila_dt }}</td>
                         <td class="py-3.5 pl-4 text-right whitespace-nowrap">
-                            {% if service_request.status == "Submitted" %}
+                            {% if service_request.status == "Routed" or service_request.status == "Submitted" %}{% if not service_request.task %}
                             <a class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-cpu-navy/35 px-4 text-xs font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
-                            {% else %}
+                            {% else %}<span class="text-cpu-muted">—</span>{% endif %}{% else %}
                             <span class="text-cpu-muted">—</span>
                             {% endif %}
                         </td>
@@ -82,13 +82,13 @@
             <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
                     <strong class="text-base font-bold text-cpu-ink">{{ service_request.request_number }}</strong>
-                    <span class="text-xs text-cpu-muted">{{ service_request.submitted_at|date:"Y-m-d" }}</span>
+                    <span class="text-xs text-cpu-muted">{{ service_request.submitted_at|manila_dt }}</span>
                 </div>
-                <p class="text-sm font-semibold text-cpu-ink-2">{{ service_request.get_job_type_display }} · {% if service_request.work_category == "Others" and service_request.other_category_text %}{{ service_request.other_category_text }}{% else %}{{ service_request.get_work_category_display }}{% endif %}</p>
+                <p class="text-sm font-semibold text-cpu-ink-2">{% if service_request.triage_category %}{{ service_request.triage_category }}{% elif service_request.job_type %}{{ service_request.job_type }}{% else %}Pending classification{% endif %}{% if service_request.triage_priority %} · {{ service_request.triage_priority }}{% endif %}</p>
                 <p class="text-xs text-cpu-muted">{{ service_request.building.name }}, Room {{ service_request.room_number }}</p>
-                {% if service_request.status == "Submitted" %}
+                {% if service_request.status == "Routed" or service_request.status == "Submitted" %}{% if not service_request.task %}
                 <a class="inline-flex w-full min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/35 bg-white text-sm font-bold text-cpu-navy hover:bg-cpu-navy hover:text-white transition" href="{% url 'unit:task_convert' service_request.request_id %}">Convert to task</a>
-                {% endif %}
+                {% endif %}{% endif %}
             </article>
             {% endfor %}
         </div>

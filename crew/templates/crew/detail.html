@@ -4,7 +4,7 @@
 
 {% block crumb %}<a class="text-sm font-semibold text-cpu-navy hover:underline" href="{% url 'crew:dashboard' %}">Crew members /</a>{% endblock %}
 {% block heading %}{{ member.full_name }}{% endblock %}
-{% block subheading %}<p>{{ member.trade }}, {{ member.unit.name }}</p>{% endblock %}
+{% block subheading %}<p>Level {{ member.maintenance_level }} · {{ member.unit.name }}</p>{% endblock %}
 
 {% block actions %}
 {% if user_account.role == 'Unit Secretary or Supervisor' %}
@@ -62,16 +62,12 @@
                 <dd class="mt-1 font-semibold text-cpu-ink tabular-nums">{{ member.crew_id }}</dd>
             </div>
             <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
-                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Trade</dt>
-                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.trade }}</dd>
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Given name</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.given_name }}</dd>
             </div>
             <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
-                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Maintenance level</dt>
-                <dd class="mt-1 font-semibold text-cpu-ink">Level {{ member.maintenance_level }}</dd>
-            </div>
-            <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
-                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Employment type</dt>
-                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.employment_type }}</dd>
+                <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Family name</dt>
+                <dd class="mt-1 font-semibold text-cpu-ink">{{ member.family_name }}</dd>
             </div>
             <div class="rounded-xl bg-cpu-paper/60 p-3.5 border border-cpu-ink/10">
                 <dt class="text-xs font-bold uppercase tracking-wide text-cpu-muted">Plumbing area</dt>

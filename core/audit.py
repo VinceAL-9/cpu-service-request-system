@@ -1,4 +1,4 @@
-"""Centralized transactional audit logging service (FR-042, BR-017, DR-051..DR-055, DR-060, DR-073, DR-074, Figure 8.2)."""
+"""Centralized transactional audit logging service (FR-075, BR-29, DR-102, NFR-019)."""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -17,31 +17,40 @@ T = TypeVar("T")
 AUDITED_OPERATIONAL_ACTIONS: frozenset[str] = frozenset(
     {
         AuditLogEntry.Action.STATUS_CHANGE,
+        AuditLogEntry.Action.TRIAGE_ROUTING,
+        AuditLogEntry.Action.MANUAL_ESCALATION,
         AuditLogEntry.Action.CREW_ASSIGNMENT,
+        AuditLogEntry.Action.CREW_PULL_OUT,
         AuditLogEntry.Action.DATE_CHANGE,
         AuditLogEntry.Action.PRIORITY_OVERRIDE,
+        AuditLogEntry.Action.TASK_EDIT,
+        AuditLogEntry.Action.DIRECTOR_DECISION,
         AuditLogEntry.Action.VPA_DECISION,
+        AuditLogEntry.Action.VPA_OVERRIDE,
+        AuditLogEntry.Action.UNIT_MANAGEMENT,
     }
 )
 
 REASON_REQUIRED_ACTIONS: frozenset[str] = frozenset(
     {
         AuditLogEntry.Action.DATE_CHANGE,
-        AuditLogEntry.Action.PRIORITY_OVERRIDE,
+        AuditLogEntry.Action.MANUAL_ESCALATION,
+        AuditLogEntry.Action.CREW_PULL_OUT,
+        AuditLogEntry.Action.VPA_OVERRIDE,
     }
 )
 
-AUDIT_REASON_MAX_LENGTH = 300  # DR-054, DR-060
-AUDIT_VALUE_MAX_LENGTH = 500   # DR-052, DR-053
+AUDIT_REASON_MAX_LENGTH = 300
+AUDIT_VALUE_MAX_LENGTH = 500
 
 
 class AuditWriteError(DatabaseError):
-    """Raised when an AuditLogEntry cannot be persisted, forcing rollback of the parent transaction (Figure 8.2)."""
+    """Raised when an AuditLogEntry cannot be persisted, forcing rollback of the parent transaction."""
 
 
 def format_audit_timestamp(logged_at: datetime) -> str:
-    """Format an audit timestamp as YYYY-MM-DD HH:MM:SS (DR-055)."""
-    return timezone.localtime(logged_at).strftime("%Y-%m-%d %H:%M:%S")
+    """Format an audit timestamp in Asia/Manila local time as YYYY-MM-DD HH:MM:SS UTC+08:00 (FR-075, NFR-019)."""
+    return timezone.localtime(logged_at).strftime("%Y-%m-%d %H:%M:%S UTC+08:00")
 
 
 def record_audit_entry(
@@ -53,7 +62,7 @@ def record_audit_entry(
     reason: str = "",
     service_request: ServiceRequest | None = None,
 ) -> AuditLogEntry:
-    """Write an immutable AuditLogEntry or log an error and raise AuditWriteError to roll back the enclosing transaction (FR-042)."""
+    """Write an immutable AuditLogEntry or log an error and raise AuditWriteError to roll back."""
     if action not in AuditLogEntry.Action.values:
         raise ValueError(f"Unsupported audit action: {action!r}")
 
@@ -98,11 +107,7 @@ def run_audited_transaction(
     operation: Callable[[], tuple[T, str, str, ServiceRequest | None]],
     reason: str = "",
 ) -> tuple[T, AuditLogEntry]:
-    """Execute an operational mutation and its AuditLogEntry inside one atomic transaction (FR-042, Figure 8.2).
-
-    `operation` must return `(result, old_value, new_value, service_request)`.
-    If writing the AuditLogEntry fails, the entire transaction rolls back and `AuditWriteError` is raised.
-    """
+    """Execute an operational mutation and its AuditLogEntry inside one atomic transaction (FR-075)."""
     with transaction.atomic():
         result, old_value, new_value, service_request = operation()
         audit_entry = record_audit_entry(

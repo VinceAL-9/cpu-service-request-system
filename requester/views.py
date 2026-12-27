@@ -17,8 +17,7 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import ServiceRequest, Task, UserAccount
-from core.routing import resolve_responsible_unit
+from core.models import ServiceRequest, UserAccount
 from core.views import service_request_delete_blocked_view
 from core.responses import is_htmx, plain_text_response
 from requester.forms import (
@@ -48,7 +47,7 @@ from requester.services import (
 )
 
 _REGISTRATION_ERROR_STATUS_MAP: dict[str, int] = {
-    "duplicate_faculty_id": 409,
+    "duplicate_employee_id": 409,
     "student_excluded": 403,
     "approval_queue_failed": 500,
     "save_failed": 500,
@@ -74,7 +73,7 @@ def _render_register_page(
         request,
         "requester/register.html",
         {
-            "interface_id": "IF-002",
+            "interface_id": "IF-012",
             "form": form,
             "error_message": error_message,
         },
@@ -82,16 +81,6 @@ def _render_register_page(
     )
     add_never_cache_headers(response)
     return response
-
-
-def _job_type_routes() -> dict[str, int]:
-    """Job type -> the unit_id it routes to (FR-017), so the form can pre-pick the unit."""
-    routes: dict[str, int] = {}
-    for job_type in ServiceRequest.JobType.values:
-        unit = resolve_responsible_unit(job_type)
-        if unit is not None:
-            routes[job_type] = unit.unit_id
-    return routes
 
 
 def _parse_positive_int(raw_value: str | None, default: int | None) -> int | None:
@@ -191,12 +180,12 @@ def _render_request_detail(
     status: int = 200,
 ) -> HttpResponse:
     context = {
-        "interface_id": "IF-003",
+        "interface_id": "IF-012",
         "user_account": user,
         "service_request": service_request,
         "confirmation_form": confirmation_form or TaskConfirmationForm(),
         "denial_form": denial_form or TaskDenialForm(),
-        "rating_choices": Task.SatisfactionRating.choices,
+        "rating_choices": [(i, f"{i} star{'s' if i > 1 else ''}") for i in range(1, 6)],
         "error_message": error_message,
         "oob_toast_message": oob_toast_message,
         "oob_toast_level": oob_toast_level,
@@ -241,7 +230,7 @@ def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     form = TaskConfirmationForm(request.POST)
     form.is_valid()
-    rating_input: str = form.cleaned_data.get("satisfaction_rating", "")
+    rating_input = request.POST.get("satisfaction_rating", "")
     feedback_input: str = form.cleaned_data.get("feedback", "")
 
     try:
@@ -397,9 +386,8 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             request,
             "requester/request_create.html",
             {
-                "interface_id": "IF-003",
+                "interface_id": "IF-012",
                 "user_account": user,
-                "job_type_routes": _job_type_routes(),
                 "form": ServiceRequestForm(initial=initial_data),
                 "error_message": "",
             },
@@ -415,9 +403,8 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             request,
             "requester/request_create.html",
             {
-                "interface_id": "IF-003",
+                "interface_id": "IF-012",
                 "user_account": user,
-                "job_type_routes": _job_type_routes(),
                 "form": form,
                 "error_message": "Please correct the highlighted fields.",
             },
@@ -429,9 +416,8 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
     try:
         service_request = submit_service_request(
             requester=user,
-            unit=form.cleaned_data["unit"],
-            job_type=form.cleaned_data["job_type"],
-            work_category=form.cleaned_data["work_category"],
+            job_type=form.cleaned_data.get("job_type", ""),
+            work_category=form.cleaned_data.get("work_category", ""),
             other_category_text=form.cleaned_data.get("other_category_text", ""),
             details=form.cleaned_data["details"],
             room_number=form.cleaned_data["room_number"],
@@ -447,9 +433,8 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             request,
             "requester/request_create.html",
             {
-                "interface_id": "IF-003",
+                "interface_id": "IF-012",
                 "user_account": user,
-                "job_type_routes": _job_type_routes(),
                 "form": form,
                 "error_message": exc.message,
             },
@@ -458,17 +443,10 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
         add_never_cache_headers(response)
         return response
 
-    if service_request.unit_id is None:
-        messages.warning(
-            request,
-            f"Service request {service_request.request_number} is held because no registered unit "
-            f"handles '{service_request.job_type}'. The VPA has been alerted.",
-        )
-    else:
-        messages.success(
-            request,
-            f"Service request {service_request.request_number} submitted successfully.",
-        )
+    messages.success(
+        request,
+        f"Service request {service_request.request_number} submitted to the Unit Director triage queue.",
+    )
     return redirect("requester:dashboard")
 
 
@@ -571,7 +549,8 @@ def requester_register_view(request: HttpRequest) -> HttpResponse:
     try:
         account = register_requester(
             login_id=form.cleaned_data["login_id"],
-            full_name=form.cleaned_data["full_name"],
+            given_name=form.cleaned_data["given_name"],
+            family_name=form.cleaned_data["family_name"],
             passcode=form.cleaned_data["passcode"],
             affiliation=form.cleaned_data["affiliation"],
             office=form.cleaned_data["office"],

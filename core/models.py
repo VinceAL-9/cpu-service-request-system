@@ -1,13 +1,17 @@
-"""Core 11-entity SRS data schema for CPU Service Request and Task Monitoring System.
+"""Core 11-entity SRS v3.1 data schema for CPU Service Request and Task Monitoring System.
 
 Traceability:
-- Immutability & no hard-delete: FR-041, BR-17, DR-009 (all FKs/OneToOne use PROTECT)
+- Immutability & no hard-delete: FR-041, FR-075, BR-29, NFR-016 (all FKs/OneToOne use PROTECT)
 - Scope exclusions: CON-04 (no student accounts), CON-05 (no inventory tables),
-  CON-06 (no QR feedback tables), AS-07 (no external auditor roles)
-- Data requirements: DR-001 through DR-088
+  CON-11 (no budget/cost/urgency/auto-priority), CON-12 (no weekend overtime),
+  CON-15 (no crew trade/employment_type)
+- Timezone standardization: NFR-019 (Asia/Manila UTC+08:00 DateTimeFields)
+- Data requirements: DR-001..DR-115
 """
 
-from decimal import Decimal
+from __future__ import annotations
+
+from typing import Any
 
 from django.core.validators import (
     MaxLengthValidator,
@@ -20,11 +24,21 @@ from django.db import models
 from django.db.models import F, Q
 from django.utils import timezone
 
-# DR-010, DR-015: Alphabetic full_name validator (letters, spaces, periods, hyphens).
+# DR-089, DR-105, DR-114, DR-115: Alphabetic personal name validator.
 NAME_VALIDATOR = RegexValidator(
     regex=r"^[A-Za-z .-]+$",
-    message="Full name may only contain letters, spaces, periods, and hyphens.",
+    message="Name may only contain letters, spaces, periods, and hyphens.",
 )
+
+
+def _split_full_name(full_name: str) -> tuple[str, str]:
+    """Split a display name into (given_name, family_name) when legacy kwargs are supplied."""
+    parts = str(full_name or "").strip().split()
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0][:50], parts[0][:50]
+    return " ".join(parts[:-1])[:50], parts[-1][:50]
 
 
 class PlumbingArea(models.TextChoices):
@@ -35,11 +49,36 @@ class PlumbingArea(models.TextChoices):
     NONE = "None", "None"
 
 
+class PriorityLevel(models.TextChoices):
+    """Layered color-coded SLA priority tiers (DR-097, DR-107, BR-37)."""
+
+    RED = "Red", "Red (1–2 days)"
+    ORANGE = "Orange", "Orange (3–5 days)"
+    YELLOW = "Yellow", "Yellow (6–10 days)"
+    BLUE = "Blue", "Blue (Project)"
+
+
+PRIORITY_RANK_MAP: dict[str, int] = {
+    PriorityLevel.RED: 4,
+    PriorityLevel.ORANGE: 3,
+    PriorityLevel.YELLOW: 2,
+    PriorityLevel.BLUE: 1,
+}
+
+
+class EscalationLevel(models.TextChoices):
+    """Administrative escalation tier for review/approval queues (DR-112)."""
+
+    NONE = "None", "None"
+    DIRECTOR = "Director", "Director"
+    VPA = "VPA", "VPA"
+
+
 class Office(models.Model):
     """Requesting university office or department (DR-004 to DR-005)."""
 
-    office_id = models.AutoField(primary_key=True)  # DR-004
-    name = models.CharField(max_length=100, unique=True)  # DR-005
+    office_id = models.AutoField(primary_key=True)
+    name = models.CharField(max_length=100, unique=True)
 
     class Meta:
         db_table = "office"
@@ -51,13 +90,13 @@ class Office(models.Model):
 class Building(models.Model):
     """Campus building with optional plumbing maintenance area (DR-006 to DR-008)."""
 
-    building_id = models.AutoField(primary_key=True)  # DR-006
-    name = models.CharField(max_length=80, unique=True)  # DR-007
+    building_id = models.AutoField(primary_key=True)
+    name = models.CharField(max_length=80, unique=True)
     plumbing_area = models.CharField(
         max_length=4,
         choices=PlumbingArea.choices,
         default=PlumbingArea.NONE,
-    )  # DR-008
+    )
 
     class Meta:
         db_table = "building"
@@ -67,13 +106,14 @@ class Building(models.Model):
 
 
 class UserAccount(models.Model):
-    """System user account for Requester, Unit staff, or VPA (DR-009 to DR-013, DR-062 to DR-063, DR-081 to DR-083, NFR-008)."""
+    """System user account for Requester, Unit staff, Unit Director, or VPA (DR-089..DR-091, DR-104..DR-105)."""
 
     class Role(models.TextChoices):
-        """Authorized system roles excluding student/auditor accounts (CON-04, AS-07)."""
+        """Authorized SRS v3.1 system roles excluding student/auditor accounts (DR-091, CON-04)."""
 
         REQUESTER = "Requester", "Requester"
         UNIT_STAFF = "Unit Secretary or Supervisor", "Unit Secretary or Supervisor"
+        UNIT_DIRECTOR = "Unit Director", "Unit Director"
         VPA = "VPA", "VPA"
 
     class AccountStatus(models.TextChoices):
@@ -83,34 +123,53 @@ class UserAccount(models.Model):
         ACTIVE = "Active", "Active"
         REJECTED = "Rejected", "Rejected"
 
-    user_id = models.AutoField(primary_key=True)  # DR-009
-    login_id = models.CharField(max_length=20, unique=True)  # DR-010
-    full_name = models.CharField(max_length=100, validators=[NAME_VALIDATOR])  # DR-010
-    passcode_hash = models.CharField(max_length=255)  # NFR-005: salted cryptographic hash only
-    role = models.CharField(max_length=32, choices=Role.choices)  # DR-011
-    affiliation = models.CharField(max_length=100, blank=True, default="")  # DR-012
+    user_id = models.AutoField(primary_key=True)
+    login_id = models.CharField(max_length=20, unique=True)  # DR-090: Employee ID
+    given_name = models.CharField(max_length=50, validators=[NAME_VALIDATOR])  # DR-089
+    family_name = models.CharField(max_length=50, validators=[NAME_VALIDATOR])  # DR-105
+    passcode_hash = models.CharField(max_length=255)  # DR-104, NFR-014: salted hash only
+    role = models.CharField(max_length=32, choices=Role.choices)  # DR-091
+    affiliation = models.CharField(max_length=100, blank=True, default="")
     account_status = models.CharField(
         max_length=16,
         choices=AccountStatus.choices,
         default=AccountStatus.PENDING,
-    )  # DR-013
-    rejection_reason = models.CharField(max_length=300, blank=True, default="")  # DR-062
-    is_active = models.BooleanField(default=True)  # DR-009, FR-041, BR-17: soft deactivation only
-    privacy_consent_at = models.DateTimeField(null=True, blank=True)  # DR-063: RA 10173 consent timestamp
+    )
+    rejection_reason = models.CharField(max_length=300, blank=True, default="")  # DR-083
+    is_active = models.BooleanField(default=True)
+    privacy_consent_at = models.DateTimeField(null=True, blank=True)  # RA 10173 consent timestamp
     unit = models.ForeignKey(
         "Unit",
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="staff_members",
-    )  # DR-081, DR-082
+    )
     office = models.ForeignKey(
         Office,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="requesters",
-    )  # DR-083
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        if "full_name" in kwargs:
+            raw_full_name = kwargs.pop("full_name")
+            if "given_name" not in kwargs and "family_name" not in kwargs:
+                given, family = _split_full_name(raw_full_name)
+                kwargs["given_name"] = given
+                kwargs["family_name"] = family
+        super().__init__(*args, **kwargs)
+
+    @property
+    def full_name(self) -> str:
+        """Combined display name derived from split given_name and family_name columns."""
+        return f"{self.given_name} {self.family_name}".strip()
+
+    @full_name.setter
+    def full_name(self, value: str) -> None:
+        self.given_name, self.family_name = _split_full_name(value)
 
     class Meta:
         db_table = "user_account"
@@ -120,95 +179,94 @@ class UserAccount(models.Model):
 
 
 class Unit(models.Model):
-    """Facilities management / maintenance unit under the VPA (DR-001 to DR-003, DR-078 to DR-080, CON-03)."""
+    """Registered university service unit under VPA governance (DR-001, DR-002, DR-078..DR-080, DR-106, CON-03)."""
 
-    unit_id = models.AutoField(primary_key=True)  # DR-001
-    name = models.CharField(max_length=80, unique=True)  # DR-002
-    budget_limit = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=Decimal("100000.00"),
-        validators=[MinValueValidator(Decimal("0.00"))],
-    )  # DR-003, CON-03
+    class SupervisionGroup(models.TextChoices):
+        """Operational supervision scope separating V1 FMS from Other Units (DR-106, CON-03)."""
+
+        UNDER_DIRECTOR = "Under Director", "Under Director"
+        OTHER_UNITS = "Other Units", "Other Units"
+
+    unit_id = models.AutoField(primary_key=True)
+    name = models.CharField(max_length=80, unique=True)
+    supervision_group = models.CharField(
+        max_length=20,
+        choices=SupervisionGroup.choices,
+        default=SupervisionGroup.UNDER_DIRECTOR,
+    )
     request_form_details = models.TextField(
         validators=[MaxLengthValidator(2000)],
-    )  # DR-078
+    )
+    is_active = models.BooleanField(default=True)  # FR-049: soft deactivation only
     supervisor = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
         related_name="supervised_units",
-    )  # DR-079
+    )
     secretary = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="secretary_units",
-    )  # DR-080
+    )
 
     class Meta:
         db_table = "unit"
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(budget_limit__gte=Decimal("0.00")),
-                name="unit_budget_limit_non_negative",
-            ),
-        ]
 
     def __str__(self) -> str:
         return self.name
 
 
 class CrewMember(models.Model):
-    """Maintenance crew personnel assigned to a unit (DR-014 to DR-018, DR-058, DR-064, DR-077)."""
-
-    class Trade(models.TextChoices):
-        """Crew trade specialization (DR-016)."""
-
-        PLUMBING = "Plumbing", "Plumbing"
-        CARPENTRY = "Carpentry", "Carpentry"
-        GENERAL = "General", "General"
-
-    class EmploymentType(models.TextChoices):
-        """Crew employment classification (DR-064)."""
-
-        REGULAR = "Regular", "Regular"
-        CONTRACTOR = "Contractor", "Contractor"
-        PROJECT_EMPLOYEE = "Project Employee", "Project Employee"
+    """Maintenance crew personnel assigned to a unit (DR-014, DR-017, DR-058, DR-077, DR-103, DR-114, DR-115)."""
 
     class Status(models.TextChoices):
-        """Real-time crew availability status (DR-058)."""
+        """Real-time crew availability status (DR-103, FR-065)."""
 
         AVAILABLE = "Available", "Available"
         OCCUPIED = "Occupied", "Occupied"
-        UNAVAILABLE = "Unavailable", "Unavailable"
+        ON_LEAVE = "On Leave", "On Leave"
 
-    crew_id = models.AutoField(primary_key=True)  # DR-014
-    full_name = models.CharField(max_length=100, validators=[NAME_VALIDATOR])  # DR-015
-    trade = models.CharField(max_length=16, choices=Trade.choices)  # DR-016
+    crew_id = models.AutoField(primary_key=True)
+    given_name = models.CharField(max_length=50, validators=[NAME_VALIDATOR])  # DR-114
+    family_name = models.CharField(max_length=50, validators=[NAME_VALIDATOR])  # DR-115
     maintenance_level = models.PositiveSmallIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(4)],
-    )  # DR-017: level 1..4
-    employment_type = models.CharField(
-        max_length=20,
-        choices=EmploymentType.choices,
-        default=EmploymentType.REGULAR,
-    )  # DR-064
+    )
     plumbing_area = models.CharField(
         max_length=4,
         choices=PlumbingArea.choices,
         default=PlumbingArea.NONE,
-    )  # DR-018
+    )
     status = models.CharField(
         max_length=16,
         choices=Status.choices,
         default=Status.AVAILABLE,
-    )  # DR-058
+    )
     unit = models.ForeignKey(
         Unit,
         on_delete=models.PROTECT,
         related_name="crew_members",
-    )  # DR-077
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        if "full_name" in kwargs:
+            raw_full_name = kwargs.pop("full_name")
+            if "given_name" not in kwargs and "family_name" not in kwargs:
+                given, family = _split_full_name(raw_full_name)
+                kwargs["given_name"] = given
+                kwargs["family_name"] = family
+        super().__init__(*args, **kwargs)
+
+    @property
+    def full_name(self) -> str:
+        """Combined display name derived from split given_name and family_name columns."""
+        return f"{self.given_name} {self.family_name}".strip()
+
+    @full_name.setter
+    def full_name(self, value: str) -> None:
+        self.given_name, self.family_name = _split_full_name(value)
 
     class Meta:
         db_table = "crew_member"
@@ -220,28 +278,28 @@ class CrewMember(models.Model):
         ]
 
     def __str__(self) -> str:
-        return f"{self.full_name} ({self.trade})"
+        return f"{self.full_name} (L{self.maintenance_level})"
 
 
 SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE = "Service requests cannot be deleted."
 
 
 class ServiceRequestDeletionError(PermissionError):
-    """Raised whenever application code attempts to delete a ServiceRequest (FR-041, BR-017)."""
+    """Raised whenever application code attempts to delete a ServiceRequest (FR-041, BR-29)."""
 
 
 class ServiceRequestQuerySet(models.QuerySet["ServiceRequest"]):
-    """Prevent bulk ORM deletion of ServiceRequest records (FR-041, BR-017)."""
+    """Prevent bulk ORM deletion of ServiceRequest records (FR-041, BR-29)."""
 
     def delete(self) -> tuple[int, dict[str, int]]:
         raise ServiceRequestDeletionError(SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
 
 
 class ServiceRequest(models.Model):
-    """Submitted service request for facility maintenance (DR-019 to DR-031, DR-065 to DR-068, DR-084)."""
+    """Submitted service request for campus maintenance/project triage (DR-019..DR-031, DR-092..DR-094, DR-106..DR-113)."""
 
     class JobType(models.TextChoices):
-        """Supported maintenance job categories (DR-021)."""
+        """Optional intake hint for job type (FR-058, FR-043)."""
 
         CARPENTRY = "Carpentry", "Carpentry"
         PLUMBING = "Plumbing", "Plumbing"
@@ -249,7 +307,7 @@ class ServiceRequest(models.Model):
         OFFICE_RENOVATION = "Office Renovation", "Office Renovation"
 
     class WorkCategory(models.TextChoices):
-        """Nature of requested work (DR-022)."""
+        """Optional intake hint for work category (FR-058, FR-043)."""
 
         REPLACEMENT = "Replacement", "Replacement"
         REPAIR = "Repair", "Repair"
@@ -258,86 +316,172 @@ class ServiceRequest(models.Model):
         ASSESSMENT = "Assessment", "Assessment"
         OTHERS = "Others", "Others"
 
+    class Category(models.TextChoices):
+        """Standardized 17-category Phase 3 Director triage taxonomy (DR-092, DR-106)."""
+
+        ELECTRICAL = "Electrical", "Electrical"
+        MECHANICAL = "Mechanical", "Mechanical"
+        STRUCTURAL = "Structural", "Structural"
+        CIVIL_WORKS = "Civil Works", "Civil Works"
+        PLUMBING_SANITARY = "Plumbing/Sanitary", "Plumbing/Sanitary"
+        INTERIORS_FURNITURES = "Interiors/Furnitures", "Interiors/Furnitures"
+        EXTERIORS_ENVELOPE = "Exteriors/Envelope", "Exteriors/Envelope"
+        AUXILIARY_NETWORK = "Auxiliary/Network", "Auxiliary/Network"
+        MULTIMEDIA_DEVICES = "Multimedia Devices", "Multimedia Devices"
+        DESIGN_PLANNING = "Design/Planning", "Design/Planning"
+        SECURITY_SAFETY = "Security/Safety", "Security/Safety"
+        CHEMICAL_POLLUTION = "Chemical/Pollution", "Chemical/Pollution"
+        LEGAL_REGULATORY = "Legal/Regulatory", "Legal/Regulatory"
+        MIXED_ISSUES = "Mixed Issues", "Mixed Issues"
+        HOUSEKEEPING = "Housekeeping", "Housekeeping"
+        LANDSCAPING_GROUNDS = "Landscaping/Grounds", "Landscaping/Grounds"
+        HAULING_DISPOSAL = "Hauling/Disposal", "Hauling/Disposal"
+
+    class RequestType(models.TextChoices):
+        """Phase 3 request classification (DR-107)."""
+
+        MAINTENANCE_OPERATIONS = "Maintenance/Operations", "Maintenance/Operations"
+        PROJECT = "Project", "Project"
+
     class Source(models.TextChoices):
-        """Channel through which the request was lodged (DR-025)."""
+        """Channel through which the request was lodged."""
 
         WEB = "Web", "Web"
         PHONE = "Phone", "Phone"
 
     class Status(models.TextChoices):
-        """Request intake and approval status (DR-027)."""
+        """Request intake, triage, approval, and disposition lifecycle (DR-093, BR-26)."""
 
         SUBMITTED = "Submitted", "Submitted"
-        FOR_VPA_APPROVAL = "For VPA Approval", "For VPA Approval"
+        ROUTED = "Routed", "Routed"
+        FOR_APPROVAL = "For Approval", "For Approval"
         PROCESSED = "Processed", "Processed"
         DECLINED = "Declined", "Declined"
 
-    request_id = models.AutoField(primary_key=True)  # DR-019
+    request_id = models.AutoField(primary_key=True)
     request_number = models.CharField(max_length=13, unique=True)  # DR-020: SR-YYYY-NNNNN
-    job_type = models.CharField(max_length=24, choices=JobType.choices)  # DR-021
-    work_category = models.CharField(max_length=16, choices=WorkCategory.choices)  # DR-022
-    other_category_text = models.CharField(max_length=100, blank=True, default="")  # DR-023
+    job_type = models.CharField(max_length=24, choices=JobType.choices, blank=True, default="")
+    work_category = models.CharField(max_length=16, choices=WorkCategory.choices, blank=True, default="")
+    other_category_text = models.CharField(max_length=100, blank=True, default="")
     details = models.TextField(
         validators=[MinLengthValidator(10), MaxLengthValidator(1000)],
-    )  # DR-024
-    room_number = models.CharField(max_length=20)  # DR-065
+    )
+    room_number = models.CharField(max_length=20)
     source = models.CharField(
         max_length=8,
         choices=Source.choices,
         default=Source.WEB,
-    )  # DR-025
-    is_emergency = models.BooleanField(default=False)  # DR-026
-    caller_name = models.CharField(max_length=100, blank=True, default="")  # DR-066
-    caller_department = models.CharField(max_length=100, blank=True, default="")  # DR-067
+    )
+    is_emergency = models.BooleanField(default=False)
+    caller_name = models.CharField(max_length=100, blank=True, default="")
+    caller_department = models.CharField(max_length=100, blank=True, default="")
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
         default=Status.SUBMITTED,
-    )  # DR-027
-    submitted_at = models.DateTimeField(default=timezone.now)  # DR-028
-    decline_reason = models.CharField(max_length=500, blank=True, default="")  # DR-068
+    )  # DR-093
+    submitted_at = models.DateTimeField(default=timezone.now)  # DR-094
+    decline_reason = models.CharField(max_length=500, blank=True, default="")
+
+    # Phase 3 Director triage & SLA fields (DR-092, DR-106..DR-113)
+    request_type = models.CharField(
+        max_length=32,
+        choices=RequestType.choices,
+        blank=True,
+        default="",
+    )
+    triage_category = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        blank=True,
+        default="",
+    )
+    triage_priority = models.CharField(
+        max_length=16,
+        choices=PriorityLevel.choices,
+        blank=True,
+        default="",
+    )
+    routed_by = models.ForeignKey(
+        UserAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="routed_service_requests",
+    )
+    triaged_at = models.DateTimeField(null=True, blank=True)  # DR-109
+    target_completion_at = models.DateTimeField(null=True, blank=True)  # DR-110
+    other_unit_contact = models.CharField(max_length=100, blank=True, default="")  # DR-108 / FR-077
+    escalation_level = models.CharField(
+        max_length=16,
+        choices=EscalationLevel.choices,
+        default=EscalationLevel.NONE,
+    )  # DR-112
+    escalation_reason = models.CharField(max_length=500, blank=True, default="")  # DR-111
+    vpa_override_reason = models.CharField(max_length=500, blank=True, default="")  # DR-113
+
     requester = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
         related_name="service_requests",
-    )  # DR-029
+    )
     office = models.ForeignKey(
         Office,
         on_delete=models.PROTECT,
         related_name="service_requests",
-    )  # DR-030
+    )
     building = models.ForeignKey(
         Building,
         on_delete=models.PROTECT,
         related_name="service_requests",
-    )  # DR-031
+    )
     unit = models.ForeignKey(
         Unit,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="service_requests",
-    )  # DR-084 / FR-017: nullable when held pending VPA unit routing
+    )
 
     objects = ServiceRequestQuerySet.as_manager()
+
+    @property
+    def routed_at(self):
+        """Alias for triaged_at matching SRS v3.1 Data Dictionary wording."""
+        return self.triaged_at
+
+    @property
+    def in_charge_name(self) -> str:
+        """Resolve the responsible unit's point-of-contact name (directory supervisor or manual entry)."""
+        if self.other_unit_contact:
+            return self.other_unit_contact
+        if self.unit_id and self.unit is not None and self.unit.supervisor_id:
+            return self.unit.supervisor.full_name
+        return ""
 
     def delete(
         self,
         using: str | None = None,
         keep_parents: bool = False,
     ) -> tuple[int, dict[str, int]]:
-        """Block deletion of ServiceRequest records at the ORM layer (FR-041, BR-017)."""
+        """Block deletion of ServiceRequest records at the ORM layer (FR-041, BR-29)."""
         raise ServiceRequestDeletionError(SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
 
     class Meta:
         db_table = "service_request"
         indexes = [
-            models.Index(fields=["unit", "status"], name="idx_sr_unit_status"),  # NFR-001
             models.Index(
-                fields=["unit", "submitted_at", "request_number"],
-                name="idx_sr_unit_submitted_num",
-            ),  # NFR-001, FR-023, FR-007
-            models.Index(fields=["requester", "submitted_at"], name="idx_sr_requester_submitted"),  # NFR-001
+                fields=["unit", "status", "-submitted_at"],
+                name="idx_sr_unit_status_sub",
+            ),  # NFR-012
+            models.Index(
+                fields=["status", "-triaged_at"],
+                name="idx_sr_status_triaged",
+            ),  # NFR-012
+            models.Index(
+                fields=["requester", "-submitted_at"],
+                name="idx_sr_requester_submitted",
+            ),  # NFR-012
         ]
 
     def __str__(self) -> str:
@@ -345,7 +489,7 @@ class ServiceRequest(models.Model):
 
 
 class RequestPhoto(models.Model):
-    """Uploaded supporting photo metadata for a service request (DR-035 to DR-037, DR-069)."""
+    """Uploaded supporting photo metadata for a service request (FR-016, DR-035..DR-037, DR-069)."""
 
     class FileType(models.TextChoices):
         """Allowed image file formats (DR-036)."""
@@ -353,17 +497,18 @@ class RequestPhoto(models.Model):
         JPG = "JPG", "JPG"
         PNG = "PNG", "PNG"
 
-    photo_id = models.AutoField(primary_key=True)  # DR-035
-    file_type = models.CharField(max_length=4, choices=FileType.choices)  # DR-036
+    photo_id = models.AutoField(primary_key=True)
+    file_type = models.CharField(max_length=4, choices=FileType.choices)
     file_size_kb = models.PositiveIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(5120)],
-    )  # DR-037: 1..5120 KB
-    image_url = models.URLField(max_length=500, blank=True, default="")  # DR-069: Cloudinary URL
+    )
+    image_url = models.URLField(max_length=500, blank=True, default="")
+    uploaded_at = models.DateTimeField(default=timezone.now)
     request = models.ForeignKey(
         ServiceRequest,
         on_delete=models.PROTECT,
         related_name="photos",
-    )  # DR-035
+    )
 
     class Meta:
         db_table = "request_photo"
@@ -379,22 +524,13 @@ class RequestPhoto(models.Model):
 
 
 class Task(models.Model):
-    """Scheduled maintenance task created for an accepted service request (DR-032 to DR-034, DR-038 to DR-048, DR-070, DR-085 to DR-087, AS-11)."""
+    """Scheduled maintenance task created for an accepted service request (DR-032..DR-048, DR-095..DR-101, DR-111..DR-113)."""
 
-    class Urgency(models.TextChoices):
-        """Task urgency classification (DR-033)."""
-
-        URGENT = "Urgent", "Urgent"
-        NOT_URGENT = "Not urgent", "Not urgent"
-
-    class CostClass(models.TextChoices):
-        """Cost significance classification against unit budget (DR-034)."""
-
-        SIGNIFICANT = "Significant", "Significant"
-        AFFORDABLE = "Affordable", "Affordable"
+    PriorityLevel = PriorityLevel
+    EscalationLevel = EscalationLevel
 
     class Status(models.TextChoices):
-        """Task execution and confirmation workflow states (DR-044)."""
+        """Task execution and confirmation workflow states."""
 
         PENDING = "Pending", "Pending"
         AWAITING_APPROVAL = "Awaiting Approval", "Awaiting Approval"
@@ -403,119 +539,110 @@ class Task(models.Model):
         CONFIRMED = "Confirmed", "Confirmed"
         DISCARDED = "Discarded", "Discarded"
 
-    class OvertimeStatus(models.TextChoices):
-        """Overtime authorization state with VPA (DR-045)."""
-
-        NOT_NEEDED = "Not needed", "Not needed"
-        AWAITING_VPA = "Awaiting VPA", "Awaiting VPA"
-        APPROVED = "Approved", "Approved"
-        DECLINED = "Declined", "Declined"
-
-    class SatisfactionRating(models.TextChoices):
-        """Requester satisfaction rating on task confirmation (DR-046, AS-11)."""
-
-        POOR = "Poor", "Poor"
-        FAIR = "Fair", "Fair"
-        SATISFACTORY = "Satisfactory", "Satisfactory"
-        GOOD = "Good", "Good"
-        EXCELLENT = "Excellent", "Excellent"
-
-    task_id = models.AutoField(primary_key=True)  # DR-032
+    task_id = models.AutoField(primary_key=True)
     description = models.TextField(
         validators=[MinLengthValidator(1), MaxLengthValidator(1000)],
-    )  # DR-038
-    urgency = models.CharField(max_length=16, choices=Urgency.choices)  # DR-033
-    cost_class = models.CharField(max_length=16, choices=CostClass.choices)  # DR-034
-    priority_level = models.PositiveSmallIntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(4)],
-    )  # DR-039: level 1..4
-    estimated_total_cost = models.DecimalField(
-        max_digits=10,
+    )
+    priority_level = models.CharField(
+        max_length=16,
+        choices=PriorityLevel.choices,
+        default=PriorityLevel.YELLOW,
+    )  # DR-097
+    priority_rank = models.PositiveSmallIntegerField(default=2)  # 4=Red, 3=Orange, 2=Yellow, 1=Blue
+    planned_start = models.DateTimeField()  # DR-098
+    planned_end = models.DateTimeField()  # DR-099
+    actual_start = models.DateTimeField(null=True, blank=True)  # DR-100
+    actual_finish = models.DateTimeField(null=True, blank=True)  # DR-101
+    actual_duration_days = models.DecimalField(
+        max_digits=7,
         decimal_places=2,
-        validators=[MinValueValidator(Decimal("0.00"))],
-    )  # DR-040
-    materials = models.TextField(
-        max_length=500,
+        null=True,
         blank=True,
-        default="",
-    )  # DR-070, CON-05: free-text materials summary (no inventory tables)
-    planned_start = models.DateField()  # DR-041
-    planned_end = models.DateField()  # DR-041
-    actual_start = models.DateTimeField(null=True, blank=True)  # DR-042
-    actual_finish = models.DateField(null=True, blank=True)  # DR-043
+    )  # FR-081
+    delay_days = models.IntegerField(null=True, blank=True)  # FR-081
     status = models.CharField(
         max_length=24,
         choices=Status.choices,
         default=Status.PENDING,
-    )  # DR-044
-    overtime_status = models.CharField(
+    )
+    escalation_level = models.CharField(
         max_length=16,
-        choices=OvertimeStatus.choices,
-        default=OvertimeStatus.NOT_NEEDED,
-    )  # DR-045
-    satisfaction_rating = models.CharField(
-        max_length=16,
-        choices=SatisfactionRating.choices,
+        choices=EscalationLevel.choices,
+        default=EscalationLevel.NONE,
+    )  # DR-112
+    escalation_reason = models.CharField(max_length=500, blank=True, default="")  # DR-111
+    vpa_override_reason = models.CharField(max_length=500, blank=True, default="")  # DR-113
+    satisfaction_rating = models.PositiveSmallIntegerField(
+        null=True,
         blank=True,
-        default="",
-    )  # DR-046, AS-11
-    feedback = models.CharField(max_length=500, blank=True, default="")  # DR-047
-    confirmed_at = models.DateField(null=True, blank=True)  # DR-048
-    denial_reason = models.CharField(max_length=500, blank=True, default="")  # DR-085
+        validators=[MinValueValidator(1), MaxValueValidator(5)],
+    )  # DR-095, FR-083: mandatory 1..5 integer star rating at confirmation, NO default
+    feedback = models.CharField(max_length=500, blank=True, default="")
+    confirmed_at = models.DateTimeField(null=True, blank=True)  # DR-096
+    denial_reason = models.CharField(max_length=500, blank=True, default="")
     request = models.OneToOneField(
         ServiceRequest,
         on_delete=models.PROTECT,
         related_name="task",
-    )  # DR-086, DR-087
+    )  # BR-36: strict 1:1 request-to-task relationship
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.priority_rank = PRIORITY_RANK_MAP.get(self.priority_level, 2)
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            fields_set = set(update_fields)
+            if "priority_level" in fields_set and "priority_rank" not in fields_set:
+                fields_set.add("priority_rank")
+                kwargs["update_fields"] = list(fields_set)
+        super().save(*args, **kwargs)
 
     class Meta:
         db_table = "task"
         constraints = [
             models.CheckConstraint(
-                condition=Q(priority_level__gte=1, priority_level__lte=4),
-                name="task_priority_level_range",
-            ),
-            models.CheckConstraint(
-                condition=Q(estimated_total_cost__gte=Decimal("0.00")),
-                name="task_estimated_cost_non_negative",
+                condition=Q(priority_rank__gte=1, priority_rank__lte=4),
+                name="task_priority_rank_range",
             ),
             models.CheckConstraint(
                 condition=Q(planned_end__gte=F("planned_start")),
                 name="task_planned_end_after_start",
             ),
+            models.CheckConstraint(
+                condition=(
+                    Q(satisfaction_rating__isnull=True)
+                    | Q(satisfaction_rating__gte=1, satisfaction_rating__lte=5)
+                ),
+                name="task_satisfaction_rating_range",
+            ),
         ]
         indexes = [
             models.Index(
-                fields=["status", "-priority_level", "planned_start"],
-                name="idx_task_queue_priority",
-            ),  # FR-037, NFR-001
-            models.Index(
-                fields=["-priority_level", "planned_start", "task_id"],
-                name="idx_task_priority_start",
-            ),  # FR-007, FR-037, NFR-001
+                fields=["status", "-priority_rank", "planned_start"],
+                name="idx_task_status_prio_start",
+            ),  # NFR-012, FR-073
         ]
 
     def __str__(self) -> str:
-        return f"Task {self.task_id} (P{self.priority_level})"
+        return f"Task {self.task_id} ({self.priority_level})"
 
 
 class TaskAssignment(models.Model):
-    """Assignment and release record linking a task to a crew member (DR-049 to DR-050, DR-059, DR-071 to DR-072, DR-088)."""
+    """Assignment and release record linking a task to a crew member (DR-049..DR-050, DR-059, DR-071..DR-072, DR-088)."""
 
-    assignment_id = models.AutoField(primary_key=True)  # DR-049
-    assigned_at = models.DateTimeField(default=timezone.now)  # DR-050
-    released_at = models.DateTimeField(null=True, blank=True)  # DR-059
-    release_reason = models.CharField(max_length=300, blank=True, default="")  # DR-071
+    assignment_id = models.AutoField(primary_key=True)
+    assigned_at = models.DateTimeField(default=timezone.now)
+    released_at = models.DateTimeField(null=True, blank=True)
+    release_reason = models.CharField(max_length=300, blank=True, default="")
     task = models.ForeignKey(
         Task,
         on_delete=models.PROTECT,
         related_name="assignments",
-    )  # DR-072
+    )
     crew = models.ForeignKey(
         CrewMember,
         on_delete=models.PROTECT,
         related_name="assignments",
-    )  # DR-088
+    )
 
     class Meta:
         db_table = "task_assignment"
@@ -525,37 +652,44 @@ class TaskAssignment(models.Model):
 
 
 class AuditLogEntry(models.Model):
-    """Immutable audit trail entry for state transitions and security events (DR-051 to DR-055, DR-060, DR-073 to DR-074, FR-041, BR-17)."""
+    """Immutable audit trail entry for state transitions and security events (DR-102, FR-041, FR-075, BR-29)."""
 
     class Action(models.TextChoices):
-        """Audited operational and security event types (DR-052)."""
+        """Expanded SRS v3.1 audited operational and security event types (DR-102)."""
 
         STATUS_CHANGE = "Status change", "Status change"
+        TRIAGE_ROUTING = "Triage routing", "Triage routing"
+        MANUAL_ESCALATION = "Manual escalation", "Manual escalation"
         CREW_ASSIGNMENT = "Crew assignment", "Crew assignment"
+        CREW_PULL_OUT = "Crew pull-out", "Crew pull-out"
         DATE_CHANGE = "Date change", "Date change"
         PRIORITY_OVERRIDE = "Priority override", "Priority override"
+        TASK_EDIT = "Task edit", "Task edit"
+        DIRECTOR_DECISION = "Director decision", "Director decision"
         VPA_DECISION = "VPA decision", "VPA decision"
+        VPA_OVERRIDE = "VPA override", "VPA override"
+        UNIT_MANAGEMENT = "Unit management", "Unit management"
         DENIED_ACCESS = "Denied access", "Denied access"
         DENIED_DELETION = "Denied deletion", "Denied deletion"
 
-    log_id = models.AutoField(primary_key=True)  # DR-051
-    action = models.CharField(max_length=24, choices=Action.choices)  # DR-052
-    old_value = models.CharField(max_length=500, blank=True, default="")  # DR-053
-    new_value = models.CharField(max_length=500)  # DR-054
-    reason = models.CharField(max_length=300, blank=True, default="")  # DR-060
-    logged_at = models.DateTimeField(default=timezone.now)  # DR-055
+    log_id = models.AutoField(primary_key=True)
+    action = models.CharField(max_length=32, choices=Action.choices)
+    old_value = models.CharField(max_length=500, blank=True, default="")
+    new_value = models.CharField(max_length=500)
+    reason = models.CharField(max_length=300, blank=True, default="")
+    logged_at = models.DateTimeField(default=timezone.now)
     user = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
         related_name="audit_logs",
-    )  # DR-073
+    )
     request = models.ForeignKey(
         ServiceRequest,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="audit_logs",
-    )  # DR-074
+    )
 
     class Meta:
         db_table = "audit_log_entry"
@@ -565,22 +699,22 @@ class AuditLogEntry(models.Model):
 
 
 class Notification(models.Model):
-    """In-app notification tied to a service request and recipient user (DR-056 to DR-057, DR-061, DR-075 to DR-076, AS-12)."""
+    """In-app notification tied to a service request and recipient user (DR-056..DR-057, DR-061, DR-075..DR-076, AS-12)."""
 
-    notification_id = models.AutoField(primary_key=True)  # DR-056
-    message = models.CharField(max_length=200)  # DR-057
-    created_at = models.DateTimeField(default=timezone.now)  # DR-061
-    read_at = models.DateTimeField(null=True, blank=True)  # AS-12
+    notification_id = models.AutoField(primary_key=True)
+    message = models.CharField(max_length=200)
+    created_at = models.DateTimeField(default=timezone.now)
+    read_at = models.DateTimeField(null=True, blank=True)
     user = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
         related_name="notifications",
-    )  # DR-075
+    )
     request = models.ForeignKey(
         ServiceRequest,
         on_delete=models.PROTECT,
         related_name="notifications",
-    )  # DR-076
+    )
 
     class Meta:
         db_table = "notification"

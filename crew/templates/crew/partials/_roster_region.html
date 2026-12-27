@@ -37,10 +37,6 @@
             <label for="{{ form.status.id_for_label }}">Availability</label>
             {{ form.status }}
         </div>
-        <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wide [&_label]:text-cpu-muted [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-cpu-ink/20 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_select]:text-cpu-ink [&_select]:focus:border-cpu-navy [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-navy/20">
-            <label for="{{ form.trade.id_for_label }}">Trade</label>
-            {{ form.trade }}
-        </div>
         <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wide [&_label]:text-cpu-muted [&_input]:min-h-[44px] [&_input]:w-full [&_input]:rounded-xl [&_input]:border [&_input]:border-cpu-ink/20 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2 [&_input]:text-sm [&_input]:text-cpu-ink [&_input]:tabular-nums [&_input]:focus:border-cpu-navy [&_input]:focus:outline-none [&_input]:focus:ring-2 [&_input]:focus:ring-cpu-navy/20">
             <label for="{{ form.limit.id_for_label }}">Rows per page</label>
             {{ form.limit }}
@@ -73,7 +69,6 @@
             <thead class="bg-cpu-paper/90 border-b border-cpu-ink/10 text-xs font-bold uppercase tracking-wide text-cpu-muted">
                 <tr>
                     <th scope="col" class="px-4 py-3">Crew member</th>
-                    <th scope="col" class="px-4 py-3">Trade</th>
                     <th scope="col" class="px-4 py-3 text-right">Level</th>
                     <th scope="col" class="px-4 py-3">Availability</th>
                     <th scope="col" class="px-4 py-3">Service unit</th>
@@ -86,7 +81,6 @@
                         <a class="font-semibold text-cpu-navy hover:underline" href="{% url 'crew:detail' member.crew_id %}">{{ member.full_name }}</a>
                         <div class="text-xs text-cpu-muted tabular-nums">Crew #{{ member.crew_id }}</div>
                     </td>
-                    <td class="px-4 py-3.5 text-cpu-ink">{{ member.trade }}</td>
                     <td class="px-4 py-3.5 text-right font-medium text-cpu-ink tabular-nums">{{ member.maintenance_level }}</td>
                     <td class="px-4 py-3.5">
                         {% with shown_status=member.display_status|default:member.status %}
@@ -114,8 +108,8 @@
             </div>
             <dl class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs pt-1 border-t border-cpu-ink/10">
                 <div>
-                    <dt class="text-cpu-muted font-medium">Trade</dt>
-                    <dd class="font-semibold text-cpu-ink">{{ member.trade }}</dd>
+                    <dt class="text-cpu-muted font-medium">Level</dt>
+                    <dd class="font-semibold text-cpu-ink">{{ member.maintenance_level }}</dd>
                 </div>
                 <div>
                     <dt class="text-cpu-muted font-medium">Level</dt>

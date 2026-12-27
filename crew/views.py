@@ -150,7 +150,6 @@ def _roster_pagination_context(
     base_url = reverse("crew:dashboard")
     base_params = {
         "status": form.cleaned_data.get("status") or "",
-        "trade": form.cleaned_data.get("trade") or "",
         "limit": page.limit,  # type: ignore[attr-defined]
     }
     prev_url = (
@@ -201,7 +200,6 @@ def crew_dashboard_view(request: HttpRequest) -> HttpResponse:
     page = list_crew_for_actor(
         user,
         status=form.cleaned_data.get("status") or None,
-        trade=form.cleaned_data.get("trade") or None,
         limit=form.cleaned_data.get("limit"),
         offset=form.cleaned_data.get("offset") or 0,
     )
@@ -291,10 +289,9 @@ def crew_create_view(request: HttpRequest) -> HttpResponse:
     try:
         member = create_crew_member(
             actor=user,
-            full_name=form.cleaned_data["full_name"],
-            trade=form.cleaned_data["trade"],
+            given_name=form.cleaned_data["given_name"],
+            family_name=form.cleaned_data["family_name"],
             maintenance_level=form.cleaned_data["maintenance_level"],
-            employment_type=form.cleaned_data["employment_type"],
             plumbing_area=form.cleaned_data["plumbing_area"],
         )
     except CrewAccessDeniedError:
@@ -343,12 +340,11 @@ def crew_edit_view(request: HttpRequest, crew_id: int) -> HttpResponse:
     if request.method == "GET":
         form = CrewMemberForm(
             initial={
-                "full_name": member.full_name,
-                "trade": member.trade,
+                "given_name": member.given_name,
+                "family_name": member.family_name,
                 "maintenance_level": member.maintenance_level,
-                "employment_type": member.employment_type,
                 "plumbing_area": member.plumbing_area,
-                "status": member.status if member.status in ("Available", "Unavailable") else "",
+                "status": member.status if member.status in ("Available", "On Leave") else "",
             }
         )
         response = render(
@@ -380,10 +376,9 @@ def crew_edit_view(request: HttpRequest, crew_id: int) -> HttpResponse:
         updated = update_crew_member(
             actor=user,
             crew_id=crew_id,
-            full_name=form.cleaned_data["full_name"],
-            trade=form.cleaned_data["trade"],
+            given_name=form.cleaned_data["given_name"],
+            family_name=form.cleaned_data["family_name"],
             maintenance_level=form.cleaned_data["maintenance_level"],
-            employment_type=form.cleaned_data["employment_type"],
             plumbing_area=form.cleaned_data["plumbing_area"],
             status=form.cleaned_data.get("status") or None,
         )

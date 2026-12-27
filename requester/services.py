@@ -17,10 +17,11 @@ from django.utils import timezone
 from core.approvals import enqueue_pending_requester_for_vpa_approval
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
+    AuthResult,
+    authenticate_account_with_cooldown,
     hash_passcode,
     record_denied_access,
-    verify_dummy_passcode,
-    verify_passcode,
+    validate_passcode_complexity,
 )
 from core.models import (
     NAME_VALIDATOR,
@@ -33,39 +34,31 @@ from core.models import (
     Unit,
     UserAccount,
 )
-from core.routing import (
-    alert_vpa_for_unrouted_request,
-    generate_next_request_number,
-    resolve_responsible_unit,
-)
+from core.routing import generate_next_request_number
 
 logger = logging.getLogger(__name__)
 
-REQUESTER_PASSCODE_LENGTH: int = getattr(settings, "REQUESTER_PASSCODE_LENGTH", 15)
-REQUESTER_COOLDOWN_SECONDS: int = getattr(settings, "REQUESTER_COOLDOWN_SECONDS", 5)
-REQUESTER_COOLDOWN_CACHE_TTL: int = getattr(settings, "REQUESTER_COOLDOWN_CACHE_TTL", 60)
-_REQUESTER_COOLDOWN_CACHE_PREFIX = "requester_login_cooldown"
 REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE: int = getattr(
     settings, "REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE", 25
 )
 REQUESTER_REQUESTS_MAX_PAGE_SIZE: int = getattr(
     settings, "REQUESTER_REQUESTS_MAX_PAGE_SIZE", 100
 )
-FACULTY_ID_MAX_LENGTH = 20
-FULL_NAME_MAX_LENGTH = 100
+EMPLOYEE_ID_MAX_LENGTH = 20
+NAME_PART_MAX_LENGTH = 50
 AFFILIATION_MAX_LENGTH = 100
 STUDENT_AFFILIATION_PATTERN = re.compile(
     r"\b(students?|undergraduates?|freshm[ae]n|sophomores?|pupils?)\b",
     re.IGNORECASE,
 )
 
-FACULTY_ID_REQUIRED_MESSAGE = "Faculty ID is required."
-FACULTY_ID_TOO_LONG_MESSAGE = "Faculty ID must be at most 20 characters."
-DUPLICATE_FACULTY_ID_MESSAGE = "An account with this Faculty ID already exists."
-FULL_NAME_REQUIRED_MESSAGE = "Full name is required."
-FULL_NAME_TOO_LONG_MESSAGE = "Full name must be at most 100 characters."
-FULL_NAME_INVALID_MESSAGE = "Full name may only contain letters, spaces, periods, and hyphens."
-PASSCODE_LENGTH_MESSAGE = "Passcode must be exactly 15 characters long."
+EMPLOYEE_ID_REQUIRED_MESSAGE = "Employee ID is required."
+EMPLOYEE_ID_TOO_LONG_MESSAGE = "Employee ID must be at most 20 characters."
+DUPLICATE_EMPLOYEE_ID_MESSAGE = "An account with this Employee ID already exists."
+GIVEN_NAME_REQUIRED_MESSAGE = "Given name is required."
+FAMILY_NAME_REQUIRED_MESSAGE = "Family name is required."
+NAME_TOO_LONG_MESSAGE = "Name must be at most 50 characters."
+NAME_INVALID_MESSAGE = "Name may only contain letters, spaces, periods, and hyphens."
 AFFILIATION_REQUIRED_MESSAGE = "Affiliation is required."
 AFFILIATION_TOO_LONG_MESSAGE = "Affiliation must be at most 100 characters."
 STUDENT_EXCLUDED_MESSAGE = (
@@ -80,9 +73,6 @@ REQUEST_DETAILS_MAX_LENGTH = 1000
 ROOM_NUMBER_MAX_LENGTH = 20
 OTHER_CATEGORY_TEXT_MAX_LENGTH = 100
 
-UNIT_REQUIRED_MESSAGE = "Please select a registered service unit."
-JOB_TYPE_REQUIRED_MESSAGE = "Please select a valid job type."
-WORK_CATEGORY_REQUIRED_MESSAGE = "Please select a valid work category."
 OTHER_CATEGORY_REQUIRED_MESSAGE = "Please specify the work category when 'Others' is selected."
 OTHER_CATEGORY_TOO_LONG_MESSAGE = "Other category description must be at most 100 characters."
 DETAILS_REQUIRED_MESSAGE = "Request details are required."
@@ -95,7 +85,7 @@ REQUEST_NOT_SAVED_MESSAGE = "Service request could not be saved. Try again."
 
 
 class RequesterRegistrationError(Exception):
-    """Domain or persistence error raised when requester registration fails (FR-011, FR-012)."""
+    """Domain or persistence error raised when requester registration fails (FR-055, FR-056)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -103,28 +93,25 @@ class RequesterRegistrationError(Exception):
         self.message = message
 
 
-def _get_requester_passcode_length() -> int:
-    return int(getattr(settings, "REQUESTER_PASSCODE_LENGTH", REQUESTER_PASSCODE_LENGTH))
-
-
 def list_available_offices() -> QuerySet[Office]:
-    """Return university offices ordered for requester registration selection (DR-063)."""
+    """Return university offices ordered for requester registration selection."""
     return Office.objects.order_by("name", "office_id")
 
 
-def validate_full_name(value: str) -> str:
-    """Validate DR-010 full name characters and ensure at least one letter."""
-    normalized = value.strip()
+def validate_name_part(value: str, *, field_label: str) -> str:
+    """Validate DR-089/DR-105 split name part (1..50 chars, NAME_VALIDATOR, >= 1 letter)."""
+    normalized = (value or "").strip()
     if not normalized:
-        raise RequesterRegistrationError("full_name_required", FULL_NAME_REQUIRED_MESSAGE)
-    if len(normalized) > FULL_NAME_MAX_LENGTH:
-        raise RequesterRegistrationError("full_name_too_long", FULL_NAME_TOO_LONG_MESSAGE)
+        msg = GIVEN_NAME_REQUIRED_MESSAGE if "Given" in field_label else FAMILY_NAME_REQUIRED_MESSAGE
+        raise RequesterRegistrationError("name_required", msg)
+    if len(normalized) > NAME_PART_MAX_LENGTH:
+        raise RequesterRegistrationError("name_too_long", NAME_TOO_LONG_MESSAGE)
     try:
         NAME_VALIDATOR(normalized)
     except ValidationError as exc:
-        raise RequesterRegistrationError("full_name_invalid", FULL_NAME_INVALID_MESSAGE) from exc
+        raise RequesterRegistrationError("name_invalid", NAME_INVALID_MESSAGE) from exc
     if not re.search(r"[A-Za-z]", normalized):
-        raise RequesterRegistrationError("full_name_invalid", FULL_NAME_INVALID_MESSAGE)
+        raise RequesterRegistrationError("name_invalid", NAME_INVALID_MESSAGE)
     return normalized
 
 
@@ -175,25 +162,26 @@ def submit_pending_registration_for_vpa_approval(requester: UserAccount) -> Audi
 def register_requester(
     *,
     login_id: str,
-    full_name: str,
+    given_name: str,
+    family_name: str,
     passcode: str,
     affiliation: str,
     office: Office | None,
     privacy_consent: bool = False,
 ) -> UserAccount:
-    """Validate and register a PENDING Requester account with a salted passcode hash (FR-011, FR-012, NFR-005)."""
+    """Validate and register a PENDING Requester account with Employee ID, split names, and dynamic passcode (FR-055, FR-056)."""
     normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
     if not normalized_login_id:
-        raise RequesterRegistrationError("faculty_id_required", FACULTY_ID_REQUIRED_MESSAGE)
-    if len(normalized_login_id) > FACULTY_ID_MAX_LENGTH:
-        raise RequesterRegistrationError("faculty_id_too_long", FACULTY_ID_TOO_LONG_MESSAGE)
+        raise RequesterRegistrationError("employee_id_required", EMPLOYEE_ID_REQUIRED_MESSAGE)
+    if len(normalized_login_id) > EMPLOYEE_ID_MAX_LENGTH:
+        raise RequesterRegistrationError("employee_id_too_long", EMPLOYEE_ID_TOO_LONG_MESSAGE)
 
-    raw_full_name = full_name if isinstance(full_name, str) else ""
-    normalized_full_name = validate_full_name(raw_full_name)
+    norm_given = validate_name_part(given_name, field_label="Given name")
+    norm_family = validate_name_part(family_name, field_label="Family name")
 
-    expected_passcode_length = _get_requester_passcode_length()
-    if not isinstance(passcode, str) or len(passcode) != expected_passcode_length:
-        raise RequesterRegistrationError("invalid_passcode_length", PASSCODE_LENGTH_MESSAGE)
+    passcode_errors = validate_passcode_complexity(passcode)
+    if passcode_errors:
+        raise RequesterRegistrationError("invalid_passcode", " ".join(passcode_errors))
 
     normalized_affiliation = affiliation.strip() if isinstance(affiliation, str) else ""
     if not normalized_affiliation:
@@ -211,7 +199,7 @@ def register_requester(
         raise RequesterRegistrationError("office_required", OFFICE_REQUIRED_MESSAGE)
 
     if UserAccount.objects.filter(login_id__iexact=normalized_login_id).exists():
-        raise RequesterRegistrationError("duplicate_faculty_id", DUPLICATE_FACULTY_ID_MESSAGE)
+        raise RequesterRegistrationError("duplicate_employee_id", DUPLICATE_EMPLOYEE_ID_MESSAGE)
 
     passcode_hash = hash_passcode(passcode)
 
@@ -219,7 +207,8 @@ def register_requester(
         with transaction.atomic():
             account = UserAccount.objects.create(
                 login_id=normalized_login_id,
-                full_name=normalized_full_name,
+                given_name=norm_given,
+                family_name=norm_family,
                 passcode_hash=passcode_hash,
                 role=UserAccount.Role.REQUESTER,
                 affiliation=normalized_affiliation,
@@ -232,16 +221,13 @@ def register_requester(
             )
     except IntegrityError as exc:
         raise RequesterRegistrationError(
-            "duplicate_faculty_id",
-            DUPLICATE_FACULTY_ID_MESSAGE,
+            "duplicate_employee_id",
+            DUPLICATE_EMPLOYEE_ID_MESSAGE,
         ) from exc
     except DatabaseError as exc:
         logger.exception(
             "Failed to save requester registration",
-            extra={
-                "login_id": normalized_login_id,
-                "office_id": office.office_id,
-            },
+            extra={"login_id": normalized_login_id, "office_id": office.office_id},
         )
         raise RequesterRegistrationError(
             "save_failed",
@@ -249,16 +235,6 @@ def register_requester(
         ) from exc
 
     submit_pending_registration_for_vpa_approval(account)
-
-    logger.info(
-        "Requester registration submitted",
-        extra={
-            "user_id": account.user_id,
-            "login_id": account.login_id,
-            "office_id": office.office_id,
-            "account_status": account.account_status,
-        },
-    )
     return account
 
 
@@ -271,59 +247,7 @@ def get_requester_office(user: UserAccount) -> Office | None:
     return user.office
 
 
-@dataclass(frozen=True, slots=True)
-class RequesterAuthResult:
-    """Outcome of a Requester faculty ID and 15-character passcode authentication attempt."""
-
-    authenticated: bool
-    user: UserAccount | None
-    cooldown_remaining_seconds: int
-    error_code: str
-    message: str
-
-
-def _get_requester_cooldown_seconds() -> int:
-    return int(getattr(settings, "REQUESTER_COOLDOWN_SECONDS", REQUESTER_COOLDOWN_SECONDS))
-
-
-def _get_requester_cooldown_cache_ttl() -> int:
-    return int(getattr(settings, "REQUESTER_COOLDOWN_CACHE_TTL", REQUESTER_COOLDOWN_CACHE_TTL))
-
-
-def _requester_cooldown_cache_key(account_key: str) -> str:
-    return f"{_REQUESTER_COOLDOWN_CACHE_PREFIX}:{account_key}"
-
-
-def get_requester_cooldown_remaining(account_key: str) -> int:
-    """Return whole seconds remaining in an active Requester login cooldown, or 0."""
-    cache_key = _requester_cooldown_cache_key(account_key)
-    cooldown_until: datetime | None = cache.get(cache_key)
-    if cooldown_until is None:
-        return 0
-
-    now = timezone.now()
-    remaining_seconds = (cooldown_until - now).total_seconds()
-    if remaining_seconds <= 0:
-        cache.delete(cache_key)
-        return 0
-    return max(1, math.ceil(remaining_seconds))
-
-
-def trigger_requester_cooldown(account_key: str) -> int:
-    """Start the configured login cooldown for the given Requester account key."""
-    cooldown_seconds = _get_requester_cooldown_seconds()
-    cooldown_until = timezone.now() + timedelta(seconds=cooldown_seconds)
-    cache.set(
-        _requester_cooldown_cache_key(account_key),
-        cooldown_until,
-        timeout=_get_requester_cooldown_cache_ttl(),
-    )
-    return cooldown_seconds
-
-
-def clear_requester_cooldown(account_key: str) -> None:
-    """Clear any stored Requester cooldown state for the given account key."""
-    cache.delete(_requester_cooldown_cache_key(account_key))
+RequesterAuthResult = AuthResult
 
 
 def authenticate_requester(
@@ -331,117 +255,14 @@ def authenticate_requester(
     login_id: str,
     passcode: str,
     path: str = "/requester/login/",
-) -> RequesterAuthResult:
-    """Authenticate an ACTIVE Requester by faculty ID and 15-character passcode with 5-second cooldown (FR-013, CON-002, NFR-005, NFR-010)."""
-    passcode_length = _get_requester_passcode_length()
-    normalized_login_id = login_id.strip() if isinstance(login_id, str) else ""
-
-    user: UserAccount | None = None
-    if normalized_login_id:
-        user = (
-            UserAccount.objects.select_related("unit", "office")
-            .filter(
-                login_id=normalized_login_id,
-                role=UserAccount.Role.REQUESTER,
-            )
-            .first()
-        )
-
-    account_key = (
-        str(user.user_id)
-        if user is not None
-        else f"missing:{normalized_login_id.lower() or 'blank'}"
-    )
-
-    remaining = get_requester_cooldown_remaining(account_key)
-    if remaining > 0:
-        logger.warning(
-            "Requester login blocked by active cooldown",
-            extra={
-                "account_key": account_key,
-                "cooldown_remaining_seconds": remaining,
-                "path": path,
-            },
-        )
-        return RequesterAuthResult(
-            authenticated=False,
-            user=None,
-            cooldown_remaining_seconds=remaining,
-            error_code="cooldown_active",
-            message=f"Too many attempts. Please wait {remaining} second(s) before trying again.",
-        )
-
-    if not normalized_login_id or not isinstance(passcode, str) or len(passcode) != passcode_length:
-        verify_dummy_passcode(passcode if isinstance(passcode, str) and passcode else "invalid")
-        cooldown_seconds = trigger_requester_cooldown(account_key)
-        if user is not None:
-            record_denied_access(
-                user=user,
-                path=path,
-                method="POST",
-                reason=f"Requester login failed: passcode must be exactly {passcode_length} characters.",
-            )
-        return RequesterAuthResult(
-            authenticated=False,
-            user=None,
-            cooldown_remaining_seconds=cooldown_seconds,
-            error_code="invalid_length",
-            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
-        )
-
-    if user is None:
-        verify_dummy_passcode(passcode)
-        cooldown_seconds = trigger_requester_cooldown(account_key)
-        return RequesterAuthResult(
-            authenticated=False,
-            user=None,
-            cooldown_remaining_seconds=cooldown_seconds,
-            error_code="invalid_credentials",
-            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
-        )
-
-    if not verify_passcode(passcode, user.passcode_hash):
-        cooldown_seconds = trigger_requester_cooldown(account_key)
-        record_denied_access(
-            user=user,
-            path=path,
-            method="POST",
-            reason="Requester login failed: passcode mismatch.",
-        )
-        return RequesterAuthResult(
-            authenticated=False,
-            user=None,
-            cooldown_remaining_seconds=cooldown_seconds,
-            error_code="invalid_credentials",
-            message=f"Invalid faculty ID or passcode. Please wait {cooldown_seconds} seconds before trying again.",
-        )
-
-    if not user.is_active or user.account_status != UserAccount.AccountStatus.ACTIVE:
-        cooldown_seconds = trigger_requester_cooldown(account_key)
-        record_denied_access(
-            user=user,
-            path=path,
-            method="POST",
-            reason=(
-                f"Requester login failed: account status is {user.account_status} "
-                f"(is_active={user.is_active})."
-            ),
-        )
-        return RequesterAuthResult(
-            authenticated=False,
-            user=None,
-            cooldown_remaining_seconds=cooldown_seconds,
-            error_code="account_inactive",
-            message=f"Account is not active. Please wait {cooldown_seconds} seconds before trying again.",
-        )
-
-    clear_requester_cooldown(account_key)
-    return RequesterAuthResult(
-        authenticated=True,
-        user=user,
-        cooldown_remaining_seconds=0,
-        error_code="",
-        message="",
+) -> AuthResult:
+    """Authenticate an ACTIVE Requester by Employee ID and dynamic passcode with unified 5s cooldown (FR-057, NFR-017)."""
+    return authenticate_account_with_cooldown(
+        login_id=login_id,
+        passcode=passcode,
+        allowed_roles=frozenset({UserAccount.Role.REQUESTER}),
+        path=path,
+        label="Requester login",
     )
 
 
@@ -565,16 +386,15 @@ def list_available_units() -> QuerySet[Unit]:
 def submit_service_request(
     *,
     requester: UserAccount,
-    unit: Unit | None = None,
-    job_type: str,
-    work_category: str,
+    job_type: str = "",
+    work_category: str = "",
     details: str,
     room_number: str,
     office: Office | None,
     building: Building | None,
     other_category_text: str = "",
 ) -> ServiceRequest:
-    """Validate, generate SR-YYYY-NNNNN, route by job_type (or hold & alert VPA), and save SUBMITTED ServiceRequest (FR-015, FR-017, DR-020..025, DR-029..030, DR-065..068, BR-003)."""
+    """Validate, generate SR-YYYY-NNNNN, and queue SUBMITTED request for Director triage (FR-058, FR-059)."""
     if requester.role != UserAccount.Role.REQUESTER:
         raise PermissionError("Only Requester accounts may submit service requests.")
     if not requester.is_active or requester.account_status != UserAccount.AccountStatus.ACTIVE:
@@ -585,20 +405,13 @@ def submit_service_request(
 
     field_errors: dict[str, str] = {}
 
-    if unit is not None and (
-        not isinstance(unit, Unit)
-        or unit.pk is None
-        or not Unit.objects.filter(unit_id=unit.unit_id).exists()
-    ):
-        field_errors["unit"] = UNIT_REQUIRED_MESSAGE
-
     normalized_job_type = job_type.strip() if isinstance(job_type, str) else ""
-    if normalized_job_type not in ServiceRequest.JobType.values:
-        field_errors["job_type"] = JOB_TYPE_REQUIRED_MESSAGE
+    if normalized_job_type and normalized_job_type not in ServiceRequest.JobType.values:
+        field_errors["job_type"] = "Please select a valid job type hint."
 
     normalized_work_category = work_category.strip() if isinstance(work_category, str) else ""
-    if normalized_work_category not in ServiceRequest.WorkCategory.values:
-        field_errors["work_category"] = WORK_CATEGORY_REQUIRED_MESSAGE
+    if normalized_work_category and normalized_work_category not in ServiceRequest.WorkCategory.values:
+        field_errors["work_category"] = "Please select a valid work category hint."
 
     normalized_other = other_category_text.strip() if isinstance(other_category_text, str) else ""
     if normalized_work_category == ServiceRequest.WorkCategory.OTHERS:
@@ -645,8 +458,6 @@ def submit_service_request(
         )
 
     assert office is not None and building is not None
-    routed_unit = resolve_responsible_unit(normalized_job_type)
-
     max_attempts = 5
     for attempt in range(max_attempts):
         try:
@@ -667,42 +478,25 @@ def submit_service_request(
                     requester=requester,
                     office=office,
                     building=building,
-                    unit=routed_unit,
+                    unit=None,
                 )
-                if routed_unit is not None:
-                    AuditLogEntry.objects.create(
-                        action=AuditLogEntry.Action.STATUS_CHANGE,
-                        old_value="",
-                        new_value=ServiceRequest.Status.SUBMITTED,
-                        reason=(
-                            f"Service request {service_request.request_number} submitted "
-                            f"and routed to {routed_unit.name}"
-                        )[:300],
-                        user=requester,
-                        request=service_request,
-                    )
-                else:
-                    alert_vpa_for_unrouted_request(service_request)
-                    AuditLogEntry.objects.create(
-                        action=AuditLogEntry.Action.STATUS_CHANGE,
-                        old_value="",
-                        new_value="Held: awaiting VPA routing",
-                        reason=(
-                            f"No registered unit handles job type '{normalized_job_type}'; "
-                            "VPA alerted."
-                        )[:300],
-                        user=requester,
-                        request=service_request,
-                    )
+                AuditLogEntry.objects.create(
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    old_value="",
+                    new_value=ServiceRequest.Status.SUBMITTED,
+                    reason=(
+                        f"Service request {service_request.request_number} submitted "
+                        "to Unit Director triage queue"
+                    )[:300],
+                    user=requester,
+                    request=service_request,
+                )
             break
         except IntegrityError as exc:
             if attempt == max_attempts - 1:
                 logger.exception(
                     "Failed to generate unique service request number",
-                    extra={
-                        "requester_id": requester.user_id,
-                        "unit_id": routed_unit.unit_id if routed_unit else None,
-                    },
+                    extra={"requester_id": requester.user_id},
                 )
                 raise ServiceRequestSubmissionError(
                     "save_failed",
@@ -711,26 +505,13 @@ def submit_service_request(
         except DatabaseError as exc:
             logger.exception(
                 "Failed to save service request",
-                extra={
-                    "requester_id": requester.user_id,
-                    "unit_id": routed_unit.unit_id if routed_unit else None,
-                },
+                extra={"requester_id": requester.user_id},
             )
             raise ServiceRequestSubmissionError(
                 "save_failed",
                 REQUEST_NOT_SAVED_MESSAGE,
             ) from exc
 
-    logger.info(
-        "Service request submitted",
-        extra={
-            "request_id": service_request.request_id,
-            "request_number": service_request.request_number,
-            "requester_id": requester.user_id,
-            "unit_id": routed_unit.unit_id if routed_unit else None,
-            "held": routed_unit is None,
-        },
-    )
     return service_request
 
 
@@ -750,15 +531,14 @@ def list_requester_notifications(
     )
 
 
-TASK_FEEDBACK_MAX_LENGTH = 500  # AS-10, DR-033
-DEFAULT_SATISFACTION_RATING = Task.SatisfactionRating.FAIR  # FR-020, DR-032
-INVALID_SATISFACTION_RATING_MESSAGE = "Please select a valid satisfaction rating."
+TASK_FEEDBACK_MAX_LENGTH = 500
+INVALID_SATISFACTION_RATING_MESSAGE = "Please select a star rating from 1 to 5."
 FEEDBACK_TOO_LONG_MESSAGE = "Feedback must be at most 500 characters."
 CONFIRMATION_NOT_SAVED_MESSAGE = "Confirmation not saved. Try again."
 
 
 class TaskConfirmationError(Exception):
-    """Domain or persistence error raised when confirming a Finished task fails (FR-020, BR-009)."""
+    """Domain or persistence error raised when confirming a Finished task fails (FR-083)."""
 
     def __init__(
         self,
@@ -777,11 +557,11 @@ def confirm_finished_task(
     *,
     requester: UserAccount,
     request_id: int,
-    satisfaction_rating: str = "",
+    satisfaction_rating: int | str | None = None,
     feedback: str = "",
     path: str = "",
 ) -> Task:
-    """Atomically confirm a Finished task with rating (default Fair), optional feedback, and audit log (FR-020, BR-009, BR-013, DR-032 to DR-034, FR-042)."""
+    """Atomically confirm a Finished task with mandatory 1..5 integer star rating (FR-083, DR-095, DR-096)."""
     if (
         requester.role != UserAccount.Role.REQUESTER
         or not requester.is_active
@@ -789,17 +569,26 @@ def confirm_finished_task(
     ):
         raise PermissionError("Only active Requester accounts may confirm finished tasks.")
 
-    raw_rating = satisfaction_rating.strip() if isinstance(satisfaction_rating, str) else ""
-    if not raw_rating:
-        resolved_rating = DEFAULT_SATISFACTION_RATING
-    elif raw_rating not in Task.SatisfactionRating.values:
+    if satisfaction_rating is None or str(satisfaction_rating).strip() == "":
         raise TaskConfirmationError(
             "invalid_rating",
             INVALID_SATISFACTION_RATING_MESSAGE,
             field_errors={"satisfaction_rating": INVALID_SATISFACTION_RATING_MESSAGE},
         )
-    else:
-        resolved_rating = raw_rating
+    try:
+        resolved_rating = int(str(satisfaction_rating).strip())
+    except (TypeError, ValueError) as exc:
+        raise TaskConfirmationError(
+            "invalid_rating",
+            INVALID_SATISFACTION_RATING_MESSAGE,
+            field_errors={"satisfaction_rating": INVALID_SATISFACTION_RATING_MESSAGE},
+        ) from exc
+    if resolved_rating < 1 or resolved_rating > 5:
+        raise TaskConfirmationError(
+            "invalid_rating",
+            INVALID_SATISFACTION_RATING_MESSAGE,
+            field_errors={"satisfaction_rating": INVALID_SATISFACTION_RATING_MESSAGE},
+        )
 
     normalized_feedback = feedback.strip() if isinstance(feedback, str) else ""
     if len(normalized_feedback) > TASK_FEEDBACK_MAX_LENGTH:
@@ -812,7 +601,6 @@ def confirm_finished_task(
     forbidden_request_number: str | None = None
     try:
         with transaction.atomic():
-            # Lock ServiceRequest and Task separately without nullable outer joins for PostgreSQL compatibility.
             service_request = (
                 ServiceRequest.objects.select_for_update()
                 .filter(request_id=request_id)
@@ -835,14 +623,14 @@ def confirm_finished_task(
                         "Only Finished tasks can be confirmed.",
                     )
 
-                confirmed_date = timezone.localdate()
-                if task.actual_finish is not None and confirmed_date < task.actual_finish:
-                    confirmed_date = task.actual_finish
+                confirmed_at = timezone.now()
+                if task.actual_finish is not None and confirmed_at < task.actual_finish:
+                    confirmed_at = task.actual_finish
 
                 previous_status = task.status
                 task.satisfaction_rating = resolved_rating
                 task.feedback = normalized_feedback
-                task.confirmed_at = confirmed_date
+                task.confirmed_at = confirmed_at
                 task.status = Task.Status.CONFIRMED
                 task.save(
                     update_fields=[
@@ -859,7 +647,7 @@ def confirm_finished_task(
                     new_value=Task.Status.CONFIRMED,
                     reason=(
                         f"Requester confirmed Task #{task.task_id} "
-                        f"({service_request.request_number}) with rating '{resolved_rating}'"
+                        f"({service_request.request_number}) with {resolved_rating}-star rating"
                     )[:300],
                     user=requester,
                     request=service_request,

@@ -4,6 +4,7 @@
 @source "../../requester/templates";
 @source "../../unit/templates";
 @source "../../vpa/templates";
+@source "../../director/templates";
 @source "../../crew/templates";
 @source "../../static/js";
 

@@ -19,7 +19,7 @@
             </div>
             <div class="flex flex-col items-start gap-1.5 sm:items-end">
                 <p id="connection-state" class="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900/90 px-3 py-1 text-xs font-semibold text-slate-200" role="status" aria-live="polite">Connecting to task service…</p>
-                <p id="last-updated" class="text-xs text-slate-300 tabular-nums sm:text-sm">Last updated: {{ updated_at_dt|date:"M j, Y, g:i:s A" }}</p>
+                <p id="last-updated" class="text-xs text-slate-300 tabular-nums sm:text-sm">Last updated: {{ updated_at_dt|manila_audit_dt }}</p>
             </div>
         </div>
     </header>
@@ -34,7 +34,7 @@
         <section class="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/95 shadow-2xl" aria-labelledby="fms-task-heading">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4 sm:px-6">
                 <div>
-                    <p class="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">Unit operations · IF-004 / IF-005</p>
+                    <p class="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">Unit operations · IF-014</p>
                     <h2 id="fms-task-heading" class="text-lg font-bold tracking-tight text-white sm:text-xl">Current tasks</h2>
                 </div>
                 <p id="task-count" class="inline-flex min-h-[34px] items-center rounded-full border border-cpu-gold/40 bg-cpu-gold/15 px-3.5 py-1 text-xs font-bold tracking-wide text-cpu-gold tabular-nums sm:text-sm">
@@ -72,7 +72,6 @@
                             <th scope="col">Crew</th>
                             <th scope="col">Planned start</th>
                             <th scope="col">Planned end</th>
-                            <th scope="col">Urgency</th>
                             <th scope="col">Status</th>
                         </tr>
                     </thead>
@@ -80,14 +79,14 @@
                         {% for task in tasks %}
                         <tr class="hover:bg-slate-800/45 transition-colors">
                             <td>
-                                {% if task.priority_level == 4 %}
-                                <span class="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap">Priority 4</span>
-                                {% elif task.priority_level == 3 %}
-                                <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap">Priority 3</span>
-                                {% elif task.priority_level == 2 %}
-                                <span class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap">Priority 2</span>
+                                {% if task.priority_level == 'Red' %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap">Red</span>
+                                {% elif task.priority_level == 'Orange' %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-orange-400/40 bg-orange-500/20 px-2.5 py-1 text-xs font-bold text-orange-200 whitespace-nowrap">Orange</span>
+                                {% elif task.priority_level == 'Yellow' %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap">Yellow</span>
                                 {% else %}
-                                <span class="inline-flex items-center gap-1.5 rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap">Priority {{ task.priority_level }}</span>
+                                <span class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap">Blue</span>
                                 {% endif %}
                             </td>
                             <td class="font-semibold text-white">{{ task.description }}</td>
@@ -95,13 +94,6 @@
                             <td class="text-slate-200">{{ task.crew_names|join:", " }}</td>
                             <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_start }}</td>
                             <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_end }}</td>
-                            <td>
-                                {% if task.urgency == 'Urgent' %}
-                                <span class="inline-flex items-center rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap">{{ task.urgency }}</span>
-                                {% else %}
-                                <span class="inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 whitespace-nowrap">{{ task.urgency }}</span>
-                                {% endif %}
-                            </td>
                             <td>
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     {% if task.status == 'In Progress' %}

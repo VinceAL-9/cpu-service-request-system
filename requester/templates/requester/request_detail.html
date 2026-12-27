@@ -1,10 +1,11 @@
 {% extends "requester/base.html" %}
+{% load ui %}
 
 {% block title %}Service Request {{ service_request.request_number }} — {{ interface_id }}{% endblock %}
 
 {% block crumb %}<a class="crumb" href="{% url 'requester:dashboard' %}">My requests /</a>{% endblock %}
 {% block heading %}{{ service_request.request_number }}{% endblock %}
-{% block subheading %}<p>Sent {{ service_request.submitted_at|date:"M j, Y, g:i A" }}</p>{% endblock %}
+{% block subheading %}<p>Sent {{ service_request.submitted_at|manila_dt }}</p>{% endblock %}
 
 {% block content %}
 {% include "requester/partials/_request_detail_body.html" %}

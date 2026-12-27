@@ -1,8 +1,9 @@
-"""Forms for validating Requester HTTP boundary inputs (IF-002, FR-011)."""
+"""Forms for validating Requester HTTP boundary inputs (IF-012, SRS v3.1)."""
 
 from django import forms
 from django.core.exceptions import ValidationError
 
+from core.auth import validate_passcode_complexity
 from core.models import ServiceRequest, UserAccount
 from requester.services import (
     AFFILIATION_MAX_LENGTH,
@@ -12,85 +13,88 @@ from requester.services import (
     DETAILS_REQUIRED_MESSAGE,
     DETAILS_TOO_LONG_MESSAGE,
     DETAILS_TOO_SHORT_MESSAGE,
-    DUPLICATE_FACULTY_ID_MESSAGE,
-    FACULTY_ID_MAX_LENGTH,
-    FACULTY_ID_REQUIRED_MESSAGE,
-    FACULTY_ID_TOO_LONG_MESSAGE,
-    FULL_NAME_MAX_LENGTH,
-    FULL_NAME_REQUIRED_MESSAGE,
-    FULL_NAME_TOO_LONG_MESSAGE,
-    JOB_TYPE_REQUIRED_MESSAGE,
+    DUPLICATE_EMPLOYEE_ID_MESSAGE,
+    EMPLOYEE_ID_MAX_LENGTH,
+    EMPLOYEE_ID_REQUIRED_MESSAGE,
+    EMPLOYEE_ID_TOO_LONG_MESSAGE,
+    FAMILY_NAME_REQUIRED_MESSAGE,
+    GIVEN_NAME_REQUIRED_MESSAGE,
+    NAME_PART_MAX_LENGTH,
+    NAME_TOO_LONG_MESSAGE,
     OFFICE_REQUIRED_MESSAGE,
     OTHER_CATEGORY_REQUIRED_MESSAGE,
     OTHER_CATEGORY_TEXT_MAX_LENGTH,
     OTHER_CATEGORY_TOO_LONG_MESSAGE,
-    PASSCODE_LENGTH_MESSAGE,
     REQUEST_DETAILS_MAX_LENGTH,
     REQUEST_DETAILS_MIN_LENGTH,
     ROOM_NUMBER_MAX_LENGTH,
     ROOM_NUMBER_REQUIRED_MESSAGE,
     ROOM_NUMBER_TOO_LONG_MESSAGE,
     STUDENT_EXCLUDED_MESSAGE,
-    UNIT_REQUIRED_MESSAGE,
-    WORK_CATEGORY_REQUIRED_MESSAGE,
     RequesterRegistrationError,
-    _get_requester_passcode_length,
     is_student_affiliation,
     list_available_buildings,
     list_available_offices,
-    list_available_units,
-    validate_full_name,
+    validate_name_part,
 )
 
 
 class RequesterLoginForm(forms.Form):
-    """Validate requester faculty ID and 15-character passcode submission (FR-013, DR-081)."""
+    """Validate requester Employee ID and dynamic passcode submission (FR-057, DR-090)."""
 
     login_id = forms.CharField(
-        max_length=FACULTY_ID_MAX_LENGTH,
+        max_length=EMPLOYEE_ID_MAX_LENGTH,
         strip=True,
         required=False,
-        label="Faculty ID",
+        label="Employee ID",
     )
     passcode = forms.CharField(
         required=False,
         strip=False,
-        label="15-character passcode",
+        label="Passcode",
         widget=forms.PasswordInput(render_value=False),
     )
 
 
 class RequesterRegistrationForm(forms.Form):
-    """Validate requester self-registration inputs (FR-011, DR-010 to DR-013, DR-063, DR-081, DR-082, CON-004, BR-006)."""
+    """Validate requester self-registration inputs (FR-055, DR-089, DR-090, DR-104, DR-105, NFR-014)."""
 
     login_id = forms.CharField(
-        max_length=FACULTY_ID_MAX_LENGTH,
+        max_length=EMPLOYEE_ID_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Faculty ID",
+        label="Employee ID",
         error_messages={
-            "required": FACULTY_ID_REQUIRED_MESSAGE,
-            "max_length": FACULTY_ID_TOO_LONG_MESSAGE,
+            "required": EMPLOYEE_ID_REQUIRED_MESSAGE,
+            "max_length": EMPLOYEE_ID_TOO_LONG_MESSAGE,
         },
     )
-    full_name = forms.CharField(
-        max_length=FULL_NAME_MAX_LENGTH,
+    given_name = forms.CharField(
+        max_length=NAME_PART_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Full name",
+        label="Given name",
         error_messages={
-            "required": FULL_NAME_REQUIRED_MESSAGE,
-            "max_length": FULL_NAME_TOO_LONG_MESSAGE,
+            "required": GIVEN_NAME_REQUIRED_MESSAGE,
+            "max_length": NAME_TOO_LONG_MESSAGE,
+        },
+    )
+    family_name = forms.CharField(
+        max_length=NAME_PART_MAX_LENGTH,
+        strip=True,
+        required=True,
+        label="Family name",
+        error_messages={
+            "required": FAMILY_NAME_REQUIRED_MESSAGE,
+            "max_length": NAME_TOO_LONG_MESSAGE,
         },
     )
     passcode = forms.CharField(
         required=True,
         strip=False,
-        label="15-character passcode",
+        label="Passcode (min. 8 chars, letter + number + symbol)",
         widget=forms.PasswordInput(render_value=False),
-        error_messages={
-            "required": PASSCODE_LENGTH_MESSAGE,
-        },
+        error_messages={"required": "Passcode is required."},
     )
     affiliation = forms.CharField(
         max_length=AFFILIATION_MAX_LENGTH,
@@ -128,29 +132,36 @@ class RequesterRegistrationForm(forms.Form):
     def clean_login_id(self) -> str:
         login_id: str = (self.cleaned_data.get("login_id") or "").strip()
         if not login_id:
-            self.error_code = self.error_code or "faculty_id_required"
-            raise ValidationError(FACULTY_ID_REQUIRED_MESSAGE, code="faculty_id_required")
-        if len(login_id) > FACULTY_ID_MAX_LENGTH:
-            self.error_code = self.error_code or "faculty_id_too_long"
-            raise ValidationError(FACULTY_ID_TOO_LONG_MESSAGE, code="faculty_id_too_long")
+            self.error_code = self.error_code or "employee_id_required"
+            raise ValidationError(EMPLOYEE_ID_REQUIRED_MESSAGE, code="employee_id_required")
+        if len(login_id) > EMPLOYEE_ID_MAX_LENGTH:
+            self.error_code = self.error_code or "employee_id_too_long"
+            raise ValidationError(EMPLOYEE_ID_TOO_LONG_MESSAGE, code="employee_id_too_long")
         if UserAccount.objects.filter(login_id__iexact=login_id).exists():
-            self.error_code = "duplicate_faculty_id"
-            raise ValidationError(DUPLICATE_FACULTY_ID_MESSAGE, code="duplicate_faculty_id")
+            self.error_code = "duplicate_employee_id"
+            raise ValidationError(DUPLICATE_EMPLOYEE_ID_MESSAGE, code="duplicate_employee_id")
         return login_id
 
-    def clean_full_name(self) -> str:
-        raw_full_name: str = self.cleaned_data.get("full_name") or ""
+    def clean_given_name(self) -> str:
         try:
-            return validate_full_name(raw_full_name)
+            return validate_name_part(self.cleaned_data.get("given_name") or "", field_label="Given name")
+        except RequesterRegistrationError as exc:
+            self.error_code = self.error_code or exc.error_code
+            raise ValidationError(exc.message, code=exc.error_code) from exc
+
+    def clean_family_name(self) -> str:
+        try:
+            return validate_name_part(self.cleaned_data.get("family_name") or "", field_label="Family name")
         except RequesterRegistrationError as exc:
             self.error_code = self.error_code or exc.error_code
             raise ValidationError(exc.message, code=exc.error_code) from exc
 
     def clean_passcode(self) -> str:
         passcode: str = self.cleaned_data.get("passcode") or ""
-        if len(passcode) != _get_requester_passcode_length():
-            self.error_code = self.error_code or "invalid_passcode_length"
-            raise ValidationError(PASSCODE_LENGTH_MESSAGE, code="invalid_passcode_length")
+        errors = validate_passcode_complexity(passcode)
+        if errors:
+            self.error_code = self.error_code or "invalid_passcode"
+            raise ValidationError(errors)
         return passcode
 
     def clean_affiliation(self) -> str:
@@ -168,35 +179,17 @@ class RequesterRegistrationForm(forms.Form):
 
 
 class ServiceRequestForm(forms.Form):
-    """Validate requester New Request submission (FR-015, DR-021..025, DR-065..067, BR-003)."""
+    """Validate requester New Request submission for Director triage (FR-058, FR-059, no unit field)."""
 
-    unit = forms.ModelChoiceField(
-        queryset=list_available_units(),
-        required=True,
-        empty_label="Select service unit",
-        label="Service unit",
-        error_messages={
-            "required": UNIT_REQUIRED_MESSAGE,
-            "invalid_choice": UNIT_REQUIRED_MESSAGE,
-        },
-    )
     job_type = forms.ChoiceField(
-        choices=[("", "Select job type"), *ServiceRequest.JobType.choices],
-        required=True,
-        label="Job type",
-        error_messages={
-            "required": JOB_TYPE_REQUIRED_MESSAGE,
-            "invalid_choice": JOB_TYPE_REQUIRED_MESSAGE,
-        },
+        choices=[("", "Optional: job type hint"), *ServiceRequest.JobType.choices],
+        required=False,
+        label="Job type hint (optional)",
     )
     work_category = forms.ChoiceField(
-        choices=[("", "Select work category"), *ServiceRequest.WorkCategory.choices],
-        required=True,
-        label="Work category",
-        error_messages={
-            "required": WORK_CATEGORY_REQUIRED_MESSAGE,
-            "invalid_choice": WORK_CATEGORY_REQUIRED_MESSAGE,
-        },
+        choices=[("", "Optional: work category hint"), *ServiceRequest.WorkCategory.choices],
+        required=False,
+        label="Work category hint (optional)",
     )
     other_category_text = forms.CharField(
         max_length=OTHER_CATEGORY_TEXT_MAX_LENGTH,
@@ -209,22 +202,20 @@ class ServiceRequestForm(forms.Form):
                 "placeholder": "e.g., Welding, Glass replacement",
             }
         ),
-        error_messages={
-            "max_length": OTHER_CATEGORY_TOO_LONG_MESSAGE,
-        },
+        error_messages={"max_length": OTHER_CATEGORY_TOO_LONG_MESSAGE},
     )
     details = forms.CharField(
         min_length=REQUEST_DETAILS_MIN_LENGTH,
         max_length=REQUEST_DETAILS_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Details",
+        label="Concern details",
         widget=forms.Textarea(
             attrs={
                 "rows": 4,
                 "minlength": REQUEST_DETAILS_MIN_LENGTH,
                 "maxlength": REQUEST_DETAILS_MAX_LENGTH,
-                "placeholder": "e.g., Leaking faucet in Room 204 since Monday morning; floor is wet.",
+                "placeholder": "Describe the issue, exact location, and impact.",
             }
         ),
         error_messages={
@@ -237,12 +228,9 @@ class ServiceRequestForm(forms.Form):
         max_length=ROOM_NUMBER_MAX_LENGTH,
         strip=True,
         required=True,
-        label="Room number",
+        label="Room number / area",
         widget=forms.TextInput(
-            attrs={
-                "maxlength": ROOM_NUMBER_MAX_LENGTH,
-                "placeholder": "e.g., 204 or Lab 3",
-            }
+            attrs={"maxlength": ROOM_NUMBER_MAX_LENGTH, "placeholder": "e.g., 204 or Lab 3"}
         ),
         error_messages={
             "required": ROOM_NUMBER_REQUIRED_MESSAGE,
@@ -253,7 +241,7 @@ class ServiceRequestForm(forms.Form):
         queryset=list_available_offices(),
         required=True,
         empty_label="Select office",
-        label="Office",
+        label="Requesting office",
         error_messages={
             "required": OFFICE_REQUIRED_MESSAGE,
             "invalid_choice": OFFICE_REQUIRED_MESSAGE,
@@ -272,7 +260,6 @@ class ServiceRequestForm(forms.Form):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
-        self.fields["unit"].queryset = list_available_units()  # type: ignore[attr-defined]
         self.fields["office"].queryset = list_available_offices()  # type: ignore[attr-defined]
         self.fields["building"].queryset = list_available_buildings()  # type: ignore[attr-defined]
 
@@ -299,16 +286,24 @@ class ServiceRequestForm(forms.Form):
 
 
 class TaskConfirmationForm(forms.Form):
-    """Validate requester confirmation rating and optional feedback (FR-020, DR-032, DR-033)."""
+    """Validate mandatory 1-5 integer star rating and optional feedback (FR-083, DR-095)."""
 
-    satisfaction_rating = forms.CharField(
-        required=False,
-        strip=True,
-        label="Satisfaction rating",
+    satisfaction_rating = forms.IntegerField(
+        min_value=1,
+        max_value=5,
+        required=True,
+        label="Star rating (1–5)",
+        error_messages={
+            "required": "Please select a star rating from 1 to 5.",
+            "invalid": "Please select a star rating from 1 to 5.",
+            "min_value": "Please select a star rating from 1 to 5.",
+            "max_value": "Please select a star rating from 1 to 5.",
+        },
     )
     feedback = forms.CharField(
         required=False,
         strip=True,
+        max_length=500,
         label="Feedback (optional)",
         widget=forms.Textarea(attrs={"rows": 3, "maxlength": 500}),
     )

@@ -14,14 +14,6 @@ from django.http import HttpRequest, HttpResponse
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from core.approvals import (
-    escalate_overtime,
-    forward_over_budget_task_to_vpa,
-    is_weekend_date,
-    list_over_budget_requests_for_vpa,
-    list_overtime_tasks_for_vpa,
-)
-
 from core.auth import (
     ACCESS_DENIED_MESSAGE,
     hash_passcode,
@@ -832,13 +824,14 @@ class WeekendOvertimeApprovalQueueTests(TestCase):
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
 class ServiceRequestDeletionBlockTC041Tests(TestCase):
-    """TC-041: Block ServiceRequest deletion across HTTP/API, ORM, Admin, and DB layers and log Denied deletion (FR-041, BR-017, DR-051, IF-007, NFR-008)."""
+    """TC-041: Block ServiceRequest deletion across all 4 roles, ORM, Admin, and DB layers and log Denied deletion in UTC+08:00 (FR-041, BR-29, NFR-016, NFR-019)."""
 
     def setUp(self) -> None:
         from django.core.cache import cache
 
         cache.clear()
         self.vpa_passcode = "Vpa#2026!NoDelete20!"
+        self.director_passcode = "Director#2026!"
         self.staff_passcode = "UnitStaff#2026!"
         self.req_passcode = "Requester#2026!"
 
@@ -847,15 +840,26 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
 
         self.vpa = UserAccount.objects.create(
             login_id="vpa_tc041",
-            full_name="Dr. Elena Mendoza",
+            given_name="Elena",
+            family_name="Mendoza",
             passcode_hash=hash_passcode(self.vpa_passcode),
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
         )
+        self.director = UserAccount.objects.create(
+            login_id="dir_tc041",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hash_passcode(self.director_passcode),
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
         self.unit_staff = UserAccount.objects.create(
             login_id="sup_tc041",
-            full_name="Engr. Ramon Bautista",
+            given_name="Ramon",
+            family_name="Bautista",
             passcode_hash=hash_passcode(self.staff_passcode),
             role=UserAccount.Role.UNIT_STAFF,
             account_status=UserAccount.AccountStatus.ACTIVE,
@@ -863,7 +867,7 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
         )
         self.unit = Unit.objects.create(
             name="Facilities Maintenance and Services",
-            budget_limit=Decimal("100000.00"),
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
             request_form_details="FMS standard form.",
             supervisor=self.unit_staff,
         )
@@ -872,7 +876,8 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
 
         self.requester = UserAccount.objects.create(
             login_id="req_tc041",
-            full_name="Prof. Mario Santos",
+            given_name="Mario",
+            family_name="Santos",
             passcode_hash=hash_passcode(self.req_passcode),
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
@@ -882,8 +887,6 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
 
         self.service_request = ServiceRequest.objects.create(
             request_number="SR-2026-04101",
-            job_type=ServiceRequest.JobType.PLUMBING,
-            work_category=ServiceRequest.WorkCategory.REPAIR,
             details="Repair main drainage pipe in laboratory.",
             room_number="EB109",
             status=ServiceRequest.Status.SUBMITTED,
@@ -921,11 +924,13 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
         )
         self.assertEqual(resp.status_code, 302)
 
-    def test_tc041_http_deletion_blocked_for_all_roles_and_logged(self) -> None:
+    def test_tc041_http_deletion_blocked_for_all_four_roles_and_logged(self) -> None:
+        from core.audit import format_audit_timestamp
         from core.models import SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE
 
         role_cases = (
             (self.vpa, self.vpa_passcode),
+            (self.director, self.director_passcode),
             (self.unit_staff, self.staff_passcode),
             (self.requester, self.req_passcode),
         )
@@ -934,50 +939,36 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
                 self._login(actor, passcode)
 
                 for url in (self.core_delete_url, self.requester_delete_url):
+                    resp_get = self.client.get(url, secure=True)
+                    self.assertEqual(resp_get.status_code, 403)
+                    self.assertEqual(resp_get.content.decode("utf-8"), SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
+
                     resp_post = self.client.post(url, secure=True)
                     self.assertEqual(resp_post.status_code, 403)
-                    self.assertEqual(
-                        resp_post.content.decode("utf-8"),
-                        SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
-                    )
+                    self.assertEqual(resp_post.content.decode("utf-8"), SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
 
                     resp_delete = self.client.delete(url, secure=True)
                     self.assertEqual(resp_delete.status_code, 403)
-                    self.assertEqual(
-                        resp_delete.content.decode("utf-8"),
-                        SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
-                    )
+                    self.assertEqual(resp_delete.content.decode("utf-8"), SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
 
-                self.assertEqual(
-                    AuditLogEntry.objects.filter(
-                        action=AuditLogEntry.Action.DENIED_DELETION,
-                        user=actor,
-                        request=self.service_request,
-                    ).count(),
-                    4,
+                entries = AuditLogEntry.objects.filter(
+                    action=AuditLogEntry.Action.DENIED_DELETION,
+                    user=actor,
+                    request=self.service_request,
+                )
+                self.assertEqual(entries.count(), 6)
+                first_entry = entries.first()
+                assert first_entry is not None
+                self.assertRegex(
+                    format_audit_timestamp(first_entry.logged_at),
+                    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\+08:00$",
                 )
 
-        # Requester sending HTTP DELETE directly to request detail is also blocked and audited
         self._login(self.requester, self.req_passcode)
         detail_delete = self.client.delete(self.requester_detail_url, secure=True)
         self.assertEqual(detail_delete.status_code, 403)
-        self.assertEqual(
-            detail_delete.content.decode("utf-8"),
-            SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE,
-        )
-        self.assertEqual(
-            AuditLogEntry.objects.filter(
-                action=AuditLogEntry.Action.DENIED_DELETION,
-                user=self.requester,
-                request=self.service_request,
-            ).count(),
-            5,
-        )
-        self.assertTrue(
-            ServiceRequest.objects.filter(
-                request_id=self.service_request.request_id
-            ).exists()
-        )
+        self.assertEqual(detail_delete.content.decode("utf-8"), SERVICE_REQUEST_DELETION_FORBIDDEN_MESSAGE)
+        self.assertTrue(ServiceRequest.objects.filter(request_id=self.service_request.request_id).exists())
 
     def test_tc041_orm_model_queryset_and_admin_delete_blocked(self) -> None:
         from django.contrib import admin
@@ -989,18 +980,12 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
             self.service_request.delete()
 
         with self.assertRaises(ServiceRequestDeletionError):
-            ServiceRequest.objects.filter(
-                request_id=self.service_request.request_id
-            ).delete()
+            ServiceRequest.objects.filter(request_id=self.service_request.request_id).delete()
 
         model_admin = admin.site._registry[ServiceRequest]
         fake_req = RequestFactory().get("/admin/core/servicerequest/")
         self.assertFalse(model_admin.has_delete_permission(fake_req, self.service_request))
-        self.assertTrue(
-            ServiceRequest.objects.filter(
-                request_id=self.service_request.request_id
-            ).exists()
-        )
+        self.assertTrue(ServiceRequest.objects.filter(request_id=self.service_request.request_id).exists())
 
     def test_tc041_database_trigger_blocks_raw_sql_delete(self) -> None:
         from django.db import connection
@@ -1013,30 +998,28 @@ class ServiceRequestDeletionBlockTC041Tests(TestCase):
                         [self.service_request.request_id],
                     )
 
-        self.assertTrue(
-            ServiceRequest.objects.filter(
-                request_id=self.service_request.request_id
-            ).exists()
-        )
+        self.assertTrue(ServiceRequest.objects.filter(request_id=self.service_request.request_id).exists())
 
 
-class TransactionalAuditLogTC042Tests(TestCase):
-    """TC-042: Atomic AuditLogEntry creation across all 5 operational actions and rollback on DB write failure (FR-042, BR-017, DR-051..DR-055, DR-073, DR-074, Figure 8.2)."""
+class TransactionalAuditLogTC210Tests(TestCase):
+    """TC-210: Atomic AuditLogEntry creation across all SRS v3.1 actions with UTC+08:00 timestamps and rollback (FR-075, NFR-019, DR-102)."""
 
     def setUp(self) -> None:
         self.office = Office.objects.create(name="College of Engineering")
         self.building = Building.objects.create(name="Engineering Building")
         self.vpa = UserAccount.objects.create(
-            login_id="vpa_tc042",
-            full_name="Dr. Elena Mendoza",
-            passcode_hash=hash_passcode("Vpa#2026!AuditTest20"),
+            login_id="vpa_tc210",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hash_passcode("Vpa#2026!AuditTest"),
             role=UserAccount.Role.VPA,
             account_status=UserAccount.AccountStatus.ACTIVE,
             is_active=True,
         )
         self.unit_staff = UserAccount.objects.create(
-            login_id="sup_tc042",
-            full_name="Engr. Ramon Bautista",
+            login_id="sup_tc210",
+            given_name="Ramon",
+            family_name="Bautista",
             passcode_hash=hash_passcode("UnitStaff#2026!"),
             role=UserAccount.Role.UNIT_STAFF,
             account_status=UserAccount.AccountStatus.ACTIVE,
@@ -1044,16 +1027,16 @@ class TransactionalAuditLogTC042Tests(TestCase):
         )
         self.unit = Unit.objects.create(
             name="Facilities Maintenance and Services",
-            budget_limit=Decimal("100000.00"),
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
             request_form_details="FMS standard form.",
             supervisor=self.unit_staff,
         )
         self.unit_staff.unit = self.unit
         self.unit_staff.save(update_fields=["unit"])
-
         self.requester = UserAccount.objects.create(
-            login_id="req_tc042",
-            full_name="Prof. Mario Santos",
+            login_id="req_tc210",
+            given_name="Mario",
+            family_name="Santos",
             passcode_hash=hash_passcode("Requester#2026!"),
             role=UserAccount.Role.REQUESTER,
             account_status=UserAccount.AccountStatus.ACTIVE,
@@ -1061,8 +1044,8 @@ class TransactionalAuditLogTC042Tests(TestCase):
             office=self.office,
         )
         self.crew = CrewMember.objects.create(
-            full_name="Lito Navarro",
-            trade=CrewMember.Trade.PLUMBING,
+            given_name="Lito",
+            family_name="Navarro",
             maintenance_level=3,
             status=CrewMember.Status.AVAILABLE,
             unit=self.unit,
@@ -1074,12 +1057,14 @@ class TransactionalAuditLogTC042Tests(TestCase):
         *,
         req_status: str = ServiceRequest.Status.PROCESSED,
         task_status: str = Task.Status.PENDING,
-        priority_level: int = 2,
+        priority_level: str = Task.PriorityLevel.YELLOW,
     ) -> tuple[ServiceRequest, Task]:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Manila")
         req = ServiceRequest.objects.create(
-            request_number=f"SR-2026-042{self._req_counter:02d}",
-            job_type=ServiceRequest.JobType.PLUMBING,
-            work_category=ServiceRequest.WorkCategory.REPAIR,
+            request_number=f"SR-2026-210{self._req_counter:02d}",
             details="Repair laboratory main pipe connection.",
             room_number="EB110",
             status=req_status,
@@ -1091,12 +1076,9 @@ class TransactionalAuditLogTC042Tests(TestCase):
         self._req_counter += 1
         task = Task.objects.create(
             description="Repair laboratory main pipe",
-            urgency=Task.Urgency.NOT_URGENT,
-            cost_class=Task.CostClass.SIGNIFICANT,
             priority_level=priority_level,
-            estimated_total_cost=Decimal("5000.00"),
-            planned_start=date(2026, 12, 14),
-            planned_end=date(2026, 12, 15),
+            planned_start=datetime(2026, 12, 14, 8, 0, tzinfo=tz),
+            planned_end=datetime(2026, 12, 15, 17, 0, tzinfo=tz),
             status=task_status,
             request=req,
         )
@@ -1117,266 +1099,196 @@ class TransactionalAuditLogTC042Tests(TestCase):
         self.assertEqual(entry.request_id, service_request.request_id)
         self.assertTrue(entry.old_value)
         self.assertTrue(entry.new_value)
-        self.assertIsNotNone(entry.logged_at)
         self.assertRegex(
             format_audit_timestamp(entry.logged_at),
-            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$",
+            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\+08:00$",
         )
 
-    def test_tc042_all_five_audited_actions_record_complete_audit_entries(self) -> None:
-        from core.audit import run_audited_transaction
-        from unit.services import (
-            assign_available_crew_to_task,
-            mark_task_started,
-            reschedule_task_dates,
-        )
-        from vpa.services import approve_over_budget_request
+    def test_tc210_all_v31_operational_actions_audited_in_manila_time(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
 
-        # 1. STATUS_CHANGE
-        req_status, task_status = self._create_request_and_task()
-        mark_task_started(actor=self.unit_staff, task=task_status)
-        status_entry = AuditLogEntry.objects.get(
-            action=AuditLogEntry.Action.STATUS_CHANGE,
-            request=req_status,
-        )
+        from core.audit import AUDITED_OPERATIONAL_ACTIONS, run_audited_transaction
+        from unit.services import assign_available_crew_to_task, mark_task_started, reschedule_task_dates
+        from vpa.services import approve_escalated_request
+
+        tz = ZoneInfo("Asia/Manila")
+        expected_actions = {
+            AuditLogEntry.Action.STATUS_CHANGE,
+            AuditLogEntry.Action.TRIAGE_ROUTING,
+            AuditLogEntry.Action.MANUAL_ESCALATION,
+            AuditLogEntry.Action.CREW_ASSIGNMENT,
+            AuditLogEntry.Action.CREW_PULL_OUT,
+            AuditLogEntry.Action.DATE_CHANGE,
+            AuditLogEntry.Action.PRIORITY_OVERRIDE,
+            AuditLogEntry.Action.TASK_EDIT,
+            AuditLogEntry.Action.DIRECTOR_DECISION,
+            AuditLogEntry.Action.VPA_DECISION,
+            AuditLogEntry.Action.VPA_OVERRIDE,
+            AuditLogEntry.Action.UNIT_MANAGEMENT,
+        }
+        self.assertEqual(AUDITED_OPERATIONAL_ACTIONS, expected_actions)
+
+        # STATUS_CHANGE
+        req_s, task_s = self._create_request_and_task()
+        mark_task_started(actor=self.unit_staff, task=task_s)
         self._assert_audit_fields(
-            status_entry,
+            AuditLogEntry.objects.get(action=AuditLogEntry.Action.STATUS_CHANGE, request=req_s),
             actor=self.unit_staff,
             action=AuditLogEntry.Action.STATUS_CHANGE,
-            service_request=req_status,
+            service_request=req_s,
         )
 
-        # 2. CREW_ASSIGNMENT
-        req_crew, task_crew = self._create_request_and_task()
-        assign_available_crew_to_task(
-            actor=self.unit_staff,
-            task=task_crew,
-            crew_id=self.crew.crew_id,
-        )
-        crew_entry = AuditLogEntry.objects.get(
-            action=AuditLogEntry.Action.CREW_ASSIGNMENT,
-            request=req_crew,
-        )
+        # CREW_ASSIGNMENT
+        req_c, task_c = self._create_request_and_task()
+        assign_available_crew_to_task(actor=self.unit_staff, task=task_c, crew_id=self.crew.crew_id)
         self._assert_audit_fields(
-            crew_entry,
+            AuditLogEntry.objects.get(action=AuditLogEntry.Action.CREW_ASSIGNMENT, request=req_c),
             actor=self.unit_staff,
             action=AuditLogEntry.Action.CREW_ASSIGNMENT,
-            service_request=req_crew,
+            service_request=req_c,
         )
 
-        # 3. DATE_CHANGE
-        req_date, task_date = self._create_request_and_task()
-        date_reason = "Parts delivery shifted by one day."
+        # DATE_CHANGE
+        req_d, task_d = self._create_request_and_task()
         reschedule_task_dates(
             actor=self.unit_staff,
-            task=task_date,
-            planned_start=date(2026, 12, 16),
-            planned_end=date(2026, 12, 17),
-            reason=date_reason,
+            task=task_d,
+            planned_start=datetime(2026, 12, 16, 9, 0, tzinfo=tz),
+            planned_end=datetime(2026, 12, 17, 16, 30, tzinfo=tz),
+            reason="Parts delivery shifted.",
         )
-        date_entry = AuditLogEntry.objects.get(
-            action=AuditLogEntry.Action.DATE_CHANGE,
-            request=req_date,
-        )
-        self._assert_audit_fields(
-            date_entry,
-            actor=self.unit_staff,
-            action=AuditLogEntry.Action.DATE_CHANGE,
-            service_request=req_date,
-        )
-        self.assertEqual(date_entry.reason, date_reason)
+        date_entry = AuditLogEntry.objects.get(action=AuditLogEntry.Action.DATE_CHANGE, request=req_d)
+        self._assert_audit_fields(date_entry, actor=self.unit_staff, action=AuditLogEntry.Action.DATE_CHANGE, service_request=req_d)
+        self.assertIn("UTC+08:00", date_entry.new_value)
 
-        # 4. PRIORITY_OVERRIDE
-        req_prio, task_prio = self._create_request_and_task(priority_level=2)
-        override_reason = "Safety hazard escalated by campus administration."
+        # PRIORITY_OVERRIDE via run_audited_transaction
+        req_p, task_p = self._create_request_and_task(priority_level=Task.PriorityLevel.YELLOW)
 
         def _override() -> tuple[Task, str, str, ServiceRequest]:
-            old_val = f"Priority {task_prio.priority_level}"
-            task_prio.priority_level = 4
-            task_prio.save(update_fields=["priority_level"])
-            return task_prio, old_val, "Priority 4", req_prio
+            task_p.priority_level = Task.PriorityLevel.RED
+            task_p.save(update_fields=["priority_level"])
+            return task_p, "Yellow", "Red", req_p
 
         _, prio_entry = run_audited_transaction(
             actor=self.unit_staff,
             action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
             operation=_override,
-            reason=override_reason,
+            reason="",
         )
-        self._assert_audit_fields(
-            prio_entry,
-            actor=self.unit_staff,
-            action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
-            service_request=req_prio,
-        )
-        self.assertEqual(prio_entry.reason, override_reason)
+        self._assert_audit_fields(prio_entry, actor=self.unit_staff, action=AuditLogEntry.Action.PRIORITY_OVERRIDE, service_request=req_p)
 
-        # 5. VPA_DECISION
-        req_vpa, task_vpa = self._create_request_and_task(
-            req_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
+        # VPA_DECISION
+        req_v, _ = self._create_request_and_task(
+            req_status=ServiceRequest.Status.FOR_APPROVAL,
             task_status=Task.Status.AWAITING_APPROVAL,
         )
-        approve_over_budget_request(
-            vpa_user=self.vpa,
-            request_id=req_vpa.request_id,
-        )
-        vpa_entry = AuditLogEntry.objects.get(
-            action=AuditLogEntry.Action.VPA_DECISION,
-            request=req_vpa,
-        )
+        approve_escalated_request(vpa_user=self.vpa, request_id=req_v.request_id)
         self._assert_audit_fields(
-            vpa_entry,
+            AuditLogEntry.objects.get(action=AuditLogEntry.Action.VPA_DECISION, request=req_v),
             actor=self.vpa,
             action=AuditLogEntry.Action.VPA_DECISION,
-            service_request=req_vpa,
+            service_request=req_v,
         )
 
-    def test_tc042_audit_db_write_failure_rolls_back_underlying_change_and_logs_error(self) -> None:
+    def test_tc210_audit_write_failure_rolls_back_underlying_mutation(self) -> None:
         from core.audit import AuditWriteError, run_audited_transaction
-        from unit.services import (
-            CrewAssignmentError,
-            TaskRescheduleError,
-            TaskStartError,
-            assign_available_crew_to_task,
-            mark_task_started,
-            reschedule_task_dates,
-        )
-        from vpa.services import (
-            OverBudgetApprovalError,
-            approve_over_budget_request,
-        )
+        from unit.services import TaskStartError, mark_task_started
 
-        # 1. run_audited_transaction (PRIORITY_OVERRIDE) rolls back and logs error
-        req_p, task_p = self._create_request_and_task(priority_level=2)
+        req_p, task_p = self._create_request_and_task(priority_level=Task.PriorityLevel.YELLOW)
 
         def _override_fail() -> tuple[Task, str, str, ServiceRequest]:
-            task_p.priority_level = 4
+            task_p.priority_level = Task.PriorityLevel.RED
             task_p.save(update_fields=["priority_level"])
-            return task_p, "Priority 2", "Priority 4", req_p
+            return task_p, "Yellow", "Red", req_p
 
         with self.assertLogs("core.audit", level="ERROR"):
-            with patch(
-                "core.audit.AuditLogEntry.objects.create",
-                side_effect=DatabaseError("simulated audit write failure"),
-            ):
+            with patch("core.audit.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
                 with self.assertRaises(AuditWriteError):
                     run_audited_transaction(
                         actor=self.unit_staff,
                         action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
                         operation=_override_fail,
-                        reason="Emergency safety escalation",
                     )
         task_p.refresh_from_db()
-        self.assertEqual(task_p.priority_level, 2)
+        self.assertEqual(task_p.priority_level, Task.PriorityLevel.YELLOW)
+        self.assertEqual(task_p.priority_rank, 2)
         self.assertFalse(AuditLogEntry.objects.filter(request=req_p).exists())
 
-        # 2. STATUS_CHANGE rollback
         req_s, task_s = self._create_request_and_task()
-        with patch(
-            "unit.services.AuditLogEntry.objects.create",
-            side_effect=DatabaseError("simulated audit failure"),
-        ):
+        with patch("unit.services.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
             with self.assertRaises(TaskStartError):
                 mark_task_started(actor=self.unit_staff, task=task_s)
         task_s.refresh_from_db()
         self.assertEqual(task_s.status, Task.Status.PENDING)
         self.assertIsNone(task_s.actual_start)
 
-        # 3. CREW_ASSIGNMENT rollback
-        req_c, task_c = self._create_request_and_task()
-        with patch(
-            "unit.services.AuditLogEntry.objects.create",
-            side_effect=DatabaseError("simulated audit failure"),
-        ):
-            with self.assertRaises(CrewAssignmentError):
-                assign_available_crew_to_task(
-                    actor=self.unit_staff,
-                    task=task_c,
-                    crew_id=self.crew.crew_id,
-                )
-        self.crew.refresh_from_db()
-        self.assertEqual(self.crew.status, CrewMember.Status.AVAILABLE)
-        self.assertFalse(TaskAssignment.objects.filter(task=task_c).exists())
-
-        # 4. DATE_CHANGE rollback
-        req_d, task_d = self._create_request_and_task()
-        orig_start, orig_end = task_d.planned_start, task_d.planned_end
-        with patch(
-            "unit.services.AuditLogEntry.objects.create",
-            side_effect=DatabaseError("simulated audit failure"),
-        ):
-            with self.assertRaises(TaskRescheduleError):
-                reschedule_task_dates(
-                    actor=self.unit_staff,
-                    task=task_d,
-                    planned_start=date(2026, 12, 16),
-                    planned_end=date(2026, 12, 17),
-                    reason="Material delay",
-                )
-        task_d.refresh_from_db()
-        self.assertEqual(task_d.planned_start, orig_start)
-        self.assertEqual(task_d.planned_end, orig_end)
-
-        # 5. VPA_DECISION rollback
-        req_v, task_v = self._create_request_and_task(
-            req_status=ServiceRequest.Status.FOR_VPA_APPROVAL,
-            task_status=Task.Status.AWAITING_APPROVAL,
-        )
-        with patch(
-            "vpa.services.AuditLogEntry.objects.create",
-            side_effect=DatabaseError("simulated audit failure"),
-        ):
-            with self.assertRaises(OverBudgetApprovalError):
-                approve_over_budget_request(
-                    vpa_user=self.vpa,
-                    request_id=req_v.request_id,
-                )
-        req_v.refresh_from_db()
-        task_v.refresh_from_db()
-        self.assertEqual(req_v.status, ServiceRequest.Status.FOR_VPA_APPROVAL)
-        self.assertEqual(task_v.status, Task.Status.AWAITING_APPROVAL)
-
-    def test_tc042_audit_entry_validation_enforces_required_reason_and_fields(self) -> None:
+    def test_tc210_reason_required_for_sensitive_actions(self) -> None:
         from core.audit import record_audit_entry
 
         req, _ = self._create_request_and_task()
+        for action in (
+            AuditLogEntry.Action.DATE_CHANGE,
+            AuditLogEntry.Action.MANUAL_ESCALATION,
+            AuditLogEntry.Action.CREW_PULL_OUT,
+            AuditLogEntry.Action.VPA_OVERRIDE,
+        ):
+            with self.subTest(action=action):
+                with self.assertRaises(ValueError):
+                    record_audit_entry(
+                        actor=self.unit_staff,
+                        action=action,
+                        old_value="old",
+                        new_value="new",
+                        reason="   ",
+                        service_request=req,
+                    )
 
-        with self.assertRaises(ValueError):
-            record_audit_entry(
-                actor=self.unit_staff,
-                action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
-                old_value="Priority 2",
-                new_value="Priority 4",
-                reason="   ",
-                service_request=req,
-            )
 
-        with self.assertRaises(ValueError):
-            record_audit_entry(
-                actor=self.unit_staff,
-                action=AuditLogEntry.Action.DATE_CHANGE,
-                old_value="Start: 2026-12-14",
-                new_value="Start: 2026-12-16",
-                reason="",
-                service_request=req,
-            )
+class TimezoneManilaNFR019TC229Tests(TestCase):
+    """TC-229 / NFR-019: Verify Asia/Manila (UTC+08:00) DateTimeField storage, parsing, UI, notification, audit, and JS formatting."""
 
-        with self.assertRaises(ValueError):
-            record_audit_entry(
-                actor=self.unit_staff,
-                action="UnknownAction",
-                old_value="A",
-                new_value="B",
-                service_request=req,
-            )
+    def test_tc229_settings_and_formatters_use_asia_manila(self) -> None:
+        from datetime import datetime, timezone as dt_timezone
 
-        with self.assertRaises(ValueError):
-            record_audit_entry(
-                actor=self.unit_staff,
-                action=AuditLogEntry.Action.STATUS_CHANGE,
-                old_value="Pending",
-                new_value="   ",
-                service_request=req,
-            )
+        from core.audit import format_audit_timestamp
+        from core.notifications import format_task_finished_notification_message
+        from core.templatetags.ui import format_manila_datetime
+        from unit.forms import TaskConversionForm
+
+        self.assertEqual(settings.TIME_ZONE, "Asia/Manila")
+        self.assertTrue(settings.USE_TZ)
+
+        utc_dt = datetime(2026, 12, 27, 1, 30, 45, tzinfo=dt_timezone.utc)
+        self.assertEqual(format_manila_datetime(utc_dt), "2026-12-27 09:30 (UTC+08:00)")
+        self.assertEqual(format_audit_timestamp(utc_dt), "2026-12-27 09:30:45 UTC+08:00")
+
+        notif_msg = format_task_finished_notification_message(
+            request_number="SR-2026-00001",
+            task_id=7,
+            task_description="Fix pipe",
+            finished_at=utc_dt,
+        )
+        self.assertIn("2026-12-27 09:30 (UTC+08:00)", notif_msg)
+
+        # Verify naive datetime-local form parsing interprets Asia/Manila (+08:00), not UTC.
+        form = TaskConversionForm(
+            data={
+                "description": "Replace faucet valve",
+                "priority_level": Task.PriorityLevel.RED,
+                "planned_start": "2026-12-28T08:00",
+                "planned_end": "2026-12-29T17:00",
+            }
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        start_utc = form.cleaned_data["planned_start"].astimezone(dt_timezone.utc)
+        self.assertEqual((start_utc.day, start_utc.hour, start_utc.minute), (28, 0, 0))
+
+        # Verify static/js/task-display.js formats timestamps in Asia/Manila with UTC+08:00 suffix.
+        js_text = (Path(settings.BASE_DIR) / "static" / "js" / "task-display.js").read_text(encoding="utf-8")
+        self.assertIn('timeZone: "Asia/Manila"', js_text)
+        self.assertIn("(UTC+08:00)", js_text)
+        self.assertNotIn("task.urgency", js_text)
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)

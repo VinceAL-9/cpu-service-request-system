@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'django_htmx',
     'core',
     'vpa',
+    'director',
     'unit',
     'requester',
     'crew',
@@ -71,58 +72,51 @@ LOGIN_URL = '/login/'
 ROLE_INTERFACES = {
     'VPA': (
         {
-            'interface_id': 'IF-001',
-            'name': 'VPA Oversight Dashboard',
+            'interface_id': 'IF-011',
+            'name': 'VPA Administrative Oversight',
             'url_name': 'vpa:dashboard',
+        },
+    ),
+    'Unit Director': (
+        {
+            'interface_id': 'IF-011',
+            'name': 'Unit Director Triage and Oversight',
+            'url_name': 'director:dashboard',
         },
     ),
     'Unit Secretary or Supervisor': (
         {
-            'interface_id': 'IF-002',
-            'name': 'Unit Staff Dashboard',
+            'interface_id': 'IF-013',
+            'name': 'Unit Operations Interface',
             'url_name': 'unit:dashboard',
         },
     ),
     'Requester': (
         {
-            'interface_id': 'IF-003',
+            'interface_id': 'IF-012',
             'name': 'Requester Portal',
             'url_name': 'requester:dashboard',
         },
     ),
 }
 
-# VPA passcode authentication configuration (AS-09, DR-081).
-VPA_PASSCODE_LENGTH = 20
-VPA_COOLDOWN_SECONDS = 5
-VPA_COOLDOWN_CACHE_TTL = 60
-
-# Requester registration & passcode configuration (FR-011, FR-013, DR-081, NFR-005, NFR-010).
-REQUESTER_PASSCODE_LENGTH = 15
-REQUESTER_COOLDOWN_SECONDS = 5
-REQUESTER_COOLDOWN_CACHE_TTL = 60
-
-# Unit Secretary and Supervisor login configuration.
-UNIT_STAFF_PASSCODE_LENGTH = 15
-UNIT_STAFF_COOLDOWN_SECONDS = 5
-UNIT_STAFF_COOLDOWN_CACHE_TTL = 60
+# Unified dynamic passcode and per-account login cooldown configuration (NFR-014, NFR-017).
+PASSCODE_MIN_LENGTH = 8
+PASSCODE_MAX_LENGTH = 128
+LOGIN_COOLDOWN_SECONDS = 5
+LOGIN_COOLDOWN_CACHE_TTL = 60
 
 # Crew roster pagination bounds.
 CREW_LIST_DEFAULT_PAGE_SIZE = 25
 CREW_LIST_MAX_PAGE_SIZE = 100
 FMS_DISPLAY_SIGNING_KEY = os.environ.get("FMS_DISPLAY_SIGNING_KEY", "")
 
+# Cloudinary photo upload configuration (FR-016, NFR-003).
+CLOUDINARY_URL = os.environ.get("CLOUDINARY_URL", "")
+
 # Requester submitted request list pagination bounds (FR-014).
 REQUESTER_REQUESTS_DEFAULT_PAGE_SIZE = 25
 REQUESTER_REQUESTS_MAX_PAGE_SIZE = 100
-
-# Job-type to responsible Service Unit mapping (FR-017, CON-03, DR-068).
-JOB_TYPE_UNIT_MAPPING = {
-    'Carpentry': ('Facilities Maintenance and Services', 'FMS'),
-    'Plumbing': ('Facilities Maintenance and Services', 'FMS'),
-    'Repainting': ('Facilities Maintenance and Services', 'FMS'),
-    'Office Renovation': ('Facilities Maintenance and Services', 'FMS'),
-}
 
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SESSION_COOKIE_HTTPONLY = True
@@ -154,7 +148,15 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-if os.environ.get('DATABASE_URL'):
+if 'migrate' in sys.argv and os.environ.get('DIRECT_URL'):
+    DATABASES = {
+        'default': dj_database_url.config(
+            env='DIRECT_URL',
+            conn_max_age=0,
+            ssl_require=True,
+        )
+    }
+elif os.environ.get('DATABASE_URL'):
     DATABASES = {
         'default': dj_database_url.config(
             env='DATABASE_URL',
@@ -211,7 +213,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Manila'
 
 USE_I18N = True
 

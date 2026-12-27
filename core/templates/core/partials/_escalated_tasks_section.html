@@ -1,0 +1,26 @@
+{% load ui %}
+<section id="escalated-requests-section" class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="escalated-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="escalated-heading" class="text-lg font-bold text-cpu-ink">Escalated requests &amp; tasks</h2>
+        <span class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-st-amber">{{ escalated_requests|length }} pending</span>
+    </div>
+    {% if escalated_requests %}
+    <div class="space-y-3">
+        {% for req in escalated_requests %}
+        <article class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-4 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <strong class="text-sm font-bold text-cpu-ink">{{ req.request_number }}</strong>
+                <div class="flex items-center gap-2">
+                    {% if req.triage_priority %}{% include "core/partials/_priority_badge.html" with level=req.triage_priority %}{% endif %}
+                    {% include "core/partials/_status_badge.html" with status=req.status %}
+                </div>
+            </div>
+            <p class="text-xs text-cpu-muted">Unit: {{ req.unit.name|default:"Unassigned" }} · Submitted: {{ req.submitted_at|manila_dt }}</p>
+            {% if req.escalation_reason %}<p class="text-sm text-cpu-ink-2">Reason: {{ req.escalation_reason }}</p>{% endif %}
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-cpu-muted">No escalated requests awaiting approval.</p>
+    {% endif %}
+</section>

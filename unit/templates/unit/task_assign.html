@@ -1,4 +1,5 @@
 {% extends "unit/base.html" %}
+{% load ui %}
 
 {% block title %}Assign Crew — Task #{{ task.task_id }} — {{ interface_id }}{% endblock %}
 
@@ -21,8 +22,8 @@
     <dl class="facts">
         <div><dt>Request</dt><dd>{{ task.request.request_number }}</dd></div>
         <div><dt>Priority</dt><dd>{% include "core/partials/_priority_badge.html" with level=task.priority_level %}</dd></div>
-        <div><dt>Planned start</dt><dd>{{ task.planned_start|date:"Y-m-d" }}</dd></div>
-        <div><dt>Planned end</dt><dd>{{ task.planned_end|date:"Y-m-d" }}</dd></div>
+        <div><dt>Planned start</dt><dd>{{ task.planned_start|manila_dt }}</dd></div>
+        <div><dt>Planned end</dt><dd>{{ task.planned_end|manila_dt }}</dd></div>
     </dl>
 </section>
 

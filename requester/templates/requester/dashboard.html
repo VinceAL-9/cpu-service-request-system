@@ -1,4 +1,5 @@
 {% extends "requester/base.html" %}
+{% load ui %}
 
 {% block title %}My requests — {{ interface_id }}{% endblock %}
 
@@ -58,7 +59,7 @@
                         <a class="font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a>
                     </td>
                     <td class="py-3 px-4 text-cpu-ink">{{ notification.message }}</td>
-                    <td class="py-3 pl-4 text-right whitespace-nowrap text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</td>
+                    <td class="py-3 pl-4 text-right whitespace-nowrap text-xs text-cpu-muted">{{ notification.created_at|manila_dt }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -70,7 +71,7 @@
         <div class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-3.5 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
                 <a class="text-sm font-bold text-cpu-navy hover:underline" href="{% url 'requester:request_detail' notification.request_id %}">{{ notification.request.request_number }}</a>
-                <span class="text-xs text-cpu-muted">{{ notification.created_at|date:"Y-m-d H:i" }}</span>
+                <span class="text-xs text-cpu-muted">{{ notification.created_at|manila_dt }}</span>
             </div>
             <p class="text-sm text-cpu-ink-2">{{ notification.message }}</p>
         </div>

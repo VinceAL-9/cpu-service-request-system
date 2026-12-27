@@ -1,9 +1,9 @@
 (() => {
     const PRIORITY_BADGE_CLASSES = {
-        4: "inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap",
-        3: "inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap",
-        2: "inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap",
-        1: "inline-flex items-center gap-1.5 rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap",
+        Red: "inline-flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap",
+        Orange: "inline-flex items-center gap-1.5 rounded-full border border-orange-400/40 bg-orange-500/20 px-2.5 py-1 text-xs font-bold text-orange-200 whitespace-nowrap",
+        Yellow: "inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 whitespace-nowrap",
+        Blue: "inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200 whitespace-nowrap",
     };
 
     const STATUS_BADGE_CLASSES = {
@@ -56,12 +56,9 @@
                         && Number.isInteger(task.task_id)
                         && typeof task.description === "string"
                         && typeof task.request_number === "string"
-                        && Number.isInteger(task.priority_level)
-                        && task.priority_level >= 1
-                        && task.priority_level <= 4
+                        && ["Red", "Orange", "Yellow", "Blue"].includes(task.priority_level)
                         && typeof task.planned_start === "string"
                         && typeof task.planned_end === "string"
-                        && typeof task.urgency === "string"
                         && typeof task.status === "string"
                         && Array.isArray(task.crew_names)
                         && task.crew_names.every((name) => typeof name === "string");
@@ -79,7 +76,19 @@
 
                 function formatTimestamp(value) {
                     const date = new Date(value);
-                    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+                    if (Number.isNaN(date.getTime())) return value;
+                    const parts = new Intl.DateTimeFormat("en-CA", {
+                        timeZone: "Asia/Manila",
+                        year: "numeric",
+                        month: "2-digit",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        hour12: false,
+                    }).formatToParts(date);
+                    const map = {};
+                    for (const part of parts) map[part.type] = part.value;
+                    return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute} (UTC+08:00)`;
                 }
 
                 function addCell(row, value, className = "") {
@@ -121,8 +130,8 @@
 
                         const priorityCell = document.createElement("td");
                         const priority = makeBadge(
-                            `Priority ${task.priority_level}`,
-                            PRIORITY_BADGE_CLASSES[task.priority_level] || PRIORITY_BADGE_CLASSES[1],
+                            task.priority_level,
+                            PRIORITY_BADGE_CLASSES[task.priority_level] || PRIORITY_BADGE_CLASSES.Blue,
                         );
                         priorityCell.append(priority);
                         row.append(priorityCell);
@@ -130,15 +139,8 @@
                         addCell(row, task.description, "font-semibold text-white");
                         addCell(row, task.request_number, "font-mono text-xs sm:text-sm text-cpu-gold whitespace-nowrap");
                         addCell(row, task.crew_names.join(", "), "text-slate-200");
-                        addCell(row, task.planned_start, "text-slate-300 tabular-nums whitespace-nowrap");
-                        addCell(row, task.planned_end, "text-slate-300 tabular-nums whitespace-nowrap");
-
-                        const urgencyCell = document.createElement("td");
-                        const urgencyClass = task.urgency === "Urgent"
-                            ? "inline-flex items-center rounded-full border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-200 whitespace-nowrap"
-                            : "inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 whitespace-nowrap";
-                        urgencyCell.append(makeBadge(task.urgency, urgencyClass));
-                        row.append(urgencyCell);
+                        addCell(row, formatTimestamp(task.planned_start), "text-slate-300 tabular-nums whitespace-nowrap");
+                        addCell(row, formatTimestamp(task.planned_end), "text-slate-300 tabular-nums whitespace-nowrap");
 
                         const statusCell = document.createElement("td");
                         const statusWrap = document.createElement("div");
@@ -150,7 +152,9 @@
                                     || "inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap",
                             ),
                         );
-                        if (task.planned_end < todayStr && task.status !== "Finished") {
+                        const endMs = Date.parse(task.planned_end);
+                        const isOverdue = task.is_overdue === true || (Number.isFinite(endMs) && endMs < Date.now() && task.status !== "Finished");
+                        if (isOverdue) {
                             statusWrap.append(
                                 makeBadge(
                                     "Overdue",

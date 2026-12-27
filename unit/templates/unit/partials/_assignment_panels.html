@@ -1,4 +1,4 @@
-<div id="assignment-panels" class="space-y-6">
+{% load ui %}<div id="assignment-panels" class="space-y-6">
     {% if error_message %}
     <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
     {% endif %}
@@ -18,7 +18,6 @@
                 <thead>
                     <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
                         <th scope="col" class="py-2.5 pr-4">Crew member</th>
-                        <th scope="col" class="py-2.5 px-4">Trade</th>
                         <th scope="col" class="py-2.5 px-4 text-right">Level</th>
                         <th scope="col" class="py-2.5 pl-4 text-right">Assigned at</th>
                     </tr>
@@ -27,9 +26,8 @@
                     {% for assignment in active_assignments %}
                     <tr>
                         <td class="py-3 pr-4 font-semibold text-cpu-ink">{{ assignment.crew.full_name }}</td>
-                        <td class="py-3 px-4 text-cpu-ink-2">{{ assignment.crew.trade }}</td>
                         <td class="py-3 px-4 text-right font-semibold text-cpu-ink">{{ assignment.crew.maintenance_level }}</td>
-                        <td class="py-3 pl-4 text-right text-cpu-muted whitespace-nowrap">{{ assignment.assigned_at|date:"Y-m-d H:i" }}</td>
+                        <td class="py-3 pl-4 text-right text-cpu-muted whitespace-nowrap">{{ assignment.assigned_at|manila_dt }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -40,9 +38,9 @@
             <div class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/50 p-3.5 flex items-center justify-between gap-3">
                 <div>
                     <p class="text-sm font-bold text-cpu-ink">{{ assignment.crew.full_name }}</p>
-                    <p class="text-xs text-cpu-muted">{{ assignment.crew.trade }} · Level {{ assignment.crew.maintenance_level }}</p>
+                    <p class="text-xs text-cpu-muted">Level {{ assignment.crew.maintenance_level }}</p>
                 </div>
-                <span class="text-xs text-cpu-muted">{{ assignment.assigned_at|date:"Y-m-d H:i" }}</span>
+                <span class="text-xs text-cpu-muted">{{ assignment.assigned_at|manila_dt }}</span>
             </div>
             {% endfor %}
         </div>
@@ -80,7 +78,7 @@
                 <select id="id_crew_id" name="crew_id" required>
                     <option value="">Select an available crew member</option>
                     {% for member in available_crew %}
-                    <option value="{{ member.crew_id }}">{{ member.full_name }} — {{ member.trade }} (Level {{ member.maintenance_level }})</option>
+                    <option value="{{ member.crew_id }}">{{ member.full_name }} (Level {{ member.maintenance_level }})</option>
                     {% endfor %}
                 </select>
             </div>
@@ -91,7 +89,7 @@
         {% else %}
         <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-5 space-y-1">
             <strong class="text-sm font-bold text-cpu-ink">No available crew members</strong>
-            <p class="text-sm text-cpu-muted">All crew members in your unit are currently Occupied or Unavailable.</p>
+            <p class="text-sm text-cpu-muted">All crew members in your unit are currently Occupied or On Leave.</p>
         </div>
         {% endif %}
         {% else %}
@@ -106,8 +104,8 @@
     <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" id="reassign-occupied-crew" aria-labelledby="reassign-crew-heading">
         <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-                <h2 id="reassign-crew-heading" class="text-lg font-bold text-cpu-ink">Reassign occupied crew from lower-priority tasks</h2>
-                <p class="text-sm text-cpu-muted mt-0.5">Pull an occupied crew member from a lower-priority task with a mandatory release reason (up to 300 characters).</p>
+                <h2 id="reassign-crew-heading" class="text-lg font-bold text-cpu-ink">Reassign occupied crew from other tasks</h2>
+                <p class="text-sm text-cpu-muted mt-0.5">Pull an occupied crew member from another task (higher, equal, or lower priority) with a mandatory release reason (up to 300 characters).</p>
             </div>
             <span class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-st-amber">{{ reassignable_assignments|length }} eligible</span>
         </div>
@@ -146,9 +144,9 @@
                     {% for item in reassignable_assignments %}
                     <option
                         value="{{ item.crew_id }}"
-                        data-task-label="{{ item.crew.full_name }} will be released from Task #{{ item.task_id }} (Priority {{ item.task.priority_level }}) onto Priority {{ task.priority_level }}."
+                        data-task-label="{{ item.crew.full_name }} will be released from Task #{{ item.task_id }} ({{ item.task.priority_level }}) onto {{ task.priority_level }}."
                         {% if selected_crew_id == item.crew_id %} selected{% endif %}
-                    >{{ item.crew.full_name }} — currently on Task #{{ item.task_id }} (Priority {{ item.task.priority_level }})</option>
+                    >{{ item.crew.full_name }} — currently on Task #{{ item.task_id }} ({{ item.task.priority_level }})</option>
                     {% endfor %}
                 </select>
             </div>
@@ -166,7 +164,7 @@
                     rows="3"
                     maxlength="300"
                     required
-                    placeholder="Explain why this crew member is being moved to Priority {{ task.priority_level }}..."
+                    placeholder="Explain why this crew member is being moved to {{ task.priority_level }}..."
                 >{{ release_reason_value }}</textarea>
             </div>
             <div class="flex justify-end pt-3 border-t border-cpu-ink/10">
@@ -176,7 +174,7 @@
         {% else %}
         <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-5 space-y-1">
             <strong class="text-sm font-bold text-cpu-ink">No eligible occupied crew</strong>
-            <p class="text-sm text-cpu-muted">No occupied crew members are currently on a lower-priority task.</p>
+            <p class="text-sm text-cpu-muted">No occupied crew members are currently assigned to other tasks.</p>
         </div>
         {% endif %}
     </section>

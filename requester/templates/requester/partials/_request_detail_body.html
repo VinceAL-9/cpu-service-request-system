@@ -1,4 +1,4 @@
-<div id="request-detail-region" class="space-y-6">
+{% load ui %}<div id="request-detail-region" class="space-y-6">
     {% if error_message %}
     <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
     {% endif %}
@@ -28,11 +28,11 @@
             </li>
 
             <!-- Step 2: Task Scheduled -->
-            <li class="flex sm:flex-col items-center sm:items-start gap-3 sm:gap-2 rounded-2xl border p-3 {% if task %}{% if task.status == 'Pending' or task.status == 'Awaiting Approval' %}border-cpu-navy bg-blue-50/60{% else %}border-emerald-200 bg-emerald-50/50{% endif %}{% elif service_request.status == 'For VPA Approval' %}border-amber-200 bg-amber-50/60{% else %}border-cpu-ink/10 bg-cpu-paper/40{% endif %}">
-                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold {% if task %}{% if task.status == 'Pending' or task.status == 'Awaiting Approval' %}bg-cpu-navy text-white{% else %}bg-st-green text-white{% endif %}{% elif service_request.status == 'For VPA Approval' %}bg-cpu-gold text-cpu-navy{% else %}bg-cpu-ink/15 text-cpu-muted{% endif %}">2</span>
+            <li class="flex sm:flex-col items-center sm:items-start gap-3 sm:gap-2 rounded-2xl border p-3 {% if task %}{% if task.status == 'Pending' or task.status == 'Awaiting Approval' %}border-cpu-navy bg-blue-50/60{% else %}border-emerald-200 bg-emerald-50/50{% endif %}{% elif service_request.status == 'For Approval' %}border-amber-200 bg-amber-50/60{% else %}border-cpu-ink/10 bg-cpu-paper/40{% endif %}">
+                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold {% if task %}{% if task.status == 'Pending' or task.status == 'Awaiting Approval' %}bg-cpu-navy text-white{% else %}bg-st-green text-white{% endif %}{% elif service_request.status == 'For Approval' %}bg-cpu-gold text-cpu-navy{% else %}bg-cpu-ink/15 text-cpu-muted{% endif %}">2</span>
                 <div class="min-w-0">
                     <p class="text-xs font-bold text-cpu-ink">Task Scheduled</p>
-                    <p class="text-[11px] text-cpu-muted">{% if service_request.status == "For VPA Approval" or task.status == "Awaiting Approval" %}For VPA Approval{% elif task %}Pending{% else %}Waiting{% endif %}</p>
+                    <p class="text-[11px] text-cpu-muted">{% if service_request.status == "For Approval" or task.status == "Awaiting Approval" %}For Approval{% elif task %}Pending{% else %}Waiting{% endif %}</p>
                 </div>
             </li>
 
@@ -138,7 +138,7 @@
                     {% if service_request.task.confirmed_at %}
                     <div>
                         <dt class="text-xs font-semibold uppercase tracking-wider text-cpu-muted">Confirmed on</dt>
-                        <dd class="mt-0.5 font-semibold text-cpu-ink">{{ service_request.task.confirmed_at|date:"Y-m-d" }}</dd>
+                        <dd class="mt-0.5 font-semibold text-cpu-ink">{{ service_request.task.confirmed_at|manila_dt }}</dd>
                     </div>
                     {% endif %}
                     {% if service_request.task.feedback %}

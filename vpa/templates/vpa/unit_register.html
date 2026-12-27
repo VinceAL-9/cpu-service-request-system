@@ -1,6 +1,6 @@
 {% extends "vpa/base.html" %}
 
-{% block title %}Register Service Unit — IF-001{% endblock %}
+{% block title %}Register Service Unit — IF-011{% endblock %}
 
 {% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
 {% block heading %}Register a service unit{% endblock %}
@@ -15,18 +15,11 @@
         novalidate
         aria-label="Register service unit"
         x-data="{
-            budgetRaw: '',
             detailsLen: 0,
             submitting: false,
             init() { this.sync(); },
             sync() {
-                this.budgetRaw = this.$el.querySelector('[name=budget_limit]')?.value || '';
                 this.detailsLen = (this.$el.querySelector('[name=request_form_details]')?.value || '').length;
-            },
-            get formattedBudget() {
-                const n = Number(String(this.budgetRaw).replace(/,/g, ''));
-                if (!Number.isFinite(n) || this.budgetRaw.trim() === '') return '';
-                return '₱' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             }
         }"
         @input="sync()"
@@ -67,25 +60,11 @@
             </div>
         </div>
 
-        <div class="field"{% if form.budget_limit.errors %} data-invalid="true"{% endif %}>
-            <div class="flex items-center justify-between gap-2">
-                <label for="{{ form.budget_limit.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.budget_limit.label }}</label>
-                <span x-show="formattedBudget" x-cloak class="text-xs font-bold text-cpu-navy tabular-nums" x-text="formattedBudget" aria-hidden="true"></span>
-            </div>
-            <input
-                id="{{ form.budget_limit.id_for_label }}"
-                name="{{ form.budget_limit.html_name }}"
-                type="number"
-                step="0.01"
-                min="0.00"
-                max="10000000.00"
-                inputmode="decimal"
-                value="{{ form.budget_limit.value|default_if_none:'100000.00' }}"
-                {% if form.budget_limit.errors %} aria-invalid="true"{% endif %}
-                required
-            >
-            <p class="text-xs sm:text-sm text-cpu-muted">The most this unit may spend on one task, in Philippine pesos (default ₱100,000.00).</p>
-            {% for error in form.budget_limit.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
+        <div class="field"{% if form.supervision_group.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.supervision_group.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.supervision_group.label }}</label>
+            {{ form.supervision_group }}
+            <p class="text-xs sm:text-sm text-cpu-muted">Choose Under Director for FMS operational scope or Other Units for external units.</p>
+            {% for error in form.supervision_group.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
         <div class="field"{% if form.request_form_details.errors %} data-invalid="true"{% endif %}>

@@ -1,23 +1,23 @@
-"""Crew domain services communicating strictly through core models and config settings."""
+"""Crew domain services communicating strictly through core models (SRS v3.1: FR-038..FR-040, FR-065..FR-066, NFR-002, NFR-019)."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 import logging
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import Case, CharField, Exists, OuterRef, Prefetch, ProtectedError, QuerySet, Value, When
+from django.db.models import Case, CharField, Exists, OuterRef, Prefetch, ProtectedError, Q, QuerySet, Value, When
 from django.utils import timezone
 
 from core.models import CrewMember, NAME_VALIDATOR, PlumbingArea, Task, TaskAssignment, UserAccount
 
 logger = logging.getLogger(__name__)
 
-# FR-039: the public display lists only work that is open on the current working day.
+# FR-039: public display lists only work that is open on the current working day.
 TASK_DISPLAY_STATUSES = (Task.Status.PENDING, Task.Status.IN_PROGRESS)
 
-# FR-029 / DR-077: open task statuses whose unreleased assignments keep a crew member OCCUPIED.
+# FR-066 / DR-077: open task statuses whose unreleased assignments keep a crew member OCCUPIED.
 ACTIVE_ASSIGNMENT_TASK_STATUSES = (
     Task.Status.PENDING,
     Task.Status.AWAITING_APPROVAL,
@@ -34,7 +34,7 @@ class CrewNotFoundError(LookupError):
 
 
 class CrewManagementError(Exception):
-    """Domain or persistence error raised during unit-scoped CrewMember CRUD (UC-11, BR-004, TC-038)."""
+    """Domain or persistence error raised during unit-scoped CrewMember CRUD (FR-038, BR-04)."""
 
     def __init__(
         self,
@@ -78,21 +78,21 @@ def resolve_crew_display_status(
     stored_status: str,
     has_active_assignment: bool,
 ) -> str:
-    """Derive displayed crew status per FR-029 and DR-077.
+    """Derive displayed crew status per FR-065, FR-066, and DR-103.
 
-    - Manual UNAVAILABLE overrides are always preserved (FR-028, FR-029).
+    - Manual ON LEAVE overrides are always preserved.
     - Crew members with an active (unreleased, open) task assignment are OCCUPIED.
     - Unassigned crew members default to AVAILABLE.
     """
-    if stored_status == CrewMember.Status.UNAVAILABLE:
-        return CrewMember.Status.UNAVAILABLE
+    if stored_status == CrewMember.Status.ON_LEAVE:
+        return CrewMember.Status.ON_LEAVE
     if has_active_assignment:
         return CrewMember.Status.OCCUPIED
     return CrewMember.Status.AVAILABLE
 
 
 def _with_effective_status(queryset: QuerySet[CrewMember]) -> QuerySet[CrewMember]:
-    """Annotate CrewMember rows with derived display_status using a single EXISTS subquery (FR-029, DR-077)."""
+    """Annotate CrewMember rows with derived display_status using a single EXISTS subquery."""
     active_assignment = Exists(
         TaskAssignment.objects.filter(
             crew_id=OuterRef("pk"),
@@ -104,8 +104,8 @@ def _with_effective_status(queryset: QuerySet[CrewMember]) -> QuerySet[CrewMembe
         has_active_assignment=active_assignment,
         display_status=Case(
             When(
-                status=CrewMember.Status.UNAVAILABLE,
-                then=Value(CrewMember.Status.UNAVAILABLE),
+                status=CrewMember.Status.ON_LEAVE,
+                then=Value(CrewMember.Status.ON_LEAVE),
             ),
             When(
                 has_active_assignment=True,
@@ -121,17 +121,14 @@ def list_crew_for_actor(
     user: UserAccount,
     *,
     status: str | None = None,
-    trade: str | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> CrewPage:
-    """Return a bounded, role-scoped page of CrewMember records with derived FR-029 availability."""
+    """Return a bounded, role-scoped page of CrewMember records with derived FR-066 availability."""
     resolved_limit, resolved_offset = _resolve_pagination(limit, offset)
 
     if status and status not in CrewMember.Status.values:
         raise ValueError(f"Invalid crew status: {status!r}")
-    if trade and trade not in CrewMember.Trade.values:
-        raise ValueError(f"Invalid crew trade: {trade!r}")
 
     if user.role == UserAccount.Role.VPA:
         queryset = CrewMember.objects.select_related("unit").all()
@@ -146,10 +143,8 @@ def list_crew_for_actor(
 
     if status:
         queryset = queryset.filter(display_status=status)
-    if trade:
-        queryset = queryset.filter(trade=trade)
 
-    ordered = queryset.order_by("crew_id")
+    ordered = queryset.order_by("family_name", "given_name", "crew_id")
     total = ordered.count()
     items = tuple(ordered[resolved_offset : resolved_offset + resolved_limit])
     return CrewPage(
@@ -161,7 +156,7 @@ def list_crew_for_actor(
 
 
 def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
-    """Fetch a single CrewMember enforcing unit-level ownership and FR-029 display status."""
+    """Fetch a single CrewMember enforcing unit-level ownership and FR-066 display status."""
     crew_member = (
         _with_effective_status(CrewMember.objects.select_related("unit"))
         .filter(crew_id=crew_id)
@@ -182,7 +177,7 @@ def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
 
 
 def is_task_display_working_day(day: date) -> bool:
-    """Return True for Monday to Friday, the days the task display lists tasks (FR-039)."""
+    """Return True for Monday to Friday in Asia/Manila (FR-039)."""
     return day.weekday() < 5
 
 
@@ -192,16 +187,17 @@ def list_task_display_payload(
     today: date | None = None,
     status: str | None = None,
     crew_query: str | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
-    """Return the day's actively assigned open tasks for a unit, display-safe and ordered (FR-039, FR-040, NFR-002).
-
-    A task is listed only when it has at least one assignment that has not been released,
-    today falls within its planned start and end dates (inclusive), and it is Pending or
-    In Progress. Weekends return an empty list.
-    """
-    day = today or timezone.localdate()
+    """Return the day's actively assigned open tasks for a unit (FR-039, FR-040, NFR-002, NFR-019)."""
+    current_tz = timezone.get_current_timezone()
+    reference_now = now or timezone.now()
+    day = today or timezone.localtime(reference_now, current_tz).date()
     if not is_task_display_working_day(day):
         return []
+
+    day_start = timezone.make_aware(datetime.combine(day, time.min), current_tz)
+    day_end = timezone.make_aware(datetime.combine(day, time.max), current_tz)
 
     normalized_status = status.strip() if isinstance(status, str) else ""
     if normalized_status and normalized_status not in TASK_DISPLAY_STATUSES:
@@ -213,8 +209,8 @@ def list_task_display_payload(
     active_assignments = (
         TaskAssignment.objects.filter(released_at__isnull=True)
         .select_related("crew")
-        .only("assignment_id", "task_id", "crew__full_name")
-        .order_by("crew__full_name", "assignment_id")
+        .only("assignment_id", "task_id", "crew__given_name", "crew__family_name")
+        .order_by("crew__family_name", "crew__given_name", "assignment_id")
     )
     assignment_exists = TaskAssignment.objects.filter(
         task=OuterRef("pk"),
@@ -222,7 +218,8 @@ def list_task_display_payload(
     )
     if normalized_crew:
         assignment_exists = assignment_exists.filter(
-            crew__full_name__icontains=normalized_crew
+            Q(crew__given_name__icontains=normalized_crew)
+            | Q(crew__family_name__icontains=normalized_crew)
         )
 
     tasks = (
@@ -231,23 +228,23 @@ def list_task_display_payload(
             "task_id",
             "description",
             "priority_level",
+            "priority_rank",
             "planned_start",
             "planned_end",
-            "urgency",
             "status",
             "request__request_number",
         )
         .filter(
             request__unit_id=unit_id,
             status__in=status_filter,
-            planned_start__lte=day,
-            planned_end__gte=day,
+            planned_start__lte=day_end,
+            planned_end__gte=day_start,
         )
         .filter(Exists(assignment_exists))
         .prefetch_related(
             Prefetch("assignments", queryset=active_assignments, to_attr="active_assignments")
         )
-        .order_by("-priority_level", "planned_start", "task_id")
+        .order_by("-priority_rank", "planned_start", "task_id")
     )
     return [
         {
@@ -255,10 +252,11 @@ def list_task_display_payload(
             "description": task.description,
             "request_number": task.request.request_number,
             "priority_level": task.priority_level,
-            "planned_start": task.planned_start.isoformat(),
-            "planned_end": task.planned_end.isoformat(),
-            "urgency": task.urgency,
+            "priority_rank": task.priority_rank,
+            "planned_start": timezone.localtime(task.planned_start, current_tz).isoformat(),
+            "planned_end": timezone.localtime(task.planned_end, current_tz).isoformat(),
             "status": task.status,
+            "is_overdue": task.planned_end < reference_now and task.status != Task.Status.FINISHED,
             "crew_names": sorted(
                 (assignment.crew.full_name for assignment in task.active_assignments),
                 key=str.casefold,
@@ -269,7 +267,7 @@ def list_task_display_payload(
 
 
 def _require_unit_staff_with_unit(actor: UserAccount) -> int:
-    """Enforce that only active Unit Secretary/Supervisor accounts with an assigned unit may manage crew (BR-004, UC-11)."""
+    """Enforce that only active Unit Secretary/Supervisor accounts with an assigned unit may manage crew."""
     if (
         actor.role != UserAccount.Role.UNIT_STAFF
         or not actor.is_active
@@ -283,48 +281,49 @@ def _require_unit_staff_with_unit(actor: UserAccount) -> int:
 
 def _validate_crew_payload(
     *,
-    full_name: str,
-    trade: str,
+    given_name: str,
+    family_name: str,
     maintenance_level: int,
-    employment_type: str,
     plumbing_area: str = PlumbingArea.NONE,
     status: str | None = None,
-) -> tuple[str, str, int, str, str, str | None]:
+) -> tuple[str, str, int, str, str | None]:
     field_errors: dict[str, str] = {}
 
-    normalized_name = full_name.strip() if isinstance(full_name, str) else ""
-    if not normalized_name:
-        field_errors["full_name"] = "Full name is required."
-    elif len(normalized_name) > 100:
-        field_errors["full_name"] = "Full name must be at most 100 characters."
+    norm_given = given_name.strip() if isinstance(given_name, str) else ""
+    norm_family = family_name.strip() if isinstance(family_name, str) else ""
+    if not norm_given:
+        field_errors["given_name"] = "Given name is required."
+    elif len(norm_given) > 50:
+        field_errors["given_name"] = "Given name must be at most 50 characters."
     else:
         try:
-            NAME_VALIDATOR(normalized_name)
+            NAME_VALIDATOR(norm_given)
         except ValidationError as exc:
-            field_errors["full_name"] = exc.messages[0]
+            field_errors["given_name"] = exc.messages[0]
 
-    if trade not in CrewMember.Trade.values:
-        field_errors["trade"] = "Please select a valid trade."
+    if not norm_family:
+        field_errors["family_name"] = "Family name is required."
+    elif len(norm_family) > 50:
+        field_errors["family_name"] = "Family name must be at most 50 characters."
+    else:
+        try:
+            NAME_VALIDATOR(norm_family)
+        except ValidationError as exc:
+            field_errors["family_name"] = exc.messages[0]
 
     if type(maintenance_level) is not int or maintenance_level < 1 or maintenance_level > 4:
         field_errors["maintenance_level"] = "Maintenance level must be between 1 and 4."
 
-    if employment_type not in CrewMember.EmploymentType.values:
-        field_errors["employment_type"] = "Please select a valid employment type."
-
     resolved_area = plumbing_area or PlumbingArea.NONE
-    if trade == CrewMember.Trade.PLUMBING:
-        if resolved_area not in (PlumbingArea.A, PlumbingArea.B):
-            field_errors["plumbing_area"] = "Plumbing area (Area A or Area B) is required for plumbers."
-    else:
-        resolved_area = PlumbingArea.NONE
+    if resolved_area not in PlumbingArea.values:
+        field_errors["plumbing_area"] = "Please select a valid plumbing area."
 
     resolved_status: str | None = status if status else None
     if resolved_status is not None and resolved_status not in (
         CrewMember.Status.AVAILABLE,
-        CrewMember.Status.UNAVAILABLE,
+        CrewMember.Status.ON_LEAVE,
     ):
-        field_errors["status"] = "Status must be Available or Unavailable."
+        field_errors["status"] = "Status must be Available or On Leave."
 
     if field_errors:
         raise CrewManagementError(
@@ -333,49 +332,32 @@ def _validate_crew_payload(
             field_errors=field_errors,
         )
 
-    return (
-        normalized_name,
-        trade,
-        maintenance_level,
-        employment_type,
-        resolved_area,
-        resolved_status,
-    )
+    return norm_given, norm_family, maintenance_level, resolved_area, resolved_status
 
 
 def create_crew_member(
     *,
     actor: UserAccount,
-    full_name: str,
-    trade: str,
+    given_name: str,
+    family_name: str,
     maintenance_level: int,
-    employment_type: str,
     plumbing_area: str = PlumbingArea.NONE,
 ) -> CrewMember:
-    """Create a CrewMember strictly scoped to the Unit Secretary/Supervisor's own unit (UC-11, BR-004, DR-014..DR-018, DR-058, DR-064)."""
+    """Create a CrewMember strictly scoped to the Unit staff's own unit (FR-038, BR-04)."""
     unit_id = _require_unit_staff_with_unit(actor)
-    (
-        normalized_name,
-        resolved_trade,
-        resolved_level,
-        resolved_employment,
-        resolved_area,
-        _,
-    ) = _validate_crew_payload(
-        full_name=full_name,
-        trade=trade,
+    norm_given, norm_family, resolved_level, resolved_area, _ = _validate_crew_payload(
+        given_name=given_name,
+        family_name=family_name,
         maintenance_level=maintenance_level,
-        employment_type=employment_type,
         plumbing_area=plumbing_area,
     )
 
     try:
         with transaction.atomic():
             member = CrewMember.objects.create(
-                full_name=normalized_name,
-                trade=resolved_trade,
+                given_name=norm_given,
+                family_name=norm_family,
                 maintenance_level=resolved_level,
-                employment_type=resolved_employment,
                 plumbing_area=resolved_area,
                 status=CrewMember.Status.AVAILABLE,
                 unit_id=unit_id,
@@ -391,27 +373,18 @@ def update_crew_member(
     *,
     actor: UserAccount,
     crew_id: int,
-    full_name: str,
-    trade: str,
+    given_name: str,
+    family_name: str,
     maintenance_level: int,
-    employment_type: str,
     plumbing_area: str = PlumbingArea.NONE,
     status: str | None = None,
 ) -> CrewMember:
-    """Edit a CrewMember exclusively within the actor's own unit (UC-11, BR-004)."""
+    """Edit a CrewMember exclusively within the actor's own unit (FR-038, FR-065)."""
     unit_id = _require_unit_staff_with_unit(actor)
-    (
-        normalized_name,
-        resolved_trade,
-        resolved_level,
-        resolved_employment,
-        resolved_area,
-        resolved_status,
-    ) = _validate_crew_payload(
-        full_name=full_name,
-        trade=trade,
+    norm_given, norm_family, resolved_level, resolved_area, resolved_status = _validate_crew_payload(
+        given_name=given_name,
+        family_name=family_name,
         maintenance_level=maintenance_level,
-        employment_type=employment_type,
         plumbing_area=plumbing_area,
         status=status,
     )
@@ -424,18 +397,11 @@ def update_crew_member(
             if locked_crew.unit_id != unit_id:
                 raise CrewAccessDeniedError("Unit staff may only edit crew assigned to their own unit.")
 
-            locked_crew.full_name = normalized_name
-            locked_crew.trade = resolved_trade
+            locked_crew.given_name = norm_given
+            locked_crew.family_name = norm_family
             locked_crew.maintenance_level = resolved_level
-            locked_crew.employment_type = resolved_employment
             locked_crew.plumbing_area = resolved_area
-            update_fields = [
-                "full_name",
-                "trade",
-                "maintenance_level",
-                "employment_type",
-                "plumbing_area",
-            ]
+            update_fields = ["given_name", "family_name", "maintenance_level", "plumbing_area"]
             if resolved_status is not None:
                 locked_crew.status = resolved_status
                 update_fields.append("status")
@@ -449,12 +415,34 @@ def update_crew_member(
     return locked_crew
 
 
+def toggle_crew_status(
+    *,
+    actor: UserAccount,
+    crew_id: int,
+    target_status: str,
+) -> CrewMember:
+    """Toggle a unit crew member between Available and On Leave (FR-065)."""
+    unit_id = _require_unit_staff_with_unit(actor)
+    if target_status not in (CrewMember.Status.AVAILABLE, CrewMember.Status.ON_LEAVE):
+        raise CrewManagementError("validation_error", "Status must be Available or On Leave.")
+
+    with transaction.atomic():
+        locked_crew = CrewMember.objects.select_for_update().filter(crew_id=crew_id).first()
+        if locked_crew is None:
+            raise CrewNotFoundError(f"Crew member {crew_id} does not exist.")
+        if locked_crew.unit_id != unit_id:
+            raise CrewAccessDeniedError("Unit staff may only update crew assigned to their own unit.")
+        locked_crew.status = target_status
+        locked_crew.save(update_fields=["status"])
+    return locked_crew
+
+
 def remove_crew_member(
     *,
     actor: UserAccount,
     crew_id: int,
 ) -> str:
-    """Remove a CrewMember exclusively within the actor's unit unless assigned to an open task (UC-11, BR-004, TC-038)."""
+    """Remove a CrewMember exclusively within the actor's unit unless assigned to an open task (FR-038)."""
     unit_id = _require_unit_staff_with_unit(actor)
 
     try:

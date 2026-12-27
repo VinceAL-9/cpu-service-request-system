@@ -1,10 +1,9 @@
 {% extends "vpa/base.html" %}
 
-{% block title %}VPA Approvals — {{ interface_id }}{% endblock %}
-
+{% block title %}VPA Approvals — IF-011{% endblock %}
 {% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
 {% block heading %}Approvals{% endblock %}
-{% block subheading %}<p>Review over-budget requests, weekend overtime tasks, and pending requester registrations awaiting VPA approval.</p>{% endblock %}
+{% block subheading %}<p>Review escalated requests and pending requester registrations awaiting VPA decision.</p>{% endblock %}
 {% block actions %}
 <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:dashboard' %}">Back to overview</a>
 {% endblock %}
@@ -31,22 +30,12 @@
         <button
             type="button"
             role="tab"
-            @click="activeQueue = 'over-budget'"
-            :aria-selected="String(activeQueue === 'over-budget')"
-            :class="activeQueue === 'over-budget' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
+            @click="activeQueue = 'escalated'"
+            :aria-selected="String(activeQueue === 'escalated')"
+            :class="activeQueue === 'escalated' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
             class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
         >
-            Over-budget
-        </button>
-        <button
-            type="button"
-            role="tab"
-            @click="activeQueue = 'overtime'"
-            :aria-selected="String(activeQueue === 'overtime')"
-            :class="activeQueue === 'overtime' ? 'bg-white text-cpu-navy shadow-xs' : 'text-cpu-ink-2 hover:text-cpu-navy'"
-            class="shrink-0 min-h-[38px] px-4 rounded-full text-xs sm:text-sm font-semibold transition cursor-pointer"
-        >
-            Weekend overtime
+            Escalated
         </button>
         <button
             type="button"
@@ -60,12 +49,8 @@
         </button>
     </div>
 
-    <div x-show="activeQueue === 'all' || activeQueue === 'over-budget'">
-        {% include "vpa/partials/_over_budget_section.html" %}
-    </div>
-
-    <div x-show="activeQueue === 'all' || activeQueue === 'overtime'">
-        {% include "vpa/partials/_overtime_section.html" %}
+    <div x-show="activeQueue === 'all' || activeQueue === 'escalated'">
+        {% include "core/partials/_escalated_tasks_section.html" %}
     </div>
 
     <div x-show="activeQueue === 'all' || activeQueue === 'registrations'">

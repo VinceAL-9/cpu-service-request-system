@@ -1,4 +1,4 @@
-"""Local preview mode: sample data and one-click sign-in for each role.
+"""Local preview mode: sample data and one-click sign-in for each SRS v3.1 role.
 
 Only active when settings.PREVIEW_MODE is on, which `manage.py preview` sets
 and which is never on while DATABASE_URL points at a real database.
@@ -7,7 +7,6 @@ and which is never on while DATABASE_URL points at a real database.
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import Decimal
 
 from django.conf import settings
 from django.db import transaction
@@ -20,11 +19,12 @@ from core.models import Building, CrewMember, Office, ServiceRequest, Unit, User
 
 Role = UserAccount.Role
 
-# slug -> (login_id, passcode, role). Passcodes match the per-role lengths in settings.
+# slug -> (login_id, passcode, role). Passcodes satisfy NFR-014 dynamic complexity.
 PREVIEW_ACCOUNTS = {
-    "vpa": ("PREVIEW-VPA", "previewvpapasscode20", Role.VPA),
-    "unit": ("PREVIEW-UNIT", "previewunit1515", Role.UNIT_STAFF),
-    "requester": ("PREVIEW-REQ", "previewreqs1515", Role.REQUESTER),
+    "vpa": ("PREVIEW-VPA", "PreviewVpa#2026", Role.VPA),
+    "director": ("PREVIEW-DIR", "PreviewDir#2026", Role.UNIT_DIRECTOR),
+    "unit": ("PREVIEW-UNIT", "PreviewUnit#2026", Role.UNIT_STAFF),
+    "requester": ("PREVIEW-REQ", "PreviewReq#2026", Role.REQUESTER),
 }
 
 PREVIEW_ROLES = [
@@ -32,29 +32,36 @@ PREVIEW_ROLES = [
         "slug": "requester",
         "name": "Requester",
         "person": "Prof. Liza Mendoza",
-        "summary": "Submit repair requests and follow them to done.",
+        "summary": "Submit repair requests and follow them to closure.",
     },
     {
         "slug": "unit",
         "name": "Unit staff",
         "person": "Ramon Dela Cruz",
-        "summary": "See your unit, its budget, and the crew roster.",
+        "summary": "Manage routed requests, tasks, execution tracking, and crew roster.",
+    },
+    {
+        "slug": "director",
+        "name": "Unit Director",
+        "person": "Engr. Marco Reyes",
+        "summary": "Triage incoming requests, review escalations, and monitor units.",
     },
     {
         "slug": "vpa",
         "name": "VPA",
         "person": "Dr. Maria Santos",
-        "summary": "Approve registrations, register units, review held requests.",
+        "summary": "Manage service units, executive approvals, overrides, and monitoring.",
     },
 ]
 
 
-def _account(slug: str, full_name: str, **extra) -> UserAccount:
+def _account(slug: str, given_name: str, family_name: str, **extra) -> UserAccount:
     login_id, passcode, role = PREVIEW_ACCOUNTS[slug]
     account, _ = UserAccount.objects.get_or_create(
         login_id=login_id,
         defaults={
-            "full_name": full_name,
+            "given_name": given_name,
+            "family_name": family_name,
             "passcode_hash": hash_passcode(passcode),
             "role": role,
             "account_status": UserAccount.AccountStatus.ACTIVE,
@@ -73,15 +80,17 @@ def seed_preview_data() -> None:
     uy, _ = Building.objects.get_or_create(name="Uy Building", defaults={"plumbing_area": "A"})
     hall, _ = Building.objects.get_or_create(name="Roblee Science Hall", defaults={"plumbing_area": "B"})
 
-    _account("vpa", "Dr. Maria Santos")
-    supervisor = _account("unit", "Ramon Dela Cruz")
-    requester = _account("requester", "Prof. Liza Mendoza", office=office, affiliation="Faculty")
+    _account("vpa", "Maria", "Santos")
+    _account("director", "Marco", "Reyes")
+    supervisor = _account("unit", "Ramon", "Dela Cruz")
+    requester = _account("requester", "Liza", "Mendoza", office=office, affiliation="Faculty")
 
     secretary, _ = UserAccount.objects.get_or_create(
         login_id="PREVIEW-SEC",
         defaults={
-            "full_name": "Ana Reyes",
-            "passcode_hash": hash_passcode("previewsecr1515"),
+            "given_name": "Ana",
+            "family_name": "Reyes",
+            "passcode_hash": hash_passcode("PreviewSec#2026"),
             "role": Role.UNIT_STAFF,
             "account_status": UserAccount.AccountStatus.ACTIVE,
         },
@@ -89,7 +98,7 @@ def seed_preview_data() -> None:
     unit, _ = Unit.objects.get_or_create(
         name="Facilities Maintenance and Services",
         defaults={
-            "budget_limit": Decimal("250000.00"),
+            "supervision_group": Unit.SupervisionGroup.UNDER_DIRECTOR,
             "request_form_details": "Include the room number and when the area is free for work.",
             "supervisor": supervisor,
             "secretary": secretary,
@@ -100,15 +109,16 @@ def seed_preview_data() -> None:
             staff.unit = unit
             staff.save(update_fields=["unit"])
 
-    for login_id, name, affiliation in [
-        ("PREVIEW-FAC2", "Jose Villanueva", "Faculty"),
-        ("PREVIEW-FAC3", "Carmen Aquino", "Staff"),
+    for login_id, given_name, family_name, affiliation in [
+        ("PREVIEW-FAC2", "Jose", "Villanueva", "Faculty"),
+        ("PREVIEW-FAC3", "Carmen", "Aquino", "Staff"),
     ]:
         UserAccount.objects.get_or_create(
             login_id=login_id,
             defaults={
-                "full_name": name,
-                "passcode_hash": hash_passcode("previewpend1515"),
+                "given_name": given_name,
+                "family_name": family_name,
+                "passcode_hash": hash_passcode("PreviewPend#2026"),
                 "role": Role.REQUESTER,
                 "affiliation": affiliation,
                 "office": library,
@@ -120,7 +130,7 @@ def seed_preview_data() -> None:
     now = timezone.now()
     S = ServiceRequest.Status
     requests = [
-        ("SR-2026-00101", "Plumbing", "Repair", "Leaking faucet in the faculty lounge sink.", "UB-201", uy, unit, S.SUBMITTED, 0, ""),
+        ("SR-2026-00101", "Plumbing", "Repair", "Leaking faucet in the faculty lounge sink.", "UB-201", uy, unit, S.ROUTED, 0, ""),
         ("SR-2026-00102", "Carpentry", "Replacement", "Cabinet door hinge is broken in the faculty room.", "UB-305", uy, unit, S.PROCESSED, 2, ""),
         ("SR-2026-00103", "Office Renovation", "Others", "Realign the partition beside the dean's office.", "UB-102", uy, unit, S.DECLINED, 5, "Deferred to the next fiscal quarter."),
         ("SR-2026-00104", "Repainting", "Inspection", "Peeling paint on the stairwell walls, second floor.", "RS-210", hall, None, S.SUBMITTED, 1, ""),
@@ -144,15 +154,15 @@ def seed_preview_data() -> None:
             },
         )
 
-    T = CrewMember.Trade
-    for name, trade, level in [
-        ("Pedro Garcia", T.PLUMBING, 3),
-        ("Juan Lopez", T.CARPENTRY, 2),
-        ("Mario Bautista", T.GENERAL, 1),
+    for given_name, family_name, level in [
+        ("Pedro", "Garcia", 3),
+        ("Juan", "Lopez", 2),
+        ("Mario", "Bautista", 1),
     ]:
         CrewMember.objects.get_or_create(
-            full_name=name,
-            defaults={"trade": trade, "maintenance_level": level, "unit": unit},
+            given_name=given_name,
+            family_name=family_name,
+            defaults={"maintenance_level": level, "unit": unit},
         )
 
 
