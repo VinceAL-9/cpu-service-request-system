@@ -142,7 +142,7 @@ def requester_dashboard_view(request: HttpRequest) -> HttpResponse:
         next_params["status"] = status_filter
 
     context = {
-        "interface_id": "IF-003",
+        "interface_id": "IF-012",
         "user_account": user,
         "request_page": request_page,
         "service_requests": request_page.requests,
@@ -469,7 +469,7 @@ def requester_login_view(request: HttpRequest) -> HttpResponse:
             request,
             "requester/login.html",
             {
-                "interface_id": "IF-002",
+                "interface_id": "IF-012",
                 "form": RequesterLoginForm(),
                 "error_message": "",
             },
@@ -484,7 +484,7 @@ def requester_login_view(request: HttpRequest) -> HttpResponse:
             request,
             "requester/login.html",
             {
-                "interface_id": "IF-002",
+                "interface_id": "IF-012",
                 "form": form,
                 "error_message": "Invalid login request.",
             },
@@ -507,7 +507,7 @@ def requester_login_view(request: HttpRequest) -> HttpResponse:
         request,
         "requester/login.html",
         {
-            "interface_id": "IF-002",
+            "interface_id": "IF-012",
             "form": form,
             "error_message": result.message,
         },
