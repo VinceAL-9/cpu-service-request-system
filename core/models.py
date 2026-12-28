@@ -201,6 +201,8 @@ class Unit(models.Model):
     supervisor = models.ForeignKey(
         UserAccount,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="supervised_units",
     )
     secretary = models.ForeignKey(

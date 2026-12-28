@@ -13,7 +13,7 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import Unit, UserAccount
+from core.models import ServiceRequest, Task, Unit, UserAccount
 from core.responses import is_htmx, plain_text_response
 from vpa.forms import (
     EscalatedDeclineForm,
@@ -21,6 +21,7 @@ from vpa.forms import (
     UnitRegistrationForm,
     UnitUpdateForm,
     VPALoginForm,
+    VPAOverrideForm,
 )
 from vpa.services import (
     INVALID_VALUES_MESSAGE,
@@ -29,6 +30,7 @@ from vpa.services import (
     RequesterApprovalError,
     RequesterRejectionError,
     UnitRegistrationError,
+    VPAOverrideError,
     approve_escalated_request,
     approve_requester_registration,
     authenticate_vpa_passcode,
@@ -41,6 +43,7 @@ from vpa.services import (
     reject_requester_registration,
     set_unit_active_status,
     update_unit,
+    vpa_override_decision,
 )
 
 
@@ -501,4 +504,110 @@ def requester_reject_view(request: HttpRequest, user_id: int) -> HttpResponse:
             status=200,
         )
     messages.success(request, success_msg)
+    return redirect("vpa:approvals")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.VPA)
+def vpa_override_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-011 / FR-079: VPA-only override of Unit Director routing, priority, or approval/decline decision."""
+    vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    service_request = (
+        ServiceRequest.objects.select_related("unit", "building", "office")
+        .filter(request_id=request_id)
+        .first()
+    )
+    if service_request is None:
+        return plain_text_response("Service request not found.", status=404, never_cache=True)
+
+    linked_task = Task.objects.filter(request_id=service_request.request_id).first()
+
+    if request.method == "GET":
+        form = VPAOverrideForm(
+            initial={
+                "unit": service_request.unit_id,
+                "priority_level": service_request.triage_priority or (linked_task.priority_level if linked_task else ""),
+                "request_type": service_request.request_type,
+                "triage_category": service_request.triage_category,
+                "other_unit_contact": service_request.other_unit_contact,
+            }
+        )
+        response = render(
+            request,
+            "vpa/override.html",
+            {
+                "interface_id": "IF-011",
+                "user_account": vpa_user,
+                "service_request": service_request,
+                "task": linked_task,
+                "form": form,
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = VPAOverrideForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please complete all required override fields.",
+        )
+        response = render(
+            request,
+            "vpa/override.html",
+            {
+                "interface_id": "IF-011",
+                "user_account": vpa_user,
+                "service_request": service_request,
+                "task": linked_task,
+                "form": form,
+                "error_message": first_err,
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated_sr, _ = vpa_override_decision(
+            vpa_user=vpa_user,
+            request_id=request_id,
+            decision_action=form.cleaned_data["decision_action"],
+            vpa_override_reason=form.cleaned_data["vpa_override_reason"],
+            unit=form.cleaned_data.get("unit"),
+            priority_level=form.cleaned_data.get("priority_level", ""),
+            request_type=form.cleaned_data.get("request_type", ""),
+            triage_category=form.cleaned_data.get("triage_category", ""),
+            other_unit_contact=form.cleaned_data.get("other_unit_contact", ""),
+            decline_reason=form.cleaned_data.get("decline_reason", ""),
+        )
+    except VPAOverrideError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = 500 if exc.error_code == "save_failed" else (403 if exc.error_code == "invalid_actor" else 400)
+        response = render(
+            request,
+            "vpa/override.html",
+            {
+                "interface_id": "IF-011",
+                "user_account": vpa_user,
+                "service_request": service_request,
+                "task": linked_task,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Applied VPA override to {updated_sr.request_number}.")
+    if updated_sr.unit_id is not None:
+        return redirect("vpa:unit_view", unit_id=updated_sr.unit_id)
     return redirect("vpa:approvals")

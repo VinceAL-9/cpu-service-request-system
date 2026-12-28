@@ -1,0 +1,86 @@
+{% load ui %}<section id="other-units-region" class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-5" aria-labelledby="other-units-heading">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h2 id="other-units-heading" class="text-lg font-bold text-cpu-ink">Routed to Other Units</h2>
+            <p class="text-sm text-cpu-muted">Requests routed outside active Version 1 FMS operational scope (EMS, FDPO, BUM, GUM, CTSSO, UCSC, EMC, PCO, OVPA, FM).</p>
+        </div>
+        <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ other_requests|length }} item{{ other_requests|length|pluralize }}</span>
+    </div>
+
+    <form
+        method="get"
+        action="{% url 'director:other_units' %}"
+        hx-get="{% url 'director:other_units' %}"
+        hx-target="#other-units-region"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+        class="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-2xl bg-cpu-paper/50 border border-cpu-ink/10 p-3.5"
+    >
+        <div class="field">
+            <label for="filter_other_unit" class="text-xs font-bold text-cpu-ink">Filter by unit</label>
+            <select id="filter_other_unit" name="unit">
+                <option value="">All Other Units</option>
+                {% for u in other_units %}
+                <option value="{{ u.unit_id }}"{% if active_unit_id == u.unit_id %} selected{% endif %}>{{ u.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="field">
+            <label for="filter_other_priority" class="text-xs font-bold text-cpu-ink">Filter by SLA priority</label>
+            <select id="filter_other_priority" name="priority">
+                <option value="">All priorities</option>
+                {% for val, label in priority_choices %}
+                <option value="{{ val }}"{% if active_priority == val %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="flex items-end gap-2">
+            <button type="submit" class="min-h-[44px] rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-5 text-xs font-bold text-white transition cursor-pointer">Apply filter</button>
+            {% if active_unit_id or active_priority %}
+            <a href="{% url 'director:other_units' %}" hx-get="{% url 'director:other_units' %}" hx-target="#other-units-region" hx-swap="outerHTML" hx-push-url="true" class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 text-xs font-bold text-cpu-ink">Reset</a>
+            {% endif %}
+        </div>
+    </form>
+
+    {% if other_requests %}
+    <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-left tabular-nums">
+            <thead>
+                <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                    <th scope="col" class="py-2.5 pr-4">Request</th>
+                    <th scope="col" class="py-2.5 px-4">Category &amp; Type</th>
+                    <th scope="col" class="py-2.5 px-4">Unit</th>
+                    <th scope="col" class="py-2.5 px-4">In Charge</th>
+                    <th scope="col" class="py-2.5 px-4">Priority</th>
+                    <th scope="col" class="py-2.5 px-4">Target completion</th>
+                    <th scope="col" class="py-2.5 pl-4">Status</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-cpu-ink/10 text-sm">
+                {% for sr in other_requests %}
+                <tr class="hover:bg-cpu-paper/60 transition">
+                    <td class="py-3.5 pr-4 align-top whitespace-nowrap">
+                        <div class="font-bold text-cpu-navy">{{ sr.request_number }}</div>
+                        <div class="text-xs text-cpu-muted">{{ sr.building.name }}, Rm {{ sr.room_number }}</div>
+                    </td>
+                    <td class="py-3.5 px-4 align-top">
+                        <div class="font-semibold text-cpu-ink">{{ sr.triage_category }}</div>
+                        <div class="text-xs text-cpu-muted">{{ sr.request_type }}</div>
+                    </td>
+                    <td class="py-3.5 px-4 align-top font-semibold text-cpu-ink">{{ sr.unit.name }}</td>
+                    <td class="py-3.5 px-4 align-top text-cpu-ink-2">{{ sr.in_charge_name }}</td>
+                    <td class="py-3.5 px-4 align-top whitespace-nowrap">{% include "core/partials/_priority_badge.html" with level=sr.triage_priority %}</td>
+                    <td class="py-3.5 px-4 align-top whitespace-nowrap text-xs text-cpu-muted">{{ sr.target_completion_at|manila_dt }}</td>
+                    <td class="py-3.5 pl-4 align-top whitespace-nowrap">{% include "core/partials/_status_badge.html" with status=sr.status %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="rounded-2xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 p-6 text-center space-y-1">
+        <p class="text-base font-bold text-cpu-ink">No requests routed to Other Units</p>
+        <p class="text-sm text-cpu-muted">Requests routed to external or non-FMS units during Phase 3 triage appear here.</p>
+    </div>
+    {% endif %}
+</section>

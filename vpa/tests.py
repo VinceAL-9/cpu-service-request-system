@@ -1,13 +1,29 @@
 """Unit tests for the VPA administrative interface (IF-011, SRS v3.1)."""
 
+from datetime import datetime
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
-from core.models import AuditLogEntry, Office, Unit, UserAccount
+from core.models import (
+    AuditLogEntry,
+    Building,
+    EscalationLevel,
+    Notification,
+    Office,
+    PriorityLevel,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
+
+MANILA_TZ = ZoneInfo("Asia/Manila")
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -609,3 +625,271 @@ class VPARequesterRejectionTC189Tests(TestCase):
             secure=True,
         )
         self.assertEqual(login_resp.status_code, 401)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAOverrideDecisionTC214Tests(TestCase):
+    """TC-214 / FR-079: VPA override of Director routing, priority, and approval/decline decisions, notifications, rollback, and RBAC."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.passcode = "Vpa#214!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-214",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-214",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup_a = UserAccount.objects.create(
+            login_id="SUP-214A",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sec_a = UserAccount.objects.create(
+            login_id="SEC-214A",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_a = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.sup_a,
+            secretary=self.sec_a,
+        )
+        self.sup_a.unit = self.unit_a
+        self.sup_a.save(update_fields=["unit"])
+        self.sec_a.unit = self.unit_a
+        self.sec_a.save(update_fields=["unit"])
+
+        self.sup_b = UserAccount.objects.create(
+            login_id="SUP-214B",
+            given_name="Arturo",
+            family_name="Lim",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_b = Unit.objects.create(
+            name="Buildings and Grounds Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="BGU form.",
+            supervisor=self.sup_b,
+        )
+        self.sup_b.unit = self.unit_b
+        self.sup_b.save(update_fields=["unit"])
+
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-214",
+            given_name="Clara",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+        # Director-triaged request + declined task
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-02141",
+            details="Main hallway lighting circuit upgrade.",
+            room_number="101",
+            status=ServiceRequest.Status.DECLINED,
+            decline_reason="Deferred by Director.",
+            request_type=ServiceRequest.RequestType.MAINTENANCE_OPERATIONS,
+            triage_category=ServiceRequest.Category.ELECTRICAL,
+            triage_priority=PriorityLevel.YELLOW,
+            routed_by=self.director,
+            triaged_at=datetime(2026, 12, 21, 10, 0, tzinfo=MANILA_TZ),
+            target_completion_at=datetime(2027, 1, 4, 9, 0, tzinfo=MANILA_TZ),
+            submitted_at=datetime(2026, 12, 21, 9, 0, tzinfo=MANILA_TZ),
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit_a,
+        )
+        self.task = Task.objects.create(
+            description="Upgrade hallway lighting circuit",
+            priority_level=PriorityLevel.YELLOW,
+            planned_start=datetime(2026, 12, 22, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 12, 24, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.DISCARDED,
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("vpa:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_vpa_override_approve_reprioritize_reroute_and_decline_persist_audit_and_notify(self) -> None:
+        override_url = reverse("vpa:override", kwargs={"request_id": self.sr.request_id})
+        get_resp = self.client.get(override_url, secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        # Zero requester PII exposed on VPA override page
+        self.assertNotIn("Clara Santos", get_resp.content.decode("utf-8"))
+
+        # 1) Override Director's Decline -> Approve + escalate priority to Red
+        reason1 = "Safety inspection requires immediate hallway lighting restoration."
+        r1 = self.client.post(
+            override_url,
+            data={
+                "decision_action": "approve",
+                "priority_level": PriorityLevel.RED,
+                "vpa_override_reason": reason1,
+            },
+            secure=True,
+        )
+        self.assertEqual(r1.status_code, 302)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.PROCESSED)
+        self.assertEqual(self.sr.decline_reason, "")
+        self.assertEqual(self.sr.triage_priority, PriorityLevel.RED)
+        self.assertEqual(self.sr.vpa_override_reason, reason1)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+        self.assertEqual(self.task.priority_level, PriorityLevel.RED)
+        self.assertEqual(self.task.priority_rank, 4)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.vpa,
+                request=self.sr,
+                action=AuditLogEntry.Action.VPA_OVERRIDE,
+                reason=reason1,
+            ).exists()
+        )
+        # Both Unit Director AND Unit A's Secretary notified
+        self.assertTrue(Notification.objects.filter(user=self.director, request=self.sr).exists())
+        self.assertTrue(Notification.objects.filter(user=self.sec_a, request=self.sr).exists())
+
+        # 2) Override routing from Unit A -> Unit B
+        reason2 = "Reassigning execution to Buildings and Grounds Unit."
+        r2 = self.client.post(
+            override_url,
+            data={
+                "decision_action": "reroute",
+                "unit": self.unit_b.unit_id,
+                "priority_level": PriorityLevel.ORANGE,
+                "vpa_override_reason": reason2,
+            },
+            secure=True,
+        )
+        self.assertEqual(r2.status_code, 302)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.unit_id, self.unit_b.unit_id)
+        self.assertEqual(self.sr.triage_priority, PriorityLevel.ORANGE)
+        self.assertEqual(self.task.priority_level, PriorityLevel.ORANGE)
+        self.assertTrue(Notification.objects.filter(user=self.sup_b, request=self.sr).exists())
+
+        # 3) Override to Declined
+        reason3 = "Scope merged into capital renovation contract."
+        r3 = self.client.post(
+            override_url,
+            data={
+                "decision_action": "decline",
+                "vpa_override_reason": reason3,
+            },
+            secure=True,
+        )
+        self.assertEqual(r3.status_code, 302)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.sr.decline_reason, reason3)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+
+    def test_empty_override_reason_and_audit_failure_roll_back_completely(self) -> None:
+        override_url = reverse("vpa:override", kwargs={"request_id": self.sr.request_id})
+        bad = self.client.post(
+            override_url,
+            data={
+                "decision_action": "approve",
+                "vpa_override_reason": "   ",
+            },
+            secure=True,
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+
+        # Simulated AuditLogEntry DB failure rolls back everything
+        with patch("vpa.services.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
+            fail = self.client.post(
+                override_url,
+                data={
+                    "decision_action": "approve",
+                    "priority_level": PriorityLevel.RED,
+                    "vpa_override_reason": "Valid reason that must roll back on audit failure.",
+                },
+                secure=True,
+            )
+        self.assertEqual(fail.status_code, 500)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.sr.triage_priority, PriorityLevel.YELLOW)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_unit_director_and_other_non_vpa_roles_blocked_with_403_and_audited(self) -> None:
+        override_url = reverse("vpa:override", kwargs={"request_id": self.sr.request_id})
+        for actor in (self.director, self.sup_a, self.requester):
+            with self.subTest(role=actor.role):
+                self.client.logout()
+                self.client.post(
+                    reverse("core:login"),
+                    data={"login_id": actor.login_id, "passcode": self.passcode},
+                    secure=True,
+                )
+                for method in ("GET", "POST"):
+                    before = AuditLogEntry.objects.filter(
+                        user=actor,
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                    ).count()
+                    resp = (
+                        self.client.post(
+                            override_url,
+                            data={"decision_action": "approve", "vpa_override_reason": "Unauthorized"},
+                            secure=True,
+                        )
+                        if method == "POST"
+                        else self.client.get(override_url, secure=True)
+                    )
+                    self.assertEqual(resp.status_code, 403)
+                    self.assertEqual(resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                    after = AuditLogEntry.objects.filter(
+                        user=actor,
+                        action=AuditLogEntry.Action.DENIED_ACCESS,
+                    ).count()
+                    self.assertEqual(after, before + 1)

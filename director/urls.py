@@ -9,7 +9,19 @@ app_name = "director"
 urlpatterns = [
     path("", views.director_dashboard_view, name="dashboard"),
     path("login/", views.director_login_view, name="login"),
+    path("triage/", views.director_triage_queue_view, name="triage_queue"),
+    path(
+        "triage/<int:request_id>/route/",
+        views.director_triage_route_view,
+        name="triage_route",
+    ),
+    path("other-units/", views.director_other_units_view, name="other_units"),
     path("approvals/", views.director_approvals_view, name="approvals"),
+    path(
+        "requests/<int:request_id>/escalate/",
+        views.director_escalate_to_vpa_view,
+        name="escalate_to_vpa",
+    ),
     path(
         "requesters/<int:user_id>/approve/",
         views.director_requester_approve_view,

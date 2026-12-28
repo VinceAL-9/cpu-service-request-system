@@ -1,0 +1,132 @@
+{% extends "vpa/base.html" %}
+{% load ui %}
+
+{% block title %}VPA Override {{ service_request.request_number }} — IF-011{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'vpa:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Executive VPA Override{% endblock %}
+{% block subheading %}<p>Supersede routing, layered SLA priority, or approval/decline status for {{ service_request.request_number }} with a mandatory audit reason.</p>{% endblock %}
+
+{% block content %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        method="post"
+        action="{% url 'vpa:override' service_request.request_id %}"
+        novalidate
+        aria-label="VPA override form"
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        x-data="{
+            action: '{{ form.decision_action.value|default_if_none:'reroute' }}',
+            reasonLen: 0,
+            submitting: false,
+            init() {
+                this.reasonLen = (this.$el.querySelector('[name=vpa_override_reason]')?.value || '').length;
+            }
+        }"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
+        {% csrf_token %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
+
+        <div class="field"{% if form.decision_action.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.decision_action.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.decision_action.label }}</label>
+            <select
+                id="{{ form.decision_action.id_for_label }}"
+                name="{{ form.decision_action.html_name }}"
+                x-model="action"
+                {% if form.decision_action.errors %}aria-invalid="true" aria-describedby="id_decision_action_error"{% endif %}
+                required
+            >
+                {% for val, label in form.fields.decision_action.choices %}
+                <option value="{{ val }}"{% if form.decision_action.value == val %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            {% if form.decision_action.errors %}<p id="id_decision_action_error" class="field-error" role="alert">{{ form.decision_action.errors.0 }}</p>{% endif %}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4" x-show="action === 'reroute' || action === 'approve' || action === 'reprioritize'">
+            <div class="field" x-show="action === 'reroute' || action === 'approve'"{% if form.unit.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.unit.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.unit.label }}</label>
+                {{ form.unit }}
+                {% if form.unit.errors %}<p id="id_unit_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
+            </div>
+
+            <div class="field"{% if form.priority_level.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.priority_level.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.priority_level.label }}</label>
+                {{ form.priority_level }}
+                {% if form.priority_level.errors %}<p id="id_priority_level_error" class="field-error" role="alert">{{ form.priority_level.errors.0 }}</p>{% endif %}
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4" x-show="action === 'reroute'">
+            <div class="field"{% if form.request_type.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.request_type.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.request_type.label }}</label>
+                {{ form.request_type }}
+                {% if form.request_type.errors %}<p id="id_request_type_error" class="field-error" role="alert">{{ form.request_type.errors.0 }}</p>{% endif %}
+            </div>
+            <div class="field"{% if form.triage_category.errors %} data-invalid="true"{% endif %}>
+                <label for="{{ form.triage_category.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.triage_category.label }}</label>
+                {{ form.triage_category }}
+                {% if form.triage_category.errors %}<p id="id_triage_category_error" class="field-error" role="alert">{{ form.triage_category.errors.0 }}</p>{% endif %}
+            </div>
+        </div>
+
+        <div class="field" x-show="action === 'reroute'"{% if form.other_unit_contact.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.other_unit_contact.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.other_unit_contact.label }}</label>
+            {{ form.other_unit_contact }}
+            {% if form.other_unit_contact.errors %}<p id="id_other_unit_contact_error" class="field-error" role="alert">{{ form.other_unit_contact.errors.0 }}</p>{% endif %}
+        </div>
+
+        <div class="field" x-show="action === 'decline'"{% if form.decline_reason.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ form.decline_reason.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.decline_reason.label }}</label>
+            {{ form.decline_reason }}
+            {% if form.decline_reason.errors %}<p id="id_decline_reason_error" class="field-error" role="alert">{{ form.decline_reason.errors.0 }}</p>{% endif %}
+        </div>
+
+        <div class="field"{% if form.vpa_override_reason.errors %} data-invalid="true"{% endif %}>
+            <div class="flex items-center justify-between gap-2">
+                <label for="{{ form.vpa_override_reason.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ form.vpa_override_reason.label }}</label>
+                <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="reasonLen + ' / 500'" aria-hidden="true"></span>
+            </div>
+            <textarea
+                id="{{ form.vpa_override_reason.id_for_label }}"
+                name="{{ form.vpa_override_reason.html_name }}"
+                rows="3"
+                maxlength="500"
+                required
+                placeholder="State the executive reason for overriding the prior decision (1–500 characters)..."
+                @input="reasonLen = $event.target.value.length"
+                {% if form.vpa_override_reason.errors %}aria-invalid="true" aria-describedby="id_vpa_override_reason_error"{% endif %}
+            >{{ form.vpa_override_reason.value|default_if_none:'' }}</textarea>
+            {% if form.vpa_override_reason.errors %}<p id="id_vpa_override_reason_error" class="field-error" role="alert">{{ form.vpa_override_reason.errors.0 }}</p>{% endif %}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'vpa:dashboard' %}">Cancel</a>
+            <button
+                type="submit"
+                :disabled="submitting"
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-6 text-sm font-bold text-cpu-navy shadow-xs transition cursor-pointer disabled:opacity-70"
+            >
+                <span x-text="submitting ? 'Applying override…' : 'Apply VPA override'">Apply VPA override</span>
+            </button>
+        </div>
+    </form>
+
+    <aside class="lg:col-span-4 space-y-4">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-2.5">
+            <h2 class="text-base font-bold text-cpu-ink">Current operational record</h2>
+            <p class="text-xs text-cpu-muted">{{ service_request.request_number }} · Submitted {{ service_request.submitted_at|manila_dt }}</p>
+            <p class="text-xs text-cpu-ink-2">Location: {{ service_request.building.name }}, Rm {{ service_request.room_number }} ({{ service_request.office.name }})</p>
+            <p class="text-xs text-cpu-ink-2">Current unit: {% if service_request.unit %}{{ service_request.unit.name }}{% else %}Unassigned{% endif %}</p>
+            <p class="text-xs text-cpu-ink-2">Request status: {{ service_request.status }}{% if service_request.triage_priority %} · Priority: {{ service_request.triage_priority }}{% endif %}</p>
+            {% if task %}
+            <p class="text-xs text-cpu-ink-2">Linked task status: {{ task.status }} ({{ task.priority_level }})</p>
+            {% endif %}
+            <p class="text-sm text-cpu-ink pt-2 border-t border-cpu-ink/10">{{ service_request.details }}</p>
+        </section>
+    </aside>
+</div>
+{% endblock %}

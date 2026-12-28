@@ -144,6 +144,14 @@
                     <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                     <span>Overview</span>
                 </a>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'director' and url == 'triage_queue' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'director:triage_queue' %}"{% if ns == 'director' and url == 'triage_queue' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+                    <span>Triage Queue</span>
+                </a>
+                <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'director' and url == 'other_units' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'director:other_units' %}"{% if ns == 'director' and url == 'other_units' %} aria-current="page"{% endif %}>
+                    <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/></svg>
+                    <span>Other Units</span>
+                </a>
                 <a class="flex items-center gap-3 min-h-[48px] px-4 rounded-2xl text-sm font-semibold transition {% if ns == 'director' and url == 'approvals' %}bg-cpu-paper text-cpu-ink font-bold{% else %}bg-white/10 text-white hover:bg-white/15{% endif %}" href="{% url 'director:approvals' %}"{% if ns == 'director' and url == 'approvals' %} aria-current="page"{% endif %}>
                     <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                     <span>Approvals</span>
@@ -276,6 +284,26 @@
             >
                 <svg class="w-5 h-5 shrink-0 {% if ns == 'director' and url == 'dashboard' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                 <span class="rail-label" x-show="!railCollapsed">Overview</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'director' and url == 'triage_queue' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
+                href="{% url 'director:triage_queue' %}"
+                title="Triage Queue"
+                {% if ns == 'director' and url == 'triage_queue' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'director' and url == 'triage_queue' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Triage Queue</span>
+            </a>
+            <a
+                class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'director' and url == 'other_units' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"
+                :class="railCollapsed ? 'justify-center px-0' : 'px-4'"
+                href="{% url 'director:other_units' %}"
+                title="Other Units"
+                {% if ns == 'director' and url == 'other_units' %} aria-current="page"{% endif %}
+            >
+                <svg class="w-5 h-5 shrink-0 {% if ns == 'director' and url == 'other_units' %}text-cpu-navy{% endif %}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18M5 21V8l7-5 7 5v13"/></svg>
+                <span class="rail-label" x-show="!railCollapsed">Other Units</span>
             </a>
             <a
                 class="flex items-center gap-3 h-12 rounded-2xl text-sm font-semibold whitespace-nowrap transition {% if ns == 'director' and url == 'approvals' %}mr-0 rounded-r-none bg-cpu-paper text-cpu-ink font-bold shadow-xs{% else %}mr-3.5 bg-white/10 text-white hover:bg-white/15{% endif %}"

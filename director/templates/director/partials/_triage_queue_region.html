@@ -1,0 +1,259 @@
+{% load ui %}<section id="triage-queue-region" class="space-y-5" aria-labelledby="triage-queue-heading">
+    {{ unit_metadata|json_script:"triage-unit-metadata" }}
+    {{ sla_windows|json_script:"triage-sla-windows" }}
+
+    {% if error_message %}
+    <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+    {% endif %}
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h2 id="triage-queue-heading" class="text-lg font-bold text-cpu-ink">Incoming SUBMITTED requests</h2>
+            <p class="text-sm text-cpu-muted">Classify by request type, 17 standard categories, layered SLA priority, and responsible unit. All times in UTC+08:00.</p>
+        </div>
+        <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3.5 py-1 text-xs font-bold text-cpu-ink-2">{{ triage_count }} awaiting triage</span>
+    </div>
+
+    {% if triage_rows %}
+    <div class="space-y-5">
+        {% for row in triage_rows %}
+        {% with sr=row.request form=row.form %}
+        <article
+            class="rounded-3xl bg-white border {% if failed_request_id == sr.request_id %}border-red-300 ring-1 ring-red-200{% else %}border-cpu-ink/10{% endif %} shadow-sm p-5 sm:p-6 space-y-5"
+            id="triage-card-{{ sr.request_id }}"
+            x-data="{
+                unitsMeta: {},
+                slaWindows: {},
+                selectedUnit: '{{ form.unit.value|default_if_none:'' }}',
+                selectedPriority: '{{ form.priority_level.value|default_if_none:'' }}',
+                escalateOpen: false,
+                escNoteLen: 0,
+                init() {
+                    try {
+                        this.unitsMeta = JSON.parse(document.getElementById('triage-unit-metadata')?.textContent || '{}') || {};
+                        this.slaWindows = JSON.parse(document.getElementById('triage-sla-windows')?.textContent || '{}') || {};
+                    } catch (e) {}
+                },
+                get currentUnit() {
+                    return this.unitsMeta[String(this.selectedUnit)] || null;
+                },
+                get autoInCharge() {
+                    if (!this.currentUnit) return 'Select a responsible unit';
+                    return this.currentUnit.has_supervisor ? this.currentUnit.in_charge : 'Manual entry required (no active directory supervisor)';
+                },
+                get needsManualContact() {
+                    if (!this.currentUnit) return false;
+                    return !this.currentUnit.has_supervisor || this.currentUnit.supervision_group === 'Other Units';
+                },
+                get slaHint() {
+                    const days = this.slaWindows[this.selectedPriority];
+                    return days ? ('+' + days + ' working days from submission (UTC+08:00)') : 'Select a priority tier to compute SLA deadline';
+                }
+            }"
+        >
+            <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-cpu-ink/10">
+                <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-lg font-extrabold text-cpu-navy">{{ sr.request_number }}</span>
+                        {% include "core/partials/_status_badge.html" with status=sr.status %}
+                        {% if sr.is_emergency %}
+                        <span class="inline-flex items-center rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>
+                        {% endif %}
+                    </div>
+                    <p class="text-xs sm:text-sm text-cpu-muted">
+                        Submitted {{ sr.submitted_at|manila_dt }} · {{ sr.office.name }} · {{ sr.building.name }}, Rm {{ sr.room_number }}
+                    </p>
+                </div>
+                {% if sr.job_type or sr.work_category %}
+                <span class="inline-flex items-center rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-cpu-navy">
+                    Requester hint: {{ sr.job_type|default:"Unspecified" }}{% if sr.work_category %} · {{ sr.work_category }}{% if sr.other_category_text %} ({{ sr.other_category_text }}){% endif %}{% endif %}
+                </span>
+                {% endif %}
+            </div>
+
+            <div class="space-y-3">
+                <p class="text-sm sm:text-base text-cpu-ink leading-relaxed">{{ sr.details }}</p>
+                {% with photos=sr.photos.all %}
+                {% if photos %}
+                <div class="flex flex-wrap gap-3 pt-1">
+                    {% for photo in photos %}
+                    <a href="{{ photo.image_url }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 rounded-xl border border-cpu-ink/15 bg-cpu-paper/50 px-3 py-2 text-xs font-bold text-cpu-navy hover:bg-cpu-paper">
+                        <span>Attached {{ photo.file_type }} ({{ photo.file_size_kb }} KB)</span>
+                    </a>
+                    {% endfor %}
+                </div>
+                {% endif %}
+                {% endwith %}
+            </div>
+
+            <form
+                method="post"
+                action="{% url 'director:triage_route' sr.request_id %}"
+                hx-post="{% url 'director:triage_route' sr.request_id %}"
+                hx-target="#triage-queue-region"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button[type='submit']"
+                novalidate
+                aria-label="Phase 3 triage form for {{ sr.request_number }}"
+                class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/40 p-4 sm:p-5 space-y-4"
+            >
+                {% csrf_token %}
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div class="field"{% if form.request_type.errors %} data-invalid="true"{% endif %}>
+                        <label for="id_request_type_{{ sr.request_id }}" class="text-xs font-bold uppercase tracking-wider text-cpu-ink">{{ form.request_type.label }}</label>
+                        <select
+                            id="id_request_type_{{ sr.request_id }}"
+                            name="request_type"
+                            {% if form.request_type.errors %}aria-invalid="true" aria-describedby="id_request_type_{{ sr.request_id }}_error"{% endif %}
+                            required
+                        >
+                            {% for val, label in form.fields.request_type.choices %}
+                            <option value="{{ val }}"{% if form.request_type.value == val %} selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        <p id="id_request_type_{{ sr.request_id }}_help" class="text-xs text-cpu-muted">{{ form.request_type.help_text }}</p>
+                        {% if form.request_type.errors %}<p id="id_request_type_{{ sr.request_id }}_error" class="field-error" role="alert">{{ form.request_type.errors.0 }}</p>{% endif %}
+                    </div>
+
+                    <div class="field"{% if form.triage_category.errors %} data-invalid="true"{% endif %}>
+                        <label for="id_triage_category_{{ sr.request_id }}" class="text-xs font-bold uppercase tracking-wider text-cpu-ink">{{ form.triage_category.label }}</label>
+                        <select
+                            id="id_triage_category_{{ sr.request_id }}"
+                            name="triage_category"
+                            {% if form.triage_category.errors %}aria-invalid="true" aria-describedby="id_triage_category_{{ sr.request_id }}_error"{% endif %}
+                            required
+                        >
+                            {% for val, label in form.fields.triage_category.choices %}
+                            <option value="{{ val }}"{% if form.triage_category.value == val %} selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        <p id="id_triage_category_{{ sr.request_id }}_help" class="text-xs text-cpu-muted">{{ form.triage_category.help_text }}</p>
+                        {% if form.triage_category.errors %}<p id="id_triage_category_{{ sr.request_id }}_error" class="field-error" role="alert">{{ form.triage_category.errors.0 }}</p>{% endif %}
+                    </div>
+
+                    <div class="field"{% if form.priority_level.errors %} data-invalid="true"{% endif %}>
+                        <label for="id_priority_level_{{ sr.request_id }}" class="text-xs font-bold uppercase tracking-wider text-cpu-ink">{{ form.priority_level.label }}</label>
+                        <select
+                            id="id_priority_level_{{ sr.request_id }}"
+                            name="priority_level"
+                            x-model="selectedPriority"
+                            {% if form.priority_level.errors %}aria-invalid="true" aria-describedby="id_priority_level_{{ sr.request_id }}_error"{% endif %}
+                            required
+                        >
+                            {% for val, label in form.fields.priority_level.choices %}
+                            <option value="{{ val }}"{% if form.priority_level.value == val %} selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        <p id="id_priority_level_{{ sr.request_id }}_help" class="text-xs text-cpu-muted" x-text="slaHint">{{ form.priority_level.help_text }}</p>
+                        {% if form.priority_level.errors %}<p id="id_priority_level_{{ sr.request_id }}_error" class="field-error" role="alert">{{ form.priority_level.errors.0 }}</p>{% endif %}
+                    </div>
+
+                    <div class="field"{% if form.unit.errors %} data-invalid="true"{% endif %}>
+                        <label for="id_unit_{{ sr.request_id }}" class="text-xs font-bold uppercase tracking-wider text-cpu-ink">{{ form.unit.label }}</label>
+                        <select
+                            id="id_unit_{{ sr.request_id }}"
+                            name="unit"
+                            x-model="selectedUnit"
+                            {% if form.unit.errors %}aria-invalid="true" aria-describedby="id_unit_{{ sr.request_id }}_error"{% endif %}
+                            required
+                        >
+                            <option value="">Select responsible unit</option>
+                            {% for u in units %}
+                            <option value="{{ u.unit_id }}"{% if form.unit.value|stringformat:"s" == u.unit_id|stringformat:"s" %} selected{% endif %}>{{ u.name }} ({{ u.supervision_group }})</option>
+                            {% endfor %}
+                        </select>
+                        <p id="id_unit_{{ sr.request_id }}_help" class="text-xs text-cpu-muted">In Charge: <span class="font-semibold text-cpu-ink" x-text="autoInCharge">Auto-populated from unit</span></p>
+                        {% if form.unit.errors %}<p id="id_unit_{{ sr.request_id }}_error" class="field-error" role="alert">{{ form.unit.errors.0 }}</p>{% endif %}
+                    </div>
+                </div>
+
+                <div
+                    class="field"
+                    x-show="needsManualContact || {{ form.other_unit_contact.errors|yesno:'true,false' }}"
+                    {% if not form.other_unit_contact.errors %}x-cloak{% endif %}
+                    {% if form.other_unit_contact.errors %}data-invalid="true"{% endif %}
+                >
+                    <label for="id_other_unit_contact_{{ sr.request_id }}" class="text-xs font-bold uppercase tracking-wider text-cpu-ink">{{ form.other_unit_contact.label }}</label>
+                    <input
+                        id="id_other_unit_contact_{{ sr.request_id }}"
+                        name="other_unit_contact"
+                        type="text"
+                        maxlength="100"
+                        value="{{ form.other_unit_contact.value|default_if_none:'' }}"
+                        placeholder="e.g., Engr. Roberto Lim (EMS Focal Person)"
+                        {% if form.other_unit_contact.errors %}aria-invalid="true" aria-describedby="id_other_unit_contact_{{ sr.request_id }}_error"{% endif %}
+                    >
+                    <p id="id_other_unit_contact_{{ sr.request_id }}_help" class="text-xs text-cpu-muted">{{ form.other_unit_contact.help_text }}</p>
+                    {% if form.other_unit_contact.errors %}<p id="id_other_unit_contact_{{ sr.request_id }}_error" class="field-error" role="alert">{{ form.other_unit_contact.errors.0 }}</p>{% endif %}
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-cpu-ink/10">
+                    {% if escalate_enabled %}
+                    <button
+                        type="button"
+                        @click="escalateOpen = !escalateOpen"
+                        class="inline-flex min-h-[40px] items-center justify-center rounded-full border border-amber-300 bg-amber-50 px-4 text-xs font-bold text-st-amber hover:bg-amber-100 transition cursor-pointer"
+                    >
+                        Escalate to VPA
+                    </button>
+                    {% else %}
+                    <span></span>
+                    {% endif %}
+                    <button
+                        type="submit"
+                        class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                    >
+                        Classify &amp; route request
+                    </button>
+                </div>
+            </form>
+
+            {% if escalate_enabled %}
+            <form
+                x-show="escalateOpen"
+                x-cloak
+                method="post"
+                action="{% url 'director:escalate_to_vpa' sr.request_id %}"
+                hx-post="{% url 'director:escalate_to_vpa' sr.request_id %}"
+                hx-target="#triage-queue-region"
+                hx-swap="outerHTML"
+                class="rounded-2xl border border-amber-300 bg-amber-50/50 p-4 space-y-3"
+            >
+                {% csrf_token %}
+                <input type="hidden" name="surface" value="triage">
+                <div class="field">
+                    <div class="flex items-center justify-between gap-2">
+                        <label for="id_escalation_note_{{ sr.request_id }}" class="text-sm font-bold text-cpu-ink">Mandatory escalation note for VPA</label>
+                        <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="escNoteLen + ' / 500'" aria-hidden="true"></span>
+                    </div>
+                    <textarea
+                        id="id_escalation_note_{{ sr.request_id }}"
+                        name="escalation_note"
+                        rows="3"
+                        maxlength="500"
+                        required
+                        @input="escNoteLen = $event.target.value.length"
+                        placeholder="Explain why executive VPA review is required (1–500 characters)..."
+                    ></textarea>
+                </div>
+                <div class="flex justify-end gap-2">
+                    <button type="button" @click="escalateOpen = false" class="min-h-[40px] rounded-full border border-cpu-ink/20 bg-white px-4 text-xs font-bold text-cpu-ink cursor-pointer">Cancel</button>
+                    <button type="submit" class="min-h-[40px] rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-5 text-xs font-bold text-cpu-navy cursor-pointer">Forward to VPA</button>
+                </div>
+            </form>
+            {% endif %}
+        </article>
+        {% endwith %}
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="rounded-3xl bg-white border border-dashed border-cpu-ink/20 p-8 text-center space-y-2">
+        <p class="text-base font-bold text-cpu-ink">No SUBMITTED requests awaiting triage</p>
+        <p class="text-sm text-cpu-muted">New web service requests submitted by university employees appear here automatically.</p>
+    </div>
+    {% endif %}
+
+    {% if oob_toast_message %}
+    {% include "core/partials/_toast_container.html" with oob=True toast_message=oob_toast_message toast_level=oob_toast_level %}
+    {% endif %}
+</section>

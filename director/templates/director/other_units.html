@@ -1,0 +1,13 @@
+{% extends "director/base.html" %}
+
+{% block title %}Other Units — Unit Director IF-011{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'director:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Other Units Tracking{% endblock %}
+{% block subheading %}<p>Cross-campus requests routed to units outside Version 1 FMS operational scope.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-5 text-sm font-bold text-white transition" href="{% url 'director:triage_queue' %}">Open triage queue</a>
+{% endblock %}
+
+{% block content %}
+{% include "director/partials/_other_units_table.html" %}
+{% endblock %}

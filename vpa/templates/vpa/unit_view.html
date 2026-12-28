@@ -45,7 +45,9 @@
             <tbody class="divide-y divide-cpu-ink/10">
                 {% for row in tasks %}
                 <tr>
-                    <td class="py-3 pr-4 font-bold text-cpu-navy whitespace-nowrap">{{ row.request_number }}</td>
+                    <td class="py-3 pr-4 font-bold text-cpu-navy whitespace-nowrap">
+                        <a class="hover:underline" href="{% url 'vpa:override' row.request_id %}">{{ row.request_number }}</a>
+                    </td>
                     <td class="py-3 px-4">{% include "core/partials/_priority_badge.html" with level=row.priority_level %}</td>
                     <td class="py-3 px-4 max-w-xs">{{ row.description }}</td>
                     <td class="py-3 px-4">{% include "core/partials/_status_badge.html" with status=row.status %}</td>

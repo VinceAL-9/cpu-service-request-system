@@ -1,8 +1,25 @@
 {% extends "director/base.html" %}
-{% block title %}Unit Director Dashboard · IF-011{% endblock %}
+
+{% block title %}Unit Director Dashboard — IF-011{% endblock %}
+{% block heading %}Unit Director Oversight{% endblock %}
+{% block subheading %}<p>Interface IF-011 — Phase 3 triage, cross-unit routing, escalated approvals, and SLA monitoring.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-5 text-sm font-bold text-cpu-navy shadow-xs transition" href="{% url 'director:triage_queue' %}">Open triage queue</a>
+{% endblock %}
+
 {% block content %}
-<section class="glass-panel p-6" aria-labelledby="director-heading">
-    <h1 id="director-heading" class="text-2xl font-bold text-cpu-ink">Unit Director Dashboard</h1>
-    <p class="mt-2 text-sm text-cpu-muted">Interface IF-011 — Administrative triage, approvals, and unit oversight.</p>
-</section>
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+    <a href="{% url 'director:triage_queue' %}" class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-5 shadow-xs hover:border-cpu-navy/40 transition no-underline">
+        <span class="text-sm font-semibold text-cpu-muted">Awaiting Phase 3 triage</span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ triage_count|default:0 }}</span>
+    </a>
+    <a href="{% url 'director:other_units' %}" class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-5 shadow-xs hover:border-cpu-navy/40 transition no-underline">
+        <span class="text-sm font-semibold text-cpu-muted">Other Units items</span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ other_units_count|default:0 }}</span>
+    </a>
+    <a href="{% url 'director:approvals' %}" class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-5 shadow-xs hover:border-cpu-navy/40 transition no-underline">
+        <span class="text-sm font-semibold text-cpu-muted">Pending approvals</span>
+        <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ approvals_count|default:0 }}</span>
+    </a>
+</div>
 {% endblock %}

@@ -1,0 +1,13 @@
+{% extends "director/base.html" %}
+
+{% block title %}Phase 3 Triage Queue — Unit Director IF-011{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'director:dashboard' %}">Overview /</a>{% endblock %}
+{% block heading %}Phase 3 Triage Queue{% endblock %}
+{% block subheading %}<p>Classify incoming requests across the 17 standard categories, assign layered SLA priority, and route to the responsible unit.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'director:other_units' %}">Other Units tab</a>
+{% endblock %}
+
+{% block content %}
+{% include "director/partials/_triage_queue_region.html" %}
+{% endblock %}

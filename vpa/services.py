@@ -26,6 +26,7 @@ from core.auth import (
     authenticate_account_with_cooldown,
 )
 from core.models import (
+    PRIORITY_RANK_MAP,
     AuditLogEntry,
     EscalationLevel,
     Notification,
@@ -34,6 +35,13 @@ from core.models import (
     Task,
     Unit,
     UserAccount,
+)
+from core.triage import (
+    REQUEST_TYPE_VALUES,
+    SLA_PRIORITY_VALUES,
+    TRIAGE_CATEGORY_VALUES,
+    calculate_target_completion,
+    unit_has_active_supervisor,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +55,12 @@ DECLINE_REASON_MAX_LENGTH = 500
 DECLINE_REASON_REQUIRED_MESSAGE = "Please enter a decline reason."
 DECLINE_REASON_TOO_LONG_MESSAGE = "Decline reason must be at most 500 characters."
 DECLINE_NOT_SAVED_MESSAGE = "Decline not saved. Try again."
+
+OVERRIDE_REASON_MAX_LENGTH = 500
+OVERRIDE_REASON_REQUIRED_MESSAGE = "Please enter an override reason."
+OVERRIDE_REASON_TOO_LONG_MESSAGE = "Override reason must be at most 500 characters."
+OVERRIDE_NOT_SAVED_MESSAGE = "Override not saved. Try again."
+VPA_OVERRIDE_ACTIONS = frozenset({"reroute", "reprioritize", "approve", "decline"})
 
 VPAAuthResult = AuthResult
 
@@ -67,6 +81,22 @@ class EscalatedRequestError(Exception):
         super().__init__(message)
         self.error_code = error_code
         self.message = message
+
+
+class VPAOverrideError(Exception):
+    """Domain or persistence error raised when VPA override fails (FR-079)."""
+
+    def __init__(
+        self,
+        error_code: str,
+        message: str,
+        *,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
 
 
 def authenticate_vpa_passcode(
@@ -114,7 +144,7 @@ def register_unit(
     *,
     vpa_user: UserAccount,
     name: str,
-    supervisor: UserAccount,
+    supervisor: UserAccount | None,
     secretary: UserAccount | None = None,
     supervision_group: str = Unit.SupervisionGroup.UNDER_DIRECTOR,
     request_form_details: str,
@@ -125,16 +155,24 @@ def register_unit(
 
     normalized_name = (name or "").strip()
     normalized_details = (request_form_details or "").strip()
+    supervisor_invalid = (
+        (supervisor is None and supervision_group != Unit.SupervisionGroup.OTHER_UNITS)
+        or (
+            supervisor is not None
+            and (
+                supervisor.role != UserAccount.Role.UNIT_STAFF
+                or not supervisor.is_active
+                or supervisor.account_status != UserAccount.AccountStatus.ACTIVE
+            )
+        )
+    )
     if (
         not normalized_name
         or len(normalized_name) > UNIT_NAME_MAX_LENGTH
         or not normalized_details
         or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH
         or supervision_group not in Unit.SupervisionGroup.values
-        or supervisor is None
-        or supervisor.role != UserAccount.Role.UNIT_STAFF
-        or not supervisor.is_active
-        or supervisor.account_status != UserAccount.AccountStatus.ACTIVE
+        or supervisor_invalid
     ):
         raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
 
@@ -158,7 +196,7 @@ def register_unit(
                 supervisor=supervisor,
                 secretary=secretary,
             )
-            if supervisor.unit_id is None:
+            if supervisor is not None and supervisor.unit_id is None:
                 supervisor.unit = unit
                 supervisor.save(update_fields=["unit"])
             if secretary is not None and secretary.unit_id is None:
@@ -185,7 +223,7 @@ def update_unit(
     vpa_user: UserAccount,
     unit_id: int,
     name: str,
-    supervisor: UserAccount,
+    supervisor: UserAccount | None,
     secretary: UserAccount | None = None,
     supervision_group: str = Unit.SupervisionGroup.UNDER_DIRECTOR,
     request_form_details: str,
@@ -197,16 +235,24 @@ def update_unit(
 
     normalized_name = (name or "").strip()
     normalized_details = (request_form_details or "").strip()
+    supervisor_invalid = (
+        (supervisor is None and supervision_group != Unit.SupervisionGroup.OTHER_UNITS)
+        or (
+            supervisor is not None
+            and (
+                supervisor.role != UserAccount.Role.UNIT_STAFF
+                or not supervisor.is_active
+                or supervisor.account_status != UserAccount.AccountStatus.ACTIVE
+            )
+        )
+    )
     if (
         not normalized_name
         or len(normalized_name) > UNIT_NAME_MAX_LENGTH
         or not normalized_details
         or len(normalized_details) > UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH
         or supervision_group not in Unit.SupervisionGroup.values
-        or supervisor is None
-        or supervisor.role != UserAccount.Role.UNIT_STAFF
-        or not supervisor.is_active
-        or supervisor.account_status != UserAccount.AccountStatus.ACTIVE
+        or supervisor_invalid
     ):
         raise UnitRegistrationError("invalid_values", INVALID_VALUES_MESSAGE)
 
@@ -242,7 +288,7 @@ def update_unit(
                     "is_active",
                 ]
             )
-            if supervisor.unit_id is None:
+            if supervisor is not None and supervisor.unit_id is None:
                 supervisor.unit = unit
                 supervisor.save(update_fields=["unit"])
             if secretary is not None and secretary.unit_id is None:
@@ -555,4 +601,336 @@ def decline_escalated_request(
     except DatabaseError as exc:
         logger.exception("Failed to decline escalated request", extra={"request_id": request_id})
         raise EscalatedRequestError("save_failed", DECLINE_NOT_SAVED_MESSAGE) from exc
+    return service_request, task
+
+
+def _resolve_unit_recipient_by_id(unit_id: int | None) -> UserAccount | None:
+    if unit_id is None:
+        return None
+    unit = (
+        Unit.objects.select_related("secretary", "supervisor")
+        .filter(unit_id=unit_id)
+        .first()
+    )
+    if unit is None:
+        return None
+    for candidate in (unit.secretary, unit.supervisor):
+        if (
+            candidate is not None
+            and candidate.role == UserAccount.Role.UNIT_STAFF
+            and candidate.is_active
+            and candidate.account_status == UserAccount.AccountStatus.ACTIVE
+        ):
+            return candidate
+    return None
+
+
+def vpa_override_decision(
+    *,
+    vpa_user: UserAccount,
+    request_id: int,
+    decision_action: str,
+    vpa_override_reason: str,
+    unit: Unit | None = None,
+    priority_level: str = "",
+    request_type: str = "",
+    triage_category: str = "",
+    other_unit_contact: str = "",
+    decline_reason: str = "",
+) -> tuple[ServiceRequest, Task | None]:
+    """Override a Unit Director's routing, priority, or approval/decline decision atomically (FR-079, DR-113, FR-075)."""
+    if vpa_user.role != UserAccount.Role.VPA:
+        raise VPAOverrideError("invalid_actor", "Only VPA accounts may perform executive overrides.")
+
+    normalized_reason = (vpa_override_reason or "").strip()
+    if not normalized_reason:
+        raise VPAOverrideError(
+            "reason_required",
+            OVERRIDE_REASON_REQUIRED_MESSAGE,
+            field_errors={"vpa_override_reason": OVERRIDE_REASON_REQUIRED_MESSAGE},
+        )
+    if len(normalized_reason) > OVERRIDE_REASON_MAX_LENGTH:
+        raise VPAOverrideError(
+            "reason_too_long",
+            OVERRIDE_REASON_TOO_LONG_MESSAGE,
+            field_errors={"vpa_override_reason": OVERRIDE_REASON_TOO_LONG_MESSAGE},
+        )
+
+    norm_action = (decision_action or "").strip()
+    if norm_action not in VPA_OVERRIDE_ACTIONS:
+        raise VPAOverrideError(
+            "invalid_action",
+            "Please select a valid override action.",
+            field_errors={"decision_action": "Please select a valid override action."},
+        )
+
+    norm_prio = (priority_level or "").strip()
+    if norm_prio and norm_prio not in SLA_PRIORITY_VALUES:
+        raise VPAOverrideError(
+            "invalid_priority",
+            "Please select a valid layered SLA priority.",
+            field_errors={"priority_level": "Please select a valid layered SLA priority."},
+        )
+
+    norm_type = (request_type or "").strip()
+    if norm_type and norm_type not in REQUEST_TYPE_VALUES:
+        raise VPAOverrideError(
+            "invalid_request_type",
+            "Please select a valid request type.",
+            field_errors={"request_type": "Please select a valid request type."},
+        )
+
+    norm_cat = (triage_category or "").strip()
+    if norm_cat and norm_cat not in TRIAGE_CATEGORY_VALUES:
+        raise VPAOverrideError(
+            "invalid_category",
+            "Please select a valid category.",
+            field_errors={"triage_category": "Please select a valid category."},
+        )
+
+    norm_contact = (other_unit_contact or "").strip()
+    if len(norm_contact) > 100:
+        raise VPAOverrideError(
+            "invalid_contact",
+            "Point-of-contact name must be at most 100 characters.",
+            field_errors={"other_unit_contact": "Point-of-contact name must be at most 100 characters."},
+        )
+
+    resolved_unit: Unit | None = None
+    if unit is not None:
+        if isinstance(unit, Unit) and unit.pk is not None:
+            resolved_unit = (
+                Unit.objects.select_related("supervisor", "secretary")
+                .filter(unit_id=unit.unit_id, is_active=True)
+                .first()
+            )
+        if resolved_unit is None:
+            raise VPAOverrideError(
+                "invalid_unit",
+                "Please select a valid active service unit.",
+                field_errors={"unit": "Please select a valid active service unit."},
+            )
+
+    if norm_action == "reroute":
+        if resolved_unit is None:
+            raise VPAOverrideError(
+                "unit_required",
+                "Please select a target responsible unit.",
+                field_errors={"unit": "Please select a target responsible unit."},
+            )
+        if not unit_has_active_supervisor(resolved_unit) and not norm_contact:
+            raise VPAOverrideError(
+                "contact_required",
+                "Please enter a point-of-contact name for this unit.",
+                field_errors={"other_unit_contact": "Please enter a point-of-contact name for this unit."},
+            )
+
+    if norm_action == "reprioritize" and not norm_prio:
+        raise VPAOverrideError(
+            "priority_required",
+            "Please select a new layered SLA priority.",
+            field_errors={"priority_level": "Please select a new layered SLA priority."},
+        )
+
+    try:
+        with transaction.atomic():
+            service_request = (
+                ServiceRequest.objects.select_for_update()
+                .select_related("unit")
+                .filter(request_id=request_id)
+                .first()
+            )
+            if service_request is None:
+                raise VPAOverrideError("not_found", "Service request not found.")
+
+            task = (
+                Task.objects.select_for_update()
+                .filter(request_id=service_request.request_id)
+                .first()
+            )
+
+            old_unit_id = service_request.unit_id
+            old_unit_name = service_request.unit.name if service_request.unit else "Unassigned"
+            old_summary = (
+                f"status={service_request.status}, unit={old_unit_name}, "
+                f"prio={service_request.triage_priority or (task.priority_level if task else 'None')}"
+                + (f", task={task.status}" if task else "")
+            )
+
+            now_dt = timezone.now()
+            effective_triaged_dt = (
+                now_dt if now_dt >= service_request.submitted_at else service_request.submitted_at
+            )
+
+            if norm_action == "reroute":
+                assert resolved_unit is not None
+                service_request.unit = resolved_unit
+                service_request.routed_by = vpa_user
+                service_request.triaged_at = effective_triaged_dt
+                if norm_type:
+                    service_request.request_type = norm_type
+                if norm_cat:
+                    service_request.triage_category = norm_cat
+                effective_prio = norm_prio or service_request.triage_priority or PriorityLevel.YELLOW
+                service_request.triage_priority = effective_prio
+                service_request.target_completion_at = calculate_target_completion(
+                    service_request.submitted_at,
+                    effective_prio,
+                )
+                service_request.other_unit_contact = (
+                    norm_contact
+                    if (
+                        resolved_unit.supervision_group == Unit.SupervisionGroup.OTHER_UNITS
+                        or not unit_has_active_supervisor(resolved_unit)
+                    )
+                    else ""
+                )
+                service_request.decline_reason = ""
+                service_request.escalation_level = EscalationLevel.NONE
+                service_request.vpa_override_reason = normalized_reason
+                if task is not None:
+                    service_request.status = ServiceRequest.Status.PROCESSED
+                    if norm_prio:
+                        task.priority_level = norm_prio
+                        task.priority_rank = PRIORITY_RANK_MAP[norm_prio]
+                    if task.status in (Task.Status.AWAITING_APPROVAL, Task.Status.DISCARDED):
+                        task.status = Task.Status.PENDING
+                    task.escalation_level = EscalationLevel.NONE
+                    task.vpa_override_reason = normalized_reason
+                    task.save(
+                        update_fields=[
+                            "priority_level",
+                            "priority_rank",
+                            "status",
+                            "escalation_level",
+                            "vpa_override_reason",
+                        ]
+                    )
+                else:
+                    service_request.status = ServiceRequest.Status.ROUTED
+                service_request.save()
+
+            elif norm_action == "reprioritize":
+                service_request.triage_priority = norm_prio
+                service_request.target_completion_at = calculate_target_completion(
+                    service_request.submitted_at,
+                    norm_prio,
+                )
+                service_request.vpa_override_reason = normalized_reason
+                service_request.save(
+                    update_fields=["triage_priority", "target_completion_at", "vpa_override_reason"]
+                )
+                if task is not None:
+                    task.priority_level = norm_prio
+                    task.priority_rank = PRIORITY_RANK_MAP[norm_prio]
+                    task.vpa_override_reason = normalized_reason
+                    task.save(update_fields=["priority_level", "priority_rank", "vpa_override_reason"])
+
+            elif norm_action == "approve":
+                if resolved_unit is not None:
+                    service_request.unit = resolved_unit
+                if norm_prio:
+                    service_request.triage_priority = norm_prio
+                    service_request.target_completion_at = calculate_target_completion(
+                        service_request.submitted_at,
+                        norm_prio,
+                    )
+                service_request.decline_reason = ""
+                service_request.escalation_level = EscalationLevel.NONE
+                service_request.vpa_override_reason = normalized_reason
+                if task is not None:
+                    service_request.status = ServiceRequest.Status.PROCESSED
+                    if norm_prio:
+                        task.priority_level = norm_prio
+                        task.priority_rank = PRIORITY_RANK_MAP[norm_prio]
+                    if task.status in (Task.Status.AWAITING_APPROVAL, Task.Status.DISCARDED):
+                        task.status = Task.Status.PENDING
+                    task.escalation_level = EscalationLevel.NONE
+                    task.vpa_override_reason = normalized_reason
+                    task.save(
+                        update_fields=[
+                            "priority_level",
+                            "priority_rank",
+                            "status",
+                            "escalation_level",
+                            "vpa_override_reason",
+                        ]
+                    )
+                else:
+                    service_request.status = (
+                        ServiceRequest.Status.ROUTED
+                        if service_request.unit_id is not None
+                        else ServiceRequest.Status.PROCESSED
+                    )
+                service_request.save()
+
+            elif norm_action == "decline":
+                resolved_decline = (decline_reason or "").strip() or normalized_reason
+                service_request.status = ServiceRequest.Status.DECLINED
+                service_request.decline_reason = resolved_decline[:500]
+                service_request.escalation_level = EscalationLevel.NONE
+                service_request.vpa_override_reason = normalized_reason
+                service_request.save(
+                    update_fields=[
+                        "status",
+                        "decline_reason",
+                        "escalation_level",
+                        "vpa_override_reason",
+                    ]
+                )
+                if task is not None and task.status not in (
+                    Task.Status.FINISHED,
+                    Task.Status.CONFIRMED,
+                ):
+                    task.status = Task.Status.DISCARDED
+                    task.escalation_level = EscalationLevel.NONE
+                    task.vpa_override_reason = normalized_reason
+                    task.save(update_fields=["status", "escalation_level", "vpa_override_reason"])
+
+            new_unit_name = service_request.unit.name if service_request.unit else "Unassigned"
+            new_summary = (
+                f"action={norm_action}, status={service_request.status}, unit={new_unit_name}, "
+                f"prio={service_request.triage_priority or (task.priority_level if task else 'None')}"
+                + (f", task={task.status}" if task else "")
+            )
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.VPA_OVERRIDE,
+                old_value=old_summary[:500],
+                new_value=new_summary[:500],
+                reason=normalized_reason[:300],
+                user=vpa_user,
+                request=service_request,
+            )
+
+            # Notify all active Unit Directors AND affected Unit Secretary (or Supervisor fallback)
+            recipients: dict[int, UserAccount] = {}
+            for director in UserAccount.objects.filter(
+                role=UserAccount.Role.UNIT_DIRECTOR,
+                is_active=True,
+                account_status=UserAccount.AccountStatus.ACTIVE,
+            ):
+                recipients[director.user_id] = director
+
+            for uid in {old_unit_id, service_request.unit_id}:
+                unit_recipient = _resolve_unit_recipient_by_id(uid)
+                if unit_recipient is not None:
+                    recipients[unit_recipient.user_id] = unit_recipient
+
+            notif_msg = (
+                f"VPA override on {service_request.request_number} ({norm_action} -> "
+                f"{service_request.status}): {normalized_reason}"
+            )[:200]
+            for recipient in recipients.values():
+                Notification.objects.create(
+                    message=notif_msg,
+                    user=recipient,
+                    request=service_request,
+                )
+    except VPAOverrideError:
+        raise
+    except DatabaseError as exc:
+        logger.exception("Failed to execute VPA override", extra={"request_id": request_id})
+        raise VPAOverrideError("save_failed", OVERRIDE_NOT_SAVED_MESSAGE) from exc
+
     return service_request, task

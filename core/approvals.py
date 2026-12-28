@@ -5,7 +5,7 @@ import logging
 from django.db import DatabaseError, transaction
 from django.db.models import QuerySet
 
-from core.models import AuditLogEntry, ServiceRequest, UserAccount
+from core.models import AuditLogEntry, Notification, ServiceRequest, UserAccount
 
 logger = logging.getLogger(__name__)
 
@@ -193,3 +193,22 @@ def list_escalated_requests_for_level(escalation_level: str) -> QuerySet[Service
         )
         .order_by("-submitted_at", "-request_id")
     )
+
+
+def notify_active_vpas(*, service_request: ServiceRequest, message: str) -> int:
+    """Create in-system Notification alerts for all active VPA accounts within the caller's transaction (FR-078)."""
+    vpa_users = list(
+        UserAccount.objects.filter(
+            role=UserAccount.Role.VPA,
+            is_active=True,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+        ).order_by("user_id")
+    )
+    clipped = message[:200]
+    for vpa_user in vpa_users:
+        Notification.objects.create(
+            message=clipped,
+            user=vpa_user,
+            request=service_request,
+        )
+    return len(vpa_users)

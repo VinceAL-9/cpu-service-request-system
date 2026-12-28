@@ -10,6 +10,7 @@ urlpatterns = [
     path("", views.vpa_dashboard_view, name="dashboard"),
     path("login/", views.vpa_login_view, name="login"),
     path("approvals/", views.vpa_approvals_view, name="approvals"),
+    path("override/<int:request_id>/", views.vpa_override_view, name="override"),
     path(
         "requests/<int:request_id>/approve/",
         views.escalated_approve_view,

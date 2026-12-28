@@ -1,4 +1,4 @@
-"""HTTP views for the Unit Director administrative interface (IF-011)."""
+"""HTTP views for the Unit Director administrative interface (IF-011, SRS v3.1)."""
 
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
@@ -13,17 +13,30 @@ from core.auth import (
     record_denied_access,
     role_required,
 )
-from core.models import UserAccount
+from core.models import Unit, UserAccount
 from core.responses import is_htmx, plain_text_response
-from director.forms import DirectorLoginForm, RequesterRejectionForm
+from core.triage import SLA_PRIORITY_CHOICES, SLA_WORKING_DAY_WINDOW, unit_has_active_supervisor
+from director.forms import (
+    DirectorEscalateToVPAForm,
+    DirectorLoginForm,
+    Phase3TriageForm,
+    RequesterRejectionForm,
+)
 from director.services import (
+    DirectorEscalationError,
     RequesterApprovalError,
     RequesterRejectionError,
+    TriageRoutingError,
     authenticate_director,
     director_approve_requester,
     director_reject_requester,
+    escalate_to_vpa,
     list_director_escalated_approvals,
     list_director_pending_requesters,
+    list_incoming_triage_requests,
+    list_other_units_requests,
+    list_triageable_units,
+    triage_and_route_request,
 )
 
 
@@ -87,14 +100,190 @@ def director_login_view(request: HttpRequest) -> HttpResponse:
 @require_GET
 @role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
 def director_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """Placeholder dashboard for Unit Director (IF-011); expanded in Sprints 3–6."""
+    """Overview dashboard for Unit Director (IF-011); expanded with full analytics in Sprint 6 (FR-080)."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    triage_count = list_incoming_triage_requests().count()
+    other_units_count = list_other_units_requests().count()
+    approvals_count = list_director_escalated_approvals().count() + list_director_pending_requesters().count()
     response = render(
         request,
         "director/dashboard.html",
-        {"user_account": user},
+        {
+            "interface_id": "IF-011",
+            "user_account": user,
+            "triage_count": triage_count,
+            "other_units_count": other_units_count,
+            "approvals_count": approvals_count,
+        },
         status=200,
     )
+    add_never_cache_headers(response)
+    return response
+
+
+def _build_unit_metadata(units: list[Unit]) -> dict[str, dict[str, object]]:
+    meta: dict[str, dict[str, object]] = {}
+    for unit in units:
+        has_sup = unit_has_active_supervisor(unit)
+        meta[str(unit.unit_id)] = {
+            "name": unit.name,
+            "supervision_group": unit.supervision_group,
+            "has_supervisor": has_sup,
+            "in_charge": unit.supervisor.full_name if has_sup and unit.supervisor else "",
+        }
+    return meta
+
+
+def _render_triage_queue(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    failed_request_id: int | None = None,
+    failed_form: Phase3TriageForm | None = None,
+    error_message: str = "",
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
+    status: int = 200,
+) -> HttpResponse:
+    triage_requests = list(list_incoming_triage_requests()[:50])
+    units = list(list_triageable_units())
+    rows = []
+    for sr in triage_requests:
+        if failed_request_id == sr.request_id and failed_form is not None:
+            row_form = failed_form
+        else:
+            row_form = Phase3TriageForm(prefix_id=str(sr.request_id))
+        rows.append({"request": sr, "form": row_form})
+
+    context = {
+        "interface_id": "IF-011",
+        "user_account": user,
+        "triage_rows": rows,
+        "triage_count": len(rows),
+        "units": units,
+        "unit_metadata": _build_unit_metadata(units),
+        "sla_windows": SLA_WORKING_DAY_WINDOW,
+        "escalate_enabled": True,
+        "failed_request_id": failed_request_id,
+        "error_message": error_message,
+        "oob_toast_message": oob_toast_message,
+        "oob_toast_level": oob_toast_level,
+    }
+    template_name = (
+        "director/partials/_triage_queue_region.html"
+        if is_htmx(request)
+        else "director/triage_queue.html"
+    )
+    response = render(request, template_name, context, status=status)
+    add_never_cache_headers(response)
+    return response
+
+
+@require_GET
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_triage_queue_view(request: HttpRequest) -> HttpResponse:
+    """IF-011 / FR-076: Phase 3 incoming triage queue for SUBMITTED service requests."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    return _render_triage_queue(request, user=user)
+
+
+@require_POST
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_triage_route_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-011 / FR-076 / FR-077: Classify, calculate SLA targetCompletion, and route a SUBMITTED request."""
+    actor: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = Phase3TriageForm(request.POST, prefix_id=str(request_id))
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please complete all required triage fields.",
+        )
+        return _render_triage_queue(
+            request,
+            user=actor,
+            failed_request_id=request_id,
+            failed_form=form,
+            error_message=first_err,
+            oob_toast_message=first_err if is_htmx(request) else "",
+            oob_toast_level="error",
+            status=400,
+        )
+
+    try:
+        routed = triage_and_route_request(
+            actor=actor,
+            request_id=request_id,
+            request_type=form.cleaned_data["request_type"],
+            triage_category=form.cleaned_data["triage_category"],
+            priority_level=form.cleaned_data["priority_level"],
+            unit=form.cleaned_data["unit"],
+            other_unit_contact=form.cleaned_data.get("other_unit_contact", ""),
+        )
+    except TriageRoutingError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = {"invalid_actor": 403, "invalid_state": 409, "validation_error": 400}.get(exc.error_code, 500)
+        return _render_triage_queue(
+            request,
+            user=actor,
+            failed_request_id=request_id,
+            failed_form=form,
+            error_message=exc.message,
+            oob_toast_message=exc.message if is_htmx(request) else "",
+            oob_toast_level="error",
+            status=status_code,
+        )
+
+    assert routed.unit is not None
+    success_msg = f"Routed {routed.request_number} to {routed.unit.name} ({routed.triage_priority})."
+    if is_htmx(request):
+        return _render_triage_queue(
+            request,
+            user=actor,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
+    return redirect("director:triage_queue")
+
+
+@require_GET
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_other_units_view(request: HttpRequest) -> HttpResponse:
+    """IF-011 / FR-077: Dedicated Other Units tracking tab (expanded in Task 3.2)."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    raw_unit = (request.GET.get("unit") or "").strip()
+    unit_filter = int(raw_unit) if raw_unit.isdigit() else None
+    priority_filter = (request.GET.get("priority") or "").strip()
+    requests_list = list(
+        list_other_units_requests(unit_id=unit_filter, priority_level=priority_filter)[:50]
+    )
+    other_units = list(
+        Unit.objects.filter(supervision_group=Unit.SupervisionGroup.OTHER_UNITS).order_by("name", "unit_id")
+    )
+    context = {
+        "interface_id": "IF-011",
+        "user_account": user,
+        "other_requests": requests_list,
+        "other_units": other_units,
+        "active_unit_id": unit_filter,
+        "active_priority": priority_filter,
+        "priority_choices": SLA_PRIORITY_CHOICES,
+    }
+    template_name = (
+        "director/partials/_other_units_table.html"
+        if is_htmx(request)
+        else "director/other_units.html"
+    )
+    response = render(request, template_name, context, status=200)
     add_never_cache_headers(response)
     return response
 
@@ -254,3 +443,56 @@ def director_requester_reject_view(request: HttpRequest, user_id: int) -> HttpRe
         )
     messages.success(request, success_msg)
     return redirect("director:approvals")
+
+
+@require_POST
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_escalate_to_vpa_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-011 / FR-078: Escalate a request or unit-escalated task to the VPA with mandatory note."""
+    actor: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = DirectorEscalateToVPAForm(request.POST)
+    form.is_valid()
+    surface = (request.POST.get("surface") or "triage").strip()
+
+    try:
+        sr, _ = escalate_to_vpa(
+            actor=actor,
+            request_id=request_id,
+            escalation_note=form.cleaned_data.get("escalation_note", ""),
+        )
+    except DirectorEscalationError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        status_code = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "invalid_actor": 403,
+            "invalid_state": 409,
+        }.get(exc.error_code, 500)
+        if surface == "approvals":
+            return _render_director_approvals(request, user=actor, error_message=exc.message, status=status_code)
+        return _render_triage_queue(
+            request,
+            user=actor,
+            failed_request_id=request_id,
+            error_message=exc.message,
+            oob_toast_message=exc.message if is_htmx(request) else "",
+            oob_toast_level="error",
+            status=status_code,
+        )
+
+    success_msg = f"Escalated {sr.request_number} to the VPA for executive review."
+    if surface == "approvals":
+        messages.success(request, success_msg)
+        return redirect("director:approvals")
+    if is_htmx(request):
+        return _render_triage_queue(
+            request,
+            user=actor,
+            oob_toast_message=success_msg,
+            oob_toast_level="warning",
+            status=200,
+        )
+    messages.success(request, success_msg)
+    return redirect("director:triage_queue")
