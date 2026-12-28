@@ -1,15 +1,38 @@
 """Unit tests for the Requester Portal (IF-012, SRS v3.1)."""
 
+from datetime import datetime, timedelta
+import io
+import json
+import struct
+import time
 from unittest.mock import patch
+import zlib
+from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from core.approvals import list_pending_requester_registrations
-from core.auth import hash_passcode
-from core.models import AuditLogEntry, Office, UserAccount
+from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
+from core.models import (
+    AuditLogEntry,
+    Building,
+    Notification,
+    Office,
+    PriorityLevel,
+    RequestPhoto,
+    ServiceRequest,
+    Task,
+    Unit,
+    UserAccount,
+)
+from core.routing import list_director_triage_inbox
+from core.storage import PhotoUploadError, upload_photo_to_cloudinary, validate_photo_upload
+
+MANILA_TZ = ZoneInfo("Asia/Manila")
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -356,3 +379,720 @@ class RequesterLoginTC192Tests(TestCase):
             ).status_code,
             429,
         )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class ServiceRequestSubmissionTC193Tests(TestCase):
+    """TC-193 / FR-058: Standardized web service request submission without direct unit selection."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.passcode = "Req#193!Pass"
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-193",
+            given_name="Clara",
+            family_name="Bautista",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_form_has_no_unit_selector_and_accepts_submission_with_optional_hints_omitted_or_set(self) -> None:
+        get_resp = self.client.get(reverse("requester:request_create"), secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        html = get_resp.content.decode("utf-8")
+        self.assertNotIn('name="unit"', html)
+        self.assertNotIn("job-type-routes", html)
+
+        # Submit WITHOUT optional job_type / work_category hints
+        resp1 = self.client.post(
+            reverse("requester:request_create"),
+            data={
+                "office": self.office.office_id,
+                "building": self.building.building_id,
+                "room_number": "204",
+                "details": "Flickering fluorescent tube in lecture room 204.",
+                "job_type": "",
+                "work_category": "",
+                "other_category_text": "",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp1.status_code, 302)
+        sr1 = ServiceRequest.objects.get(room_number="204")
+        self.assertIsNone(sr1.unit)
+        self.assertEqual(sr1.job_type, "")
+        self.assertEqual(sr1.work_category, "")
+        self.assertEqual(sr1.status, ServiceRequest.Status.SUBMITTED)
+
+        # Submit WITH work_category == Others and custom text
+        resp2 = self.client.post(
+            reverse("requester:request_create"),
+            data={
+                "office": self.office.office_id,
+                "building": self.building.building_id,
+                "room_number": "Lab 3",
+                "details": "Cracked glass pane on laboratory sliding window.",
+                "job_type": ServiceRequest.JobType.CARPENTRY,
+                "work_category": ServiceRequest.WorkCategory.OTHERS,
+                "other_category_text": "Glass replacement",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp2.status_code, 302)
+        sr2 = ServiceRequest.objects.get(room_number="Lab 3")
+        self.assertEqual(sr2.other_category_text, "Glass replacement")
+
+        # Verify UTC+08:00 timestamp renders on detail page
+        detail_html = self.client.get(
+            reverse("requester:request_detail", kwargs={"request_id": sr1.request_id}),
+            secure=True,
+        ).content.decode("utf-8")
+        self.assertIn("(UTC+08:00)", detail_html)
+
+    def test_missing_required_fields_short_details_or_missing_others_text_rejected_with_aria(self) -> None:
+        resp = self.client.post(
+            reverse("requester:request_create"),
+            data={
+                "office": "",
+                "building": "",
+                "room_number": "",
+                "details": "Too short",
+                "work_category": ServiceRequest.WorkCategory.OTHERS,
+                "other_category_text": "",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+        html = resp.content.decode("utf-8")
+        self.assertIn('aria-invalid="true"', html)
+        self.assertIn('id="id_details_error"', html)
+        self.assertIn('id="id_other_category_text_error"', html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class ServiceRequestTriageQueueTC194Tests(TestCase):
+    """TC-194 / FR-059: Sequential SR-YYYY-NNNNN tracking ID, Director triage queue entry, and admin alert fallback."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Science")
+        self.building = Building.objects.create(name="Science Hall")
+        self.passcode = "Req#194!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-194",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-194",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup = UserAccount.objects.create(
+            login_id="SUP-194",
+            given_name="Ramon",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        # Registered FMS unit MUST NOT receive auto-routed requests before Director triage
+        self.fms_unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS standard form.",
+            supervisor=self.sup,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-194",
+            given_name="Liza",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_sequential_sr_numbers_enter_director_triage_queue_without_auto_routing(self) -> None:
+        for idx in (1, 2):
+            resp = self.client.post(
+                reverse("requester:request_create"),
+                data={
+                    "office": self.office.office_id,
+                    "building": self.building.building_id,
+                    "room_number": f"10{idx}",
+                    "details": f"Water pipe leak under laboratory sink #{idx}.",
+                    "job_type": ServiceRequest.JobType.PLUMBING,
+                    "work_category": ServiceRequest.WorkCategory.REPAIR,
+                },
+                secure=True,
+            )
+            self.assertEqual(resp.status_code, 302)
+
+        inbox = list(list_director_triage_inbox())
+        self.assertEqual(len(inbox), 2)
+        self.assertTrue(inbox[0].request_number.endswith("-00001"))
+        self.assertTrue(inbox[1].request_number.endswith("-00002"))
+        for sr in inbox:
+            self.assertEqual(sr.status, ServiceRequest.Status.SUBMITTED)
+            self.assertIsNone(sr.unit_id)
+            self.assertTrue(
+                AuditLogEntry.objects.filter(
+                    request=sr,
+                    action=AuditLogEntry.Action.STATUS_CHANGE,
+                    new_value=ServiceRequest.Status.SUBMITTED,
+                ).exists()
+            )
+
+    def test_triage_queue_error_holds_request_and_alerts_vpa_and_director(self) -> None:
+        with patch(
+            "core.routing.list_director_triage_inbox",
+            side_effect=DatabaseError("triage inbox unavailable"),
+        ):
+            resp = self.client.post(
+                reverse("requester:request_create"),
+                data={
+                    "office": self.office.office_id,
+                    "building": self.building.building_id,
+                    "room_number": "305",
+                    "details": "Main breaker tripping repeatedly in room 305.",
+                },
+                secure=True,
+            )
+        self.assertEqual(resp.status_code, 302)
+        sr = ServiceRequest.objects.get(room_number="305")
+        self.assertEqual(sr.status, ServiceRequest.Status.SUBMITTED)
+        self.assertIsNone(sr.unit_id)
+        self.assertTrue(Notification.objects.filter(user=self.vpa, request=sr).exists())
+        self.assertTrue(Notification.objects.filter(user=self.director, request=sr).exists())
+
+
+def _build_valid_png_bytes(*, target_size_bytes: int = 256) -> bytes:
+    """Build a minimal spec-valid 1x1 RGB PNG padded via a valid tEXt chunk to target_size_bytes."""
+
+    def chunk(ctype: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    idat = chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+    iend = chunk(b"IEND", b"")
+    base_len = len(sig) + len(ihdr) + len(idat) + len(iend)
+    extra = b""
+    if target_size_bytes > base_len + 16:
+        pad_len = target_size_bytes - base_len - 12
+        extra = chunk(b"tEXt", b"note\x00" + (b"A" * max(0, pad_len - 5)))
+    return sig + ihdr + extra + idat + iend
+
+
+def _build_valid_jpeg_bytes(*, target_size_bytes: int = 256) -> bytes:
+    """Build a spec-valid baseline 1x1 JPEG padded in entropy scan to target_size_bytes."""
+    soi = b"\xff\xd8"
+    app0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sof0 = b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
+    sos_hdr = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+    eoi = b"\xff\xd9"
+    overhead = len(soi) + len(app0) + len(sof0) + len(sos_hdr) + len(eoi)
+    scan_len = max(4, target_size_bytes - overhead)
+    return soi + app0 + sof0 + sos_hdr + (b"\x7f" * scan_len) + eoi
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    CLOUDINARY_URL="cloudinary://123456:secretkey@cpu-test-cloud",
+)
+class ServiceRequestPhotoUploadTC016Tests(TestCase):
+    """TC-016 / FR-016: Optional JPG/PNG photo validation, Cloudinary upload, RequestPhoto persistence, and error recovery."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Roblee Science Hall")
+        self.passcode = "Req#016!Pass"
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-016",
+            given_name="Clara",
+            family_name="Bautista",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_valid_png_and_jpg_uploads_persist_request_photo_and_render_on_detail(self) -> None:
+        cases = [
+            ("pipe_leak.png", "image/png", _build_valid_png_bytes(target_size_bytes=4096), RequestPhoto.FileType.PNG),
+            ("door_crack.jpg", "image/jpeg", _build_valid_jpeg_bytes(target_size_bytes=8192), RequestPhoto.FileType.JPG),
+        ]
+        for idx, (fname, ctype, raw_bytes, expected_type) in enumerate(cases, start=1):
+            with self.subTest(filename=fname):
+                cloud_url = f"https://res.cloudinary.com/cpu-test-cloud/image/upload/v1/{fname}"
+                upload_file = SimpleUploadedFile(fname, raw_bytes, content_type=ctype)
+                with patch("requester.services.upload_photo_to_cloudinary", return_value=cloud_url) as up_mock:
+                    resp = self.client.post(
+                        reverse("requester:request_create"),
+                        data={
+                            "office": self.office.office_id,
+                            "building": self.building.building_id,
+                            "room_number": f"20{idx}",
+                            "details": f"Water seepage on ceiling tile in room 20{idx}.",
+                            "photo": upload_file,
+                        },
+                        secure=True,
+                    )
+                self.assertEqual(resp.status_code, 302)
+                up_mock.assert_called_once()
+                sr = ServiceRequest.objects.get(room_number=f"20{idx}")
+                photo = RequestPhoto.objects.get(request=sr)
+                self.assertEqual(photo.file_type, expected_type)
+                self.assertGreaterEqual(photo.file_size_kb, 1)
+                self.assertLessEqual(photo.file_size_kb, 5120)
+                self.assertEqual(photo.image_url, cloud_url)
+
+                detail_html = self.client.get(
+                    reverse("requester:request_detail", kwargs={"request_id": sr.request_id}),
+                    secure=True,
+                ).content.decode("utf-8")
+                self.assertIn(cloud_url, detail_html)
+                self.assertIn(expected_type, detail_html)
+
+    def test_spoofed_unsupported_and_oversized_files_rejected_before_cloudinary_and_preserve_form(self) -> None:
+        bad_files = [
+            SimpleUploadedFile("report.pdf", b"%PDF-1.7 fake pdf content", content_type="application/pdf"),
+            SimpleUploadedFile("spoofed.jpg", b"%PDF-1.7 disguised as jpg", content_type="image/jpeg"),
+            SimpleUploadedFile("anim.gif", b"GIF89a\x01\x00\x01\x00\x00\xff\x00;", content_type="image/gif"),
+            SimpleUploadedFile("vector.svg", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>", content_type="image/svg+xml"),
+            SimpleUploadedFile(
+                "too_big.jpg",
+                _build_valid_jpeg_bytes(target_size_bytes=(5120 * 1024) + 1024),
+                content_type="image/jpeg",
+            ),
+        ]
+        for bad_file in bad_files:
+            with self.subTest(filename=bad_file.name):
+                with patch("requester.services.upload_photo_to_cloudinary") as up_mock:
+                    resp = self.client.post(
+                        reverse("requester:request_create"),
+                        data={
+                            "office": self.office.office_id,
+                            "building": self.building.building_id,
+                            "room_number": "404",
+                            "details": "Preserved details text when photo is rejected.",
+                            "photo": bad_file,
+                        },
+                        secure=True,
+                    )
+                self.assertEqual(resp.status_code, 400)
+                up_mock.assert_not_called()
+                self.assertEqual(ServiceRequest.objects.count(), 0)
+                self.assertEqual(RequestPhoto.objects.count(), 0)
+                html = resp.content.decode("utf-8")
+                self.assertIn("Preserved details text when photo is rejected.", html)
+                self.assertIn('id="id_photo_error"', html)
+
+    def test_failed_cloudinary_upload_does_not_create_orphan_request_and_preserves_form_state(self) -> None:
+        valid_png = SimpleUploadedFile(
+            "ceiling.png",
+            _build_valid_png_bytes(target_size_bytes=2048),
+            content_type="image/png",
+        )
+        with patch(
+            "requester.services.upload_photo_to_cloudinary",
+            side_effect=PhotoUploadError("upload_failed", "Photo could not be uploaded. Please try again."),
+        ):
+            resp = self.client.post(
+                reverse("requester:request_create"),
+                data={
+                    "office": self.office.office_id,
+                    "building": self.building.building_id,
+                    "room_number": "501",
+                    "details": "Broken exhaust fan inside chemistry prep room 501.",
+                    "photo": valid_png,
+                },
+                secure=True,
+            )
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+        self.assertEqual(RequestPhoto.objects.count(), 0)
+        html = resp.content.decode("utf-8")
+        self.assertIn("Photo could not be uploaded. Please try again.", html)
+        self.assertIn("Broken exhaust fan inside chemistry prep room 501.", html)
+
+    def test_upload_photo_to_cloudinary_signs_request_and_extracts_secure_url(self) -> None:
+        validated = validate_photo_upload(
+            SimpleUploadedFile("valve.png", _build_valid_png_bytes(target_size_bytes=512), content_type="image/png")
+        )
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+        expected_url = "https://res.cloudinary.com/cpu-test-cloud/image/upload/v1/service_requests/valve.png"
+        fake_payload = json.dumps({"secure_url": expected_url}).encode("utf-8")
+        with patch("core.storage.urllib.request.urlopen", return_value=_FakeResp(fake_payload)) as open_mock:
+            returned_url = upload_photo_to_cloudinary(validated)
+        self.assertEqual(returned_url, expected_url)
+        sent_req = open_mock.call_args.args[0]
+        self.assertEqual(sent_req.full_url, "https://api.cloudinary.com/v1_1/cpu-test-cloud/image/upload")
+        self.assertIn(b'name="signature"', sent_req.data)
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    CLOUDINARY_URL="cloudinary://123456:secretkey@cpu-test-cloud",
+)
+class PhotoUploadPerformanceNFR003TC046Tests(TestCase):
+    """TC-046 / NFR-003: 5 MB JPG/PNG upload completes <= 5.0s and > 5 MB rejection fails < 0.5s without upload."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Science")
+        self.building = Building.objects.create(name="Uy Building")
+        self.passcode = "Req#046!Pass"
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-046",
+            given_name="Liza",
+            family_name="Mendoza",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_five_megabyte_photo_upload_completes_within_five_seconds_and_oversized_fails_under_half_second(self) -> None:
+        five_mb_jpeg = _build_valid_jpeg_bytes(target_size_bytes=5120 * 1024)
+        self.assertEqual(len(five_mb_jpeg), 5120 * 1024)
+
+        upload_5mb = SimpleUploadedFile("five_mb_issue.jpg", five_mb_jpeg, content_type="image/jpeg")
+        cloud_url = "https://res.cloudinary.com/cpu-test-cloud/image/upload/v1/five_mb_issue.jpg"
+        t0 = time.perf_counter()
+        with patch("requester.services.upload_photo_to_cloudinary", return_value=cloud_url) as up_mock:
+            resp_ok = self.client.post(
+                reverse("requester:request_create"),
+                data={
+                    "office": self.office.office_id,
+                    "building": self.building.building_id,
+                    "room_number": "101",
+                    "details": "5 MB high-resolution photo of cracked concrete beam.",
+                    "photo": upload_5mb,
+                },
+                secure=True,
+            )
+        elapsed_ok = time.perf_counter() - t0
+        self.assertEqual(resp_ok.status_code, 302)
+        up_mock.assert_called_once()
+        self.assertLessEqual(elapsed_ok, 5.0, f"5 MB upload took {elapsed_ok:.3f}s (> 5.0s NFR-003 limit)")
+        photo_row = RequestPhoto.objects.get()
+        self.assertEqual(photo_row.file_size_kb, 5120)
+
+        # Oversized (> 5 MB) rejected immediately (< 0.5s) before Cloudinary call
+        oversized_bytes = five_mb_jpeg + b"\x00" * 4096
+        oversized_file = SimpleUploadedFile("oversized.jpg", oversized_bytes, content_type="image/jpeg")
+        t1 = time.perf_counter()
+        with patch("requester.services.upload_photo_to_cloudinary") as up_blocked:
+            resp_bad = self.client.post(
+                reverse("requester:request_create"),
+                data={
+                    "office": self.office.office_id,
+                    "building": self.building.building_id,
+                    "room_number": "102",
+                    "details": "Oversized attachment should be rejected immediately.",
+                    "photo": oversized_file,
+                },
+                secure=True,
+            )
+        elapsed_bad = time.perf_counter() - t1
+        self.assertEqual(resp_bad.status_code, 400)
+        up_blocked.assert_not_called()
+        self.assertLess(elapsed_bad, 0.5, f"Oversized file rejection took {elapsed_bad:.3f}s (>= 0.5s limit)")
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterDashboardTC014Tests(TestCase):
+    """TC-014 / FR-014: Requester dashboard paginated list, 5 v3.1 statuses, HTMX filter parity, and empty state."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Computer Studies")
+        self.building = Building.objects.create(name="MT Building")
+        self.passcode = "Req#014!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-014",
+            given_name="Liza",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.empty_requester = UserAccount.objects.create(
+            login_id="REQ-EMPTY",
+            given_name="Noel",
+            family_name="Tan",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_dashboard_renders_clean_empty_state_and_navigation(self) -> None:
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.empty_requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        resp = self.client.get(reverse("requester:dashboard"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn('data-interface="IF-012"', html)
+        self.assertIn("No service requests yet", html)
+        self.assertIn(reverse("requester:request_create"), html)
+
+    def test_dashboard_orders_newest_first_displays_v31_statuses_task_status_htmx_filter_and_pagination(self) -> None:
+        base_dt = datetime(2026, 12, 20, 9, 0, tzinfo=MANILA_TZ)
+        statuses = [
+            ServiceRequest.Status.SUBMITTED,
+            ServiceRequest.Status.ROUTED,
+            ServiceRequest.Status.FOR_APPROVAL,
+            ServiceRequest.Status.PROCESSED,
+            ServiceRequest.Status.DECLINED,
+        ]
+        created: list[ServiceRequest] = []
+        for idx, st in enumerate(statuses, start=1):
+            sr = ServiceRequest.objects.create(
+                request_number=f"SR-2026-0140{idx}",
+                details=f"Request #{idx} detail text for status {st}.",
+                room_number=f"30{idx}",
+                status=st,
+                submitted_at=base_dt + timedelta(hours=idx),
+                requester=self.requester,
+                office=self.office,
+                building=self.building,
+            )
+            created.append(sr)
+
+        # Attach an In Progress Task to the Processed request
+        Task.objects.create(
+            description="Repair network conduit",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=base_dt + timedelta(days=1),
+            planned_end=base_dt + timedelta(days=2),
+            status=Task.Status.IN_PROGRESS,
+            request=created[3],
+        )
+
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        full = self.client.get(reverse("requester:dashboard"), secure=True)
+        self.assertEqual(full.status_code, 200)
+        html = full.content.decode("utf-8")
+        # All 5 v3.1 statuses rendered as filter tabs + UTC+08:00 timestamp + Task status
+        for st in statuses:
+            self.assertIn(st, html)
+        self.assertIn("In Progress", html)
+        self.assertIn("(UTC+08:00)", html)
+        # Newest-first ordering: SR-2026-01405 appears before SR-2026-01401
+        self.assertLess(html.index("SR-2026-01405"), html.index("SR-2026-01401"))
+
+        # HTMX status filter parity vs full-page status filter
+        htmx_routed = self.client.get(
+            reverse("requester:dashboard") + "?status=Routed",
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        full_routed = self.client.get(reverse("requester:dashboard") + "?status=Routed", secure=True)
+        self.assertEqual(htmx_routed.status_code, 200)
+        self.assertEqual(full_routed.status_code, 200)
+        htmx_body = htmx_routed.content.decode("utf-8")
+        self.assertNotIn("<!DOCTYPE html>", htmx_body)
+        self.assertIn("SR-2026-01402", htmx_body)
+        self.assertNotIn("SR-2026-01401", htmx_body)
+        self.assertIn("SR-2026-01402", full_routed.content.decode("utf-8"))
+
+        # Pagination parity (page_size=2 -> 3 pages)
+        page2 = self.client.get(
+            reverse("requester:dashboard") + "?page=2&page_size=2",
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(page2.status_code, 200)
+        p2_html = page2.content.decode("utf-8")
+        self.assertIn("Page 2 of 3 (5 total)", p2_html)
+        self.assertIn("SR-2026-01403", p2_html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterPrivacyIsolationTC018Tests(TestCase):
+    """TC-018 / FR-018: Zero cross-requester visibility on dashboard and 403 + Denied access audit on IDOR probes."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Arts")
+        self.building = Building.objects.create(name="Arts Hall")
+        self.passcode = "Req#018!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.req_a = UserAccount.objects.create(
+            login_id="REQ-018A",
+            given_name="Ana",
+            family_name="Lim",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.req_b = UserAccount.objects.create(
+            login_id="REQ-018B",
+            given_name="Bea",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr_a = ServiceRequest.objects.create(
+            request_number="SR-2026-01801",
+            details="Requester A private office door lock.",
+            room_number="101",
+            requester=self.req_a,
+            office=self.office,
+            building=self.building,
+        )
+        self.sr_b = ServiceRequest.objects.create(
+            request_number="SR-2026-01802",
+            details="CONFIDENTIAL Requester B cabinet repair.",
+            room_number="202",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.req_b,
+            office=self.office,
+            building=self.building,
+        )
+        Task.objects.create(
+            description="Fix Requester B cabinet hinge",
+            priority_level=PriorityLevel.YELLOW,
+            planned_start=datetime(2026, 12, 21, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 12, 22, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.FINISHED,
+            actual_start=datetime(2026, 12, 21, 9, 0, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 12, 21, 15, 0, tzinfo=MANILA_TZ),
+            request=self.sr_b,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.req_a.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_requester_a_never_sees_requester_b_requests_in_queryset_or_html(self) -> None:
+        from requester.services import list_requester_service_requests
+
+        page = list_requester_service_requests(self.req_a)
+        self.assertEqual([r.request_number for r in page.requests], ["SR-2026-01801"])
+
+        dash_html = self.client.get(reverse("requester:dashboard"), secure=True).content.decode("utf-8")
+        self.assertIn("SR-2026-01801", dash_html)
+        self.assertNotIn("SR-2026-01802", dash_html)
+        self.assertNotIn("CONFIDENTIAL Requester B", dash_html)
+
+    def test_direct_detail_confirm_and_deny_idor_probes_return_403_and_audit(self) -> None:
+        probes = [
+            ("GET", reverse("requester:request_detail", kwargs={"request_id": self.sr_b.request_id}), {}),
+            (
+                "POST",
+                reverse("requester:task_confirm", kwargs={"request_id": self.sr_b.request_id}),
+                {"satisfaction_rating": "5", "feedback": "Spoofed"},
+            ),
+            (
+                "POST",
+                reverse("requester:task_deny", kwargs={"request_id": self.sr_b.request_id}),
+                {"denial_reason": "Spoofed denial"},
+            ),
+        ]
+        for method, url, payload in probes:
+            with self.subTest(method=method, url=url):
+                before = AuditLogEntry.objects.filter(
+                    user=self.req_a,
+                    action=AuditLogEntry.Action.DENIED_ACCESS,
+                ).count()
+                resp = (
+                    self.client.post(url, data=payload, secure=True)
+                    if method == "POST"
+                    else self.client.get(url, secure=True)
+                )
+                self.assertEqual(resp.status_code, 403)
+                self.assertEqual(resp.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)
+                after = AuditLogEntry.objects.filter(
+                    user=self.req_a,
+                    action=AuditLogEntry.Action.DENIED_ACCESS,
+                ).count()
+                self.assertEqual(after, before + 1)

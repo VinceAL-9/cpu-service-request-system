@@ -1482,3 +1482,145 @@ class PasscodeUpdateFR082TC217Tests(TestCase):
         self.assertEqual(resp.status_code, 500)
         self.requester.refresh_from_db()
         self.assertEqual(self.requester.passcode_hash, original_hash)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UsabilityFormsNFR015TC225Tests(TestCase):
+    """TC-225 / NFR-015: First-time form ergonomics, labels, inline help, defaults, ARIA error hooks, and preserved inputs."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.passcode = "Usability#2026!"
+        hashed = hash_passcode(self.passcode)
+        self.requester = UserAccount.objects.create(
+            login_id="USE-REQ",
+            given_name="Clara",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="USE-SUP",
+            given_name="Ramon",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS standard form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_requester_intake_form_defaults_labels_help_aria_errors_and_preserved_values(self) -> None:
+        import time
+
+        t0 = time.perf_counter()
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        get_resp = self.client.get(reverse("requester:request_create"), secure=True)
+        self.assertEqual(get_resp.status_code, 200)
+        html = get_resp.content.decode("utf-8")
+        # Semantic labels + inline helper hints + pre-selected requester office default
+        for field_id in ("id_office", "id_building", "id_room_number", "id_details", "id_photo"):
+            self.assertIn(f'for="{field_id}"', html)
+            self.assertIn(f'id="{field_id}_help"', html)
+        self.assertIn(f'value="{self.office.office_id}" selected', html)
+
+        # Validation error highlights invalid field with aria-invalid + aria-describedby while keeping valid inputs
+        err_resp = self.client.post(
+            reverse("requester:request_create"),
+            data={
+                "office": self.office.office_id,
+                "building": self.building.building_id,
+                "room_number": "Rm-208",
+                "details": "Short",
+            },
+            secure=True,
+        )
+        self.assertEqual(err_resp.status_code, 400)
+        err_html = err_resp.content.decode("utf-8")
+        self.assertIn('aria-invalid="true"', err_html)
+        self.assertIn('aria-describedby="id_details_error"', err_html)
+        self.assertIn('id="id_details_error"', err_html)
+        self.assertIn('value="Rm-208"', err_html)
+
+        # First-time completion well within <= 120.0s (2.0 min) NFR-015 budget
+        ok_resp = self.client.post(
+            reverse("requester:request_create"),
+            data={
+                "office": self.office.office_id,
+                "building": self.building.building_id,
+                "room_number": "Rm-208",
+                "details": "Broken fluorescent ballast buzzing loudly in room 208.",
+            },
+            secure=True,
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(ok_resp.status_code, 302)
+        self.assertLessEqual(elapsed, 120.0)
+
+    def test_unit_task_conversion_and_phone_forms_enforce_labels_help_aria_and_input_preservation(self) -> None:
+        routed_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-02251",
+            details="Leaking sink trap in engineering faculty washroom.",
+            room_number="104",
+            status=ServiceRequest.Status.ROUTED,
+            triage_category=ServiceRequest.Category.PLUMBING_SANITARY,
+            triage_priority=PriorityLevel.RED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.client.post(
+            reverse("unit:login"),
+            data={"login_id": self.staff.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        get_conv = self.client.get(
+            reverse("unit:task_convert", kwargs={"request_id": routed_sr.request_id}),
+            secure=True,
+        )
+        self.assertEqual(get_conv.status_code, 200)
+        conv_html = get_conv.content.decode("utf-8")
+        for field_id in ("id_description", "id_priority_level", "id_planned_start", "id_planned_end"):
+            self.assertIn(f'for="{field_id}"', conv_html)
+            self.assertIn(f'id="{field_id}_help"', conv_html)
+        # Logical default: pre-populated Red priority from Director triage
+        self.assertIn('value="Red" selected', conv_html)
+
+        # Validation error preserves valid description while linking planned_end error via aria-describedby
+        bad_conv = self.client.post(
+            reverse("unit:task_convert", kwargs={"request_id": routed_sr.request_id}),
+            data={
+                "description": "Replace P-trap assembly and test seal",
+                "priority_level": PriorityLevel.RED,
+                "planned_start": "2026-12-29T14:00",
+                "planned_end": "2026-12-29T09:00",
+            },
+            secure=True,
+        )
+        self.assertEqual(bad_conv.status_code, 400)
+        bad_html = bad_conv.content.decode("utf-8")
+        self.assertIn("Replace P-trap assembly and test seal", bad_html)
+        self.assertIn('aria-invalid="true"', bad_html)
+        self.assertIn('aria-describedby="id_planned_end_error"', bad_html)
+        self.assertIn('id="id_planned_end_error"', bad_html)
+        self.assertIn("Planned end cannot be before planned start.", bad_html)

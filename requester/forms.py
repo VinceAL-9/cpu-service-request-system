@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 
 from core.auth import validate_passcode_complexity
 from core.models import ServiceRequest, UserAccount
+from core.storage import PhotoValidationError, ValidatedPhoto, validate_photo_upload
 from requester.services import (
     AFFILIATION_MAX_LENGTH,
     AFFILIATION_REQUIRED_MESSAGE,
@@ -265,11 +266,28 @@ class ServiceRequestForm(forms.Form):
             "invalid_choice": BUILDING_REQUIRED_MESSAGE,
         },
     )
+    photo = forms.FileField(
+        required=False,
+        label="Supporting photo (optional)",
+    )
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         self.fields["office"].queryset = list_available_offices()  # type: ignore[attr-defined]
         self.fields["building"].queryset = list_available_buildings()  # type: ignore[attr-defined]
+        self.validated_photo: ValidatedPhoto | None = None
+
+    def clean_photo(self) -> ValidatedPhoto | None:
+        uploaded = self.cleaned_data.get("photo")
+        if not uploaded:
+            self.validated_photo = None
+            return None
+        try:
+            validated = validate_photo_upload(uploaded)
+        except PhotoValidationError as exc:
+            raise ValidationError(exc.message, code=exc.error_code) from exc
+        self.validated_photo = validated
+        return validated
 
     def apply_error_accessibility_attrs(self) -> None:
         """Mark widgets with aria-invalid and aria-describedby when field errors exist."""

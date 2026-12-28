@@ -396,7 +396,7 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
         add_never_cache_headers(response)
         return response
 
-    form = ServiceRequestForm(request.POST)
+    form = ServiceRequestForm(request.POST, request.FILES)
     if not form.is_valid():
         form.apply_error_accessibility_attrs()
         response = render(
@@ -423,12 +423,13 @@ def service_request_create_view(request: HttpRequest) -> HttpResponse:
             room_number=form.cleaned_data["room_number"],
             office=form.cleaned_data["office"],
             building=form.cleaned_data["building"],
+            photo=form.cleaned_data.get("photo"),
         )
     except ServiceRequestSubmissionError as exc:
         for field_name, msg in exc.field_errors.items():
             form.add_error(field_name if field_name in form.fields else None, msg)
         form.apply_error_accessibility_attrs()
-        status_code = 500 if exc.error_code == "save_failed" else 400
+        status_code = 500 if exc.error_code == "save_failed" else (502 if exc.error_code == "photo_upload_failed" else 400)
         response = render(
             request,
             "requester/request_create.html",

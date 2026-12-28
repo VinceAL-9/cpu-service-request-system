@@ -8,7 +8,15 @@
 
 {% block content %}
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-    <form class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5" method="post" novalidate x-data="{ submitting: false }" @submit="submitting = true">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        method="post"
+        novalidate
+        aria-label="Convert service request to task"
+        x-data="{ submitting: false }"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
         {% csrf_token %}
         {% if error_message %}
         <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
@@ -17,8 +25,8 @@
         <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
             <label for="{{ field.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ field.label }}</label>
             {{ field }}
-            {% if field.help_text %}<p class="text-xs text-cpu-muted">{{ field.help_text }}</p>{% endif %}
-            {% for error in field.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
+            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="text-xs text-cpu-muted">{{ field.help_text }}</p>{% endif %}
+            {% if field.errors %}<p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ field.errors.0 }}</p>{% endif %}
         </div>
         {% endfor %}
         <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">

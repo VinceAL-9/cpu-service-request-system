@@ -778,7 +778,35 @@ def encode_phone_emergency_request(
 
     normalized_dept = (caller_department or "").strip()
     if not normalized_dept:
-        raise PhoneRequestEncodingError("caller_department_required", "Please enter the caller's department.", field_errors={"caller_department": "Please enter the caller's department."})
+        raise PhoneRequestEncodingError(
+            "caller_department_required",
+            "Please enter the caller's department.",
+            field_errors={"caller_department": "Please enter the caller's department."},
+        )
+
+    normalized_room = (room_number or "").strip()
+    if not normalized_room or len(normalized_room) > 20:
+        raise PhoneRequestEncodingError(
+            "invalid_room",
+            "Room number is required (up to 20 characters).",
+            field_errors={"room_number": "Room number is required (up to 20 characters)."},
+        )
+
+    normalized_details = (details or "").strip()
+    if len(normalized_details) < 10 or len(normalized_details) > 1000:
+        raise PhoneRequestEncodingError(
+            "invalid_details",
+            "Concern details must be between 10 and 1,000 characters.",
+            field_errors={"details": "Concern details must be between 10 and 1,000 characters."},
+        )
+
+    normalized_other = (other_category_text or "").strip()
+    if work_category == ServiceRequest.WorkCategory.OTHERS and not normalized_other:
+        raise PhoneRequestEncodingError(
+            "other_category_required",
+            "Please specify the work category.",
+            field_errors={"other_category_text": "Please specify the work category."},
+        )
 
     linked_requester = requester or actor
     now = timezone.now()
@@ -787,11 +815,11 @@ def encode_phone_emergency_request(
             request_number = generate_next_request_number(now.year)
             service_request = ServiceRequest.objects.create(
                 request_number=request_number,
-                job_type=job_type or "",
-                work_category=work_category or "",
-                other_category_text=other_category_text if work_category == ServiceRequest.WorkCategory.OTHERS else "",
-                details=details.strip(),
-                room_number=room_number.strip(),
+                job_type=(job_type or "").strip(),
+                work_category=(work_category or "").strip(),
+                other_category_text=normalized_other if work_category == ServiceRequest.WorkCategory.OTHERS else "",
+                details=normalized_details,
+                room_number=normalized_room,
                 source=ServiceRequest.Source.PHONE,
                 is_emergency=True,
                 caller_name=(caller_name or "").strip(),

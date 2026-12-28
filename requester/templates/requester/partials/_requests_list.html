@@ -67,12 +67,14 @@
                     </td>
                     <td class="py-4 px-4 align-top max-w-xs">
                         <div class="flex flex-wrap items-center gap-2 font-semibold text-cpu-ink">
-                            <span>{{ req.job_type }}</span>
+                            <span>{% if req.triage_category %}{{ req.triage_category }}{% elif req.job_type %}{{ req.job_type }}{% else %}Service Request{% endif %}</span>
                             {% if req.is_emergency %}
                             <span class="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>
                             {% endif %}
                         </div>
+                        {% if req.work_category %}
                         <p class="text-xs font-medium text-cpu-muted mt-0.5">{{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</p>
+                        {% endif %}
                         <p class="text-sm text-cpu-ink-2 line-clamp-2 mt-1" title="{{ req.details }}">{{ req.details }}</p>
                         {% with photo_count=req.photos.all|length %}
                         {% if req.decline_reason or photo_count > 0 %}
@@ -90,7 +92,7 @@
                         {% if req.unit %}
                         <p class="text-xs text-cpu-muted mt-1.5">{{ req.unit.name }}</p>
                         {% else %}
-                        <div class="mt-1.5">{% include "core/partials/_status_badge.html" with status="Held (VPA Alerted)" %}</div>
+                        <p class="text-xs text-cpu-muted mt-1.5">Awaiting Director Triage</p>
                         {% endif %}
                     </td>
                     <td class="py-4 pl-4 align-top">
@@ -125,7 +127,7 @@
             </div>
             <div class="space-y-1">
                 <div class="flex flex-wrap items-center gap-2 text-sm font-semibold text-cpu-ink">
-                    <span>{{ req.job_type }} · {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}</span>
+                    <span>{% if req.triage_category %}{{ req.triage_category }}{% elif req.job_type %}{{ req.job_type }}{% else %}Service Request{% endif %}{% if req.work_category %} · {{ req.work_category }}{% if req.other_category_text %} ({{ req.other_category_text }}){% endif %}{% endif %}</span>
                     {% if req.is_emergency %}
                     <span class="inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-xs font-bold text-st-red border border-red-200">Emergency</span>
                     {% endif %}
@@ -135,7 +137,7 @@
             <div class="text-xs text-cpu-muted space-y-0.5">
                 <p>{{ req.building.name }}, Rm {{ req.room_number }} · {{ req.office.name }}</p>
                 {% if not req.unit %}
-                <p class="text-st-amber font-semibold">Held (VPA Alerted)</p>
+                <p class="text-cpu-muted font-semibold">Awaiting Director Triage</p>
                 {% else %}
                 <p>{{ req.unit.name }}</p>
                 {% endif %}

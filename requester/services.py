@@ -29,12 +29,24 @@ from core.models import (
     Building,
     Notification,
     Office,
+    RequestPhoto,
     ServiceRequest,
     Task,
     Unit,
     UserAccount,
 )
-from core.routing import generate_next_request_number
+from core.routing import (
+    enqueue_request_for_director_triage,
+    generate_next_request_number,
+)
+from core.storage import (
+    PhotoUploadError,
+    PhotoValidationError,
+    UploadedFileLike,
+    ValidatedPhoto,
+    upload_photo_to_cloudinary,
+    validate_photo_upload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -399,8 +411,9 @@ def submit_service_request(
     office: Office | None,
     building: Building | None,
     other_category_text: str = "",
+    photo: ValidatedPhoto | UploadedFileLike | None = None,
 ) -> ServiceRequest:
-    """Validate, generate SR-YYYY-NNNNN, and queue SUBMITTED request for Director triage (FR-058, FR-059)."""
+    """Validate, optionally upload photo to Cloudinary, generate SR-YYYY-NNNNN, and queue SUBMITTED request (FR-016, FR-058, FR-059)."""
     if requester.role != UserAccount.Role.REQUESTER:
         raise PermissionError("Only Requester accounts may submit service requests.")
     if not requester.is_active or requester.account_status != UserAccount.AccountStatus.ACTIVE:
@@ -456,12 +469,32 @@ def submit_service_request(
     ):
         field_errors["building"] = BUILDING_REQUIRED_MESSAGE
 
+    validated_photo: ValidatedPhoto | None = None
+    if photo is not None:
+        try:
+            validated_photo = (
+                photo if isinstance(photo, ValidatedPhoto) else validate_photo_upload(photo)
+            )
+        except PhotoValidationError as exc:
+            field_errors["photo"] = exc.message
+
     if field_errors:
         raise ServiceRequestSubmissionError(
             "validation_error",
             next(iter(field_errors.values())),
             field_errors=field_errors,
         )
+
+    uploaded_photo_url = ""
+    if validated_photo is not None:
+        try:
+            uploaded_photo_url = upload_photo_to_cloudinary(validated_photo)
+        except PhotoUploadError as exc:
+            raise ServiceRequestSubmissionError(
+                "photo_upload_failed",
+                exc.message,
+                field_errors={"photo": exc.message},
+            ) from exc
 
     assert office is not None and building is not None
     max_attempts = 5
@@ -486,6 +519,14 @@ def submit_service_request(
                     building=building,
                     unit=None,
                 )
+                if validated_photo is not None and uploaded_photo_url:
+                    RequestPhoto.objects.create(
+                        request=service_request,
+                        file_type=validated_photo.file_type,
+                        file_size_kb=validated_photo.file_size_kb,
+                        image_url=uploaded_photo_url,
+                        uploaded_at=submitted_at,
+                    )
                 AuditLogEntry.objects.create(
                     action=AuditLogEntry.Action.STATUS_CHANGE,
                     old_value="",
@@ -518,6 +559,7 @@ def submit_service_request(
                 REQUEST_NOT_SAVED_MESSAGE,
             ) from exc
 
+    enqueue_request_for_director_triage(service_request)
     return service_request
 
 

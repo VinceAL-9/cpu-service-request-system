@@ -49,15 +49,15 @@
             {% if field.errors %} data-invalid="true"{% endif %}
         >
             <div class="flex items-center justify-between gap-2">
-                {{ field.label_tag }}
+                <label for="{{ field.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ field.label }}</label>
                 {% if field.name == "details" %}
                 <span class="text-xs font-semibold tabular-nums" :class="detailsLen >= 10 ? 'text-st-green' : 'text-st-amber'" x-text="detailsLen.toLocaleString() + ' / 1,000'" aria-hidden="true"></span>
                 {% endif %}
             </div>
             {{ field }}
-            {% for error in field.errors %}
-            <p class="field-error" role="alert">{{ error }}</p>
-            {% endfor %}
+            {% if field.errors %}
+            <p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ field.errors.0 }}</p>
+            {% endif %}
         </div>
         {% endfor %}
         <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">

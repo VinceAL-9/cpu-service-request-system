@@ -139,6 +139,7 @@ def phone_emergency_request_view(request: HttpRequest) -> HttpResponse:
 
     form = PhoneEmergencyRequestForm(request.POST)
     if not form.is_valid():
+        form.apply_error_accessibility_attrs()
         response = render(
             request,
             "unit/phone_request_form.html",
@@ -163,6 +164,9 @@ def phone_emergency_request_view(request: HttpRequest) -> HttpResponse:
             details=form.cleaned_data["details"],
         )
     except PhoneRequestEncodingError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
         response = render(
             request,
             "unit/phone_request_form.html",
@@ -202,6 +206,7 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
 
     form = TaskConversionForm(request.POST)
     if not form.is_valid():
+        form.apply_error_accessibility_attrs()
         response = render(
             request,
             "unit/task_convert.html",
@@ -221,6 +226,9 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
             planned_end=form.cleaned_data["planned_end"],
         )
     except TaskRecordingError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
         status_code = 409 if exc.error_code in ("already_converted", "invalid_state") else 400
         response = render(
             request,

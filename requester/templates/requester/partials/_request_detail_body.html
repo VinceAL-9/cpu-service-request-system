@@ -72,8 +72,8 @@
                 {% if service_request.is_emergency %}
                 <span class="inline-flex items-center rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-bold text-st-red border border-red-200 mb-1">Emergency</span>
                 {% endif %}
-                <h2 id="request-heading" class="text-xl font-bold text-cpu-ink">{{ service_request.job_type }}, {{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}</h2>
-                <p class="text-sm text-cpu-muted">{{ service_request.request_number }}, via {{ service_request.source }}</p>
+                <h2 id="request-heading" class="text-xl font-bold text-cpu-ink">{% if service_request.triage_category %}{{ service_request.triage_category }}{% elif service_request.job_type %}{{ service_request.job_type }}{% else %}Service Request{% endif %}{% if service_request.work_category %}, {{ service_request.work_category }}{% if service_request.other_category_text %} ({{ service_request.other_category_text }}){% endif %}{% endif %}</h2>
+                <p class="text-sm text-cpu-muted">{{ service_request.request_number }}, via {{ service_request.source }} · Submitted {{ service_request.submitted_at|manila_dt }}</p>
             </div>
 
             <dl class="facts">
@@ -95,13 +95,33 @@
                 </div>
                 <div>
                     <dt>Assigned unit</dt>
-                    <dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}{% include "core/partials/_status_badge.html" with status="Held (VPA Alerted)" %}{% endif %}</dd>
+                    <dd>{% if service_request.unit %}{{ service_request.unit.name }}{% else %}Awaiting Director Triage{% endif %}</dd>
                 </div>
                 {% with photos=service_request.photos.all %}
                 <div>
                     <dt>Attached photos</dt>
                     <dd>{{ photos|length }}</dd>
                 </div>
+                {% if photos %}
+                <div class="span-all space-y-3 pt-2">
+                    <dt>Supporting photo{% if photos|length > 1 %}s{% endif %}</dt>
+                    <dd class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {% for photo in photos %}
+                        <figure class="rounded-2xl border border-cpu-ink/10 bg-cpu-paper/40 p-3 space-y-2">
+                            {% if photo.image_url %}
+                            <a href="{{ photo.image_url }}" target="_blank" rel="noopener noreferrer" class="block overflow-hidden rounded-xl border border-cpu-ink/10 bg-white">
+                                <img src="{{ photo.image_url }}" alt="Attachment for {{ service_request.request_number }}" class="max-h-56 w-full object-cover" loading="lazy">
+                            </a>
+                            {% endif %}
+                            <figcaption class="flex items-center justify-between gap-2 text-xs text-cpu-muted">
+                                <span class="font-semibold text-cpu-ink-2">{{ photo.file_type }} · {{ photo.file_size_kb }} KB</span>
+                                <span>{{ photo.uploaded_at|manila_dt }}</span>
+                            </figcaption>
+                        </figure>
+                        {% endfor %}
+                    </dd>
+                </div>
+                {% endif %}
                 {% endwith %}
                 {% if service_request.decline_reason %}
                 <div class="span-all rounded-2xl border border-red-200 bg-red-50/50 p-3.5">

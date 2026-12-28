@@ -66,12 +66,20 @@ class TaskConversionForm(forms.Form):
         widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
     )
 
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
     def clean(self) -> dict[str, object]:
         cleaned_data = super().clean() or {}
         planned_start = cleaned_data.get("planned_start")
         planned_end = cleaned_data.get("planned_end")
         if planned_start and planned_end and planned_end < planned_start:
             self.add_error("planned_end", "Planned end cannot be before planned start.")
+        self.apply_error_accessibility_attrs()
         return cleaned_data
 
 
@@ -99,12 +107,20 @@ class TaskRescheduleForm(forms.Form):
         widget=forms.Textarea(attrs={"rows": 3, "maxlength": 300}),
     )
 
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
     def clean(self) -> dict[str, object]:
         cleaned_data = super().clean() or {}
         planned_start = cleaned_data.get("planned_start")
         planned_end = cleaned_data.get("planned_end")
         if planned_start and planned_end and planned_end < planned_start:
             self.add_error("planned_end", "Planned end cannot be before planned start.")
+        self.apply_error_accessibility_attrs()
         return cleaned_data
 
 
@@ -216,6 +232,13 @@ class PhoneEmergencyRequestForm(forms.Form):
             is_active=True,
         ).order_by("family_name", "given_name", "user_id")
 
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
     def clean(self) -> dict[str, object]:
         cleaned_data = super().clean() or {}
         if (
@@ -223,6 +246,7 @@ class PhoneEmergencyRequestForm(forms.Form):
             and not cleaned_data.get("other_category_text")
         ):
             self.add_error("other_category_text", "Please specify the work category.")
+        self.apply_error_accessibility_attrs()
         return cleaned_data
 
 

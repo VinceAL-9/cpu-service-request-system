@@ -1,11 +1,14 @@
 """Unit tests for the Unit Operations Interface (IF-013, SRS v3.1)."""
 
+from unittest.mock import patch
+
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from core.auth import hash_passcode
-from core.models import AuditLogEntry, Unit, UserAccount
+from core.auth import ACCESS_DENIED_MESSAGE, hash_passcode
+from core.models import AuditLogEntry, Building, Office, ServiceRequest, Unit, UserAccount
 
 
 @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
@@ -199,3 +202,165 @@ class UnitStaffLoginTC196Tests(TestCase):
                         action=AuditLogEntry.Action.DENIED_ACCESS,
                     ).exists()
                 )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class UnitPhoneEmergencyRequestTC043Tests(TestCase):
+    """TC-043 / FR-043: Phone-in emergency request encoding, optional caller name, required department, and rollback."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="College of Nursing")
+        self.building = Building.objects.create(name="Loreto D. Tupaz Building")
+        self.passcode = "Unit#043!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.staff = UserAccount.objects.create(
+            login_id="SEC-043",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+        self.linked_requester = UserAccount.objects.create(
+            login_id="REQ-043",
+            given_name="Maria",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-043",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.client.post(
+            reverse("unit:login"),
+            data={"login_id": self.staff.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_encode_phone_emergency_with_and_without_caller_name(self) -> None:
+        # 1) Full submission with caller name + linked requester + optional hints
+        resp1 = self.client.post(
+            reverse("unit:phone_request_encode"),
+            data={
+                "caller_name": "Dean Maria Santos",
+                "caller_department": "College of Nursing",
+                "requester_id": self.linked_requester.user_id,
+                "office_id": self.office.office_id,
+                "building_id": self.building.building_id,
+                "room_number": "105",
+                "job_type": ServiceRequest.JobType.PLUMBING,
+                "work_category": ServiceRequest.WorkCategory.REPAIR,
+                "other_category_text": "",
+                "details": "Burst main water supply pipe flooding hallway 105.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp1.status_code, 302)
+        sr1 = ServiceRequest.objects.get(room_number="105")
+        self.assertEqual(sr1.source, ServiceRequest.Source.PHONE)
+        self.assertTrue(sr1.is_emergency)
+        self.assertEqual(sr1.status, ServiceRequest.Status.SUBMITTED)
+        self.assertTrue(sr1.request_number.startswith("SR-"))
+        self.assertEqual(sr1.requester_id, self.linked_requester.user_id)
+        self.assertEqual(sr1.unit_id, self.unit.unit_id)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.staff,
+                request=sr1,
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                new_value=ServiceRequest.Status.SUBMITTED,
+            ).exists()
+        )
+
+        # 2) Caller name left empty, caller_department provided, optional hints omitted -> saves cleanly
+        resp2 = self.client.post(
+            reverse("unit:phone_request_encode"),
+            data={
+                "caller_name": "",
+                "caller_department": "University Library",
+                "requester_id": "",
+                "office_id": self.office.office_id,
+                "building_id": self.building.building_id,
+                "room_number": "202",
+                "job_type": "",
+                "work_category": "",
+                "other_category_text": "",
+                "details": "Smoke odor coming from panel board near reading area.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp2.status_code, 302)
+        sr2 = ServiceRequest.objects.get(room_number="202")
+        self.assertEqual(sr2.caller_name, "")
+        self.assertEqual(sr2.caller_department, "University Library")
+        self.assertTrue(sr2.is_emergency)
+
+    def test_empty_caller_department_rejected_with_exact_prompt(self) -> None:
+        resp = self.client.post(
+            reverse("unit:phone_request_encode"),
+            data={
+                "caller_name": "Unknown Caller",
+                "caller_department": "   ",
+                "office_id": self.office.office_id,
+                "building_id": self.building.building_id,
+                "room_number": "301",
+                "details": "Water leak from ceiling fixture in room 301.",
+            },
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 400)
+        html = resp.content.decode("utf-8")
+        self.assertIn("Please enter the caller&#x27;s department.", html)
+        self.assertIn('aria-invalid="true"', html)
+        self.assertEqual(ServiceRequest.objects.count(), 0)
+
+    def test_audit_failure_rolls_back_and_non_unit_roles_forbidden(self) -> None:
+        with patch("unit.services.AuditLogEntry.objects.create", side_effect=DatabaseError("audit fail")):
+            resp = self.client.post(
+                reverse("unit:phone_request_encode"),
+                data={
+                    "caller_name": "Staff",
+                    "caller_department": "Registrar",
+                    "office_id": self.office.office_id,
+                    "building_id": self.building.building_id,
+                    "room_number": "109",
+                    "details": "Shattered glass entrance door needing urgent board-up.",
+                },
+                secure=True,
+            )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(ServiceRequest.objects.filter(room_number="109").exists())
+
+        # Non-unit role blocked with 403
+        self.client.logout()
+        self.client.post(
+            reverse("director:login"),
+            data={"login_id": self.director.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        forbidden = self.client.get(reverse("unit:phone_request_encode"), secure=True)
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(forbidden.content.decode("utf-8"), ACCESS_DENIED_MESSAGE)

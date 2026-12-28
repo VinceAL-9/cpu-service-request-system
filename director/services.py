@@ -11,6 +11,8 @@ from core.approvals import (
     reject_pending_requester,
 )
 from core.auth import AuthResult, authenticate_account_with_cooldown
+from core.routing import list_director_triage_inbox
+
 from core.models import EscalationLevel, ServiceRequest, UserAccount
 
 __all__ = [
@@ -21,6 +23,7 @@ __all__ = [
     "director_reject_requester",
     "list_director_escalated_approvals",
     "list_director_pending_requesters",
+    "list_incoming_triage_requests",
 ]
 
 
@@ -64,3 +67,8 @@ def director_reject_requester(
 ) -> UserAccount:
     """Reject a PENDING requester registration via shared IF-011 service (FR-054)."""
     return reject_pending_requester(actor=actor, user_id=user_id, rejection_reason=rejection_reason)
+
+
+def list_incoming_triage_requests() -> QuerySet[ServiceRequest]:
+    """Return SUBMITTED requests queued in the Unit Director Phase 3 triage inbox (FR-059, FR-076)."""
+    return list_director_triage_inbox()
