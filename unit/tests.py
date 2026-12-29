@@ -1382,8 +1382,7 @@ class UnitTaskPriorityOverrideTC209Tests(TestCase):
         cache.clear()
 
     def test_layered_sla_override_audit_rollback_closed_task_409_and_shared_director_vpa_capability(self) -> None:
-        from director.services import director_override_task_priority
-        from vpa.services import vpa_override_task_priority
+        from core.approvals import override_open_task_priority
 
         url = reverse("unit:task_priority_override", kwargs={"task_id": self.task.task_id})
         get_html = self.client.get(url, secure=True).content.decode("utf-8")
@@ -1428,7 +1427,7 @@ class UnitTaskPriorityOverrideTC209Tests(TestCase):
         )
 
         # Shared Director and VPA override capabilities also work on open tasks
-        director_override_task_priority(
+        override_open_task_priority(
             actor=self.director,
             task_id=self.task.task_id,
             priority_level=PriorityLevel.ORANGE,
@@ -1437,8 +1436,8 @@ class UnitTaskPriorityOverrideTC209Tests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual(self.task.priority_level, PriorityLevel.ORANGE)
 
-        vpa_override_task_priority(
-            vpa_user=self.vpa,
+        override_open_task_priority(
+            actor=self.vpa,
             task_id=self.task.task_id,
             priority_level=PriorityLevel.BLUE,
             reason="Bundled into campus UPS upgrade project.",
