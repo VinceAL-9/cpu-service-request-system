@@ -11,6 +11,7 @@ from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Exists, F, OuterRef, QuerySet
 from django.utils import timezone
 
+from core.approvals import TaskPriorityOverrideError, override_open_task_priority
 from core.models import (
     PRIORITY_RANK_MAP,
     AuditLogEntry,
@@ -56,6 +57,16 @@ ESCALATION_REASON_TOO_LONG_MESSAGE = "Escalation reason must be at most 500 char
 
 class TaskRecordingError(Exception):
     """Raised when converting a service request to a task fails (FR-063)."""
+
+    def __init__(self, error_code: str, message: str, *, field_errors: dict[str, str] | None = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
+class TaskEditError(Exception):
+    """Raised when editing a Pending task in place fails (FR-086)."""
 
     def __init__(self, error_code: str, message: str, *, field_errors: dict[str, str] | None = None) -> None:
         super().__init__(message)
@@ -138,16 +149,6 @@ class TaskStartError(Exception):
 
 class PhoneRequestEncodingError(Exception):
     """Raised when encoding a phone-in emergency request fails (FR-043)."""
-
-    def __init__(self, error_code: str, message: str, *, field_errors: dict[str, str] | None = None) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
-        self.field_errors: dict[str, str] = dict(field_errors or {})
-
-
-class TaskPriorityOverrideError(Exception):
-    """Raised when overriding a task's layered priority fails (FR-074)."""
 
     def __init__(self, error_code: str, message: str, *, field_errors: dict[str, str] | None = None) -> None:
         super().__init__(message)
@@ -387,6 +388,235 @@ def record_task_for_request(
         raise TaskRecordingError("save_failed", TASK_NOT_SAVED_MESSAGE) from exc
 
     return task
+
+
+def edit_pending_task(
+    *,
+    actor: UserAccount,
+    task: Task,
+    description: str,
+    priority_level: str,
+    planned_start: datetime,
+    planned_end: datetime,
+) -> Task:
+    """Update an existing Pending Task row in place (preserving strict 1:1 Task.request) with atomic Task edit audit log (FR-086, BR-36, FR-075)."""
+    _ensure_unit_staff(actor)
+    if actor.unit_id is None or task.request.unit_id != actor.unit_id:
+        raise UnitTaskAccessError("Access denied.")
+
+    field_errors: dict[str, str] = {}
+    normalized_desc = (description or "").strip()
+    if not normalized_desc:
+        field_errors["description"] = DESCRIPTION_REQUIRED_MESSAGE
+    elif len(normalized_desc) > TASK_DESCRIPTION_MAX_LENGTH:
+        field_errors["description"] = DESCRIPTION_TOO_LONG_MESSAGE
+
+    if priority_level not in PriorityLevel.values:
+        field_errors["priority_level"] = "Please select a valid layered priority level."
+
+    if planned_start is None or planned_end is None:
+        field_errors["planned_end"] = INVALID_PLANNED_DATES_MESSAGE
+    elif planned_end < planned_start:
+        field_errors["planned_end"] = INVALID_PLANNED_DATES_MESSAGE
+
+    if field_errors:
+        raise TaskEditError(
+            "validation_error",
+            next(iter(field_errors.values())),
+            field_errors=field_errors,
+        )
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .get(task_id=task.task_id)
+            )
+            if locked_task.status != Task.Status.PENDING:
+                raise TaskEditError(
+                    "invalid_state",
+                    "Only Pending tasks can be edited.",
+                )
+
+            old_summary = (
+                f"prio={locked_task.priority_level}, "
+                f"window={format_manila_datetime(locked_task.planned_start)} to "
+                f"{format_manila_datetime(locked_task.planned_end)}, "
+                f"desc={locked_task.description}"
+            )
+            new_summary = (
+                f"prio={priority_level}, "
+                f"window={format_manila_datetime(planned_start)} to "
+                f"{format_manila_datetime(planned_end)}, "
+                f"desc={normalized_desc}"
+            )
+
+            locked_task.description = normalized_desc
+            locked_task.priority_level = priority_level
+            locked_task.priority_rank = PRIORITY_RANK_MAP[priority_level]
+            locked_task.planned_start = planned_start
+            locked_task.planned_end = planned_end
+            locked_task.save(
+                update_fields=[
+                    "description",
+                    "priority_level",
+                    "priority_rank",
+                    "planned_start",
+                    "planned_end",
+                ]
+            )
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.TASK_EDIT,
+                old_value=old_summary[:500],
+                new_value=new_summary[:500],
+                reason=f"Edited Pending Task #{locked_task.task_id}"[:300],
+                user=actor,
+                request=locked_task.request,
+            )
+    except (TaskEditError, UnitTaskAccessError):
+        raise
+    except DatabaseError as exc:
+        logger.exception("Failed to edit Pending task", extra={"task_id": task.task_id})
+        raise TaskEditError("save_failed", TASK_NOT_SAVED_MESSAGE) from exc
+
+    return locked_task
+
+
+def forward_escalation_to_directors(
+    *,
+    service_request: ServiceRequest,
+    task: Task,
+    actor: UserAccount,
+    escalation_reason: str,
+) -> int:
+    """Create in-system Notification rows for all active Unit Director accounts (FR-064)."""
+    directors = list(
+        UserAccount.objects.filter(
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            is_active=True,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+        ).order_by("user_id")
+    )
+    clipped = (
+        f"{service_request.request_number} (Task #{task.task_id}) escalated by "
+        f"{actor.full_name}: {escalation_reason}"
+    )[:200]
+    with transaction.atomic():
+        for director in directors:
+            Notification.objects.create(
+                message=clipped,
+                user=director,
+                request=service_request,
+            )
+    return len(directors)
+
+
+def escalate_task_to_director(
+    *,
+    actor: UserAccount,
+    task: Task,
+    escalation_reason: str,
+) -> Task:
+    """Manually escalate a converted Pending task to the Unit Director with mandatory reason (FR-064, DR-111, DR-112)."""
+    _ensure_unit_staff(actor)
+    if actor.unit_id is None or task.request.unit_id != actor.unit_id:
+        raise UnitTaskAccessError("Access denied.")
+
+    normalized_reason = (escalation_reason or "").strip()
+    if not normalized_reason:
+        raise TaskEscalationError("reason_required", ESCALATION_REASON_REQUIRED_MESSAGE)
+    if len(normalized_reason) > ESCALATION_REASON_MAX_LENGTH:
+        raise TaskEscalationError("reason_too_long", ESCALATION_REASON_TOO_LONG_MESSAGE)
+
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .get(task_id=task.task_id)
+            )
+            if locked_task.status != Task.Status.PENDING:
+                raise TaskEscalationError(
+                    "invalid_state",
+                    "Only Pending tasks can be escalated to the Unit Director.",
+                )
+            locked_req = (
+                ServiceRequest.objects.select_for_update()
+                .get(request_id=locked_task.request_id)
+            )
+            prev_task_status = locked_task.status
+            prev_req_status = locked_req.status
+
+            locked_task.status = Task.Status.AWAITING_APPROVAL
+            locked_task.escalation_level = EscalationLevel.DIRECTOR
+            locked_task.escalation_reason = normalized_reason
+            locked_task.save(
+                update_fields=["status", "escalation_level", "escalation_reason"]
+            )
+
+            locked_req.status = ServiceRequest.Status.FOR_APPROVAL
+            locked_req.escalation_level = EscalationLevel.DIRECTOR
+            locked_req.escalation_reason = normalized_reason
+            locked_req.save(
+                update_fields=["status", "escalation_level", "escalation_reason"]
+            )
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.MANUAL_ESCALATION,
+                old_value=f"{prev_req_status} / Task #{locked_task.task_id} ({prev_task_status})"[:500],
+                new_value=(
+                    f"{ServiceRequest.Status.FOR_APPROVAL} / Task #{locked_task.task_id} "
+                    f"({Task.Status.AWAITING_APPROVAL}, {EscalationLevel.DIRECTOR})"
+                )[:500],
+                reason=normalized_reason[:300],
+                user=actor,
+                request=locked_req,
+            )
+    except (TaskEscalationError, UnitTaskAccessError):
+        raise
+    except DatabaseError as exc:
+        logger.exception("Failed to save manual task escalation", extra={"task_id": task.task_id})
+        raise TaskEscalationError(
+            "save_failed",
+            "Escalation could not be saved. Try again.",
+        ) from exc
+
+    try:
+        forward_escalation_to_directors(
+            service_request=locked_req,
+            task=locked_task,
+            actor=actor,
+            escalation_reason=normalized_reason,
+        )
+    except DatabaseError as exc:
+        logger.exception(
+            "Failed to forward escalated task notification to Unit Director",
+            extra={"task_id": locked_task.task_id, "request_id": locked_req.request_id},
+        )
+        try:
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.MANUAL_ESCALATION,
+                old_value=Task.Status.AWAITING_APPROVAL,
+                new_value="Forwarding to Director failed",
+                reason=NOT_SENT_TO_DIRECTOR_MESSAGE,
+                user=actor,
+                request=locked_req,
+            )
+        except DatabaseError:
+            logger.exception(
+                "Secondary audit write failed after Director notification error",
+                extra={"task_id": locked_task.task_id},
+            )
+        raise TaskEscalationError(
+            "forward_failed",
+            NOT_SENT_TO_DIRECTOR_MESSAGE,
+            task=locked_task,
+            service_request=locked_req,
+        ) from exc
+
+    return locked_task
 
 
 def reschedule_task_dates(
@@ -725,36 +955,16 @@ def override_task_priority(
     priority_level: str,
     reason: str = "",
 ) -> Task:
-    """Manually override an open task's layered SLA priority with atomic audit log (FR-074)."""
-    if priority_level not in PriorityLevel.values:
-        raise TaskPriorityOverrideError("invalid_priority", "Please select a valid layered priority level.")
-    normalized_reason = (reason or "").strip()
-    if len(normalized_reason) > 300:
-        raise TaskPriorityOverrideError("reason_too_long", "Reason must be at most 300 characters.")
-
+    """Manually override an open task's layered SLA priority via shared core capability (FR-074, FR-075)."""
     try:
-        with transaction.atomic():
-            locked_task = Task.objects.select_for_update().select_related("request").get(task_id=task.task_id)
-            if locked_task.status not in (Task.Status.PENDING, Task.Status.AWAITING_APPROVAL, Task.Status.IN_PROGRESS):
-                raise TaskPriorityOverrideError("invalid_state", "Closed tasks cannot be reprioritized.")
-            old_prio = locked_task.priority_level
-            locked_task.priority_level = priority_level
-            locked_task.priority_rank = PRIORITY_RANK_MAP[priority_level]
-            locked_task.save(update_fields=["priority_level", "priority_rank"])
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.PRIORITY_OVERRIDE,
-                old_value=old_prio,
-                new_value=priority_level,
-                reason=normalized_reason[:300],
-                user=actor,
-                request=locked_task.request,
-            )
-    except TaskPriorityOverrideError:
-        raise
-    except DatabaseError as exc:
-        logger.exception("Failed to override task priority", extra={"task_id": task.task_id})
-        raise TaskPriorityOverrideError("save_failed", "Priority override could not be saved. Try again.") from exc
-    return locked_task
+        return override_open_task_priority(
+            actor=actor,
+            task_id=task.task_id,
+            priority_level=priority_level,
+            reason=reason,
+        )
+    except PermissionError as exc:
+        raise UnitTaskAccessError("Access denied.") from exc
 
 
 def encode_phone_emergency_request(

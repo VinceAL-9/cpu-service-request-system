@@ -20,6 +20,16 @@ urlpatterns = [
         name="task_convert",
     ),
     path(
+        "tasks/<int:task_id>/edit/",
+        views.task_edit_view,
+        name="task_edit",
+    ),
+    path(
+        "tasks/<int:task_id>/escalate/",
+        views.task_escalate_view,
+        name="task_escalate",
+    ),
+    path(
         "tasks/<int:task_id>/reschedule/",
         views.task_reschedule_view,
         name="task_reschedule",

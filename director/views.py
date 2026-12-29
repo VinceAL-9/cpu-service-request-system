@@ -19,16 +19,20 @@ from core.triage import SLA_PRIORITY_CHOICES, SLA_WORKING_DAY_WINDOW, unit_has_a
 from director.forms import (
     DirectorEscalateToVPAForm,
     DirectorLoginForm,
+    EscalatedDeclineForm,
     Phase3TriageForm,
     RequesterRejectionForm,
 )
 from director.services import (
     DirectorEscalationError,
+    EscalatedRequestError,
     RequesterApprovalError,
     RequesterRejectionError,
     TriageRoutingError,
     authenticate_director,
+    director_approve_escalated,
     director_approve_requester,
+    director_decline_escalated,
     director_reject_requester,
     escalate_to_vpa,
     list_director_escalated_approvals,
@@ -293,6 +297,9 @@ def _render_director_approvals(
     *,
     user: UserAccount,
     error_message: str = "",
+    decline_error_request_id: int | None = None,
+    decline_reason_value: str = "",
+    escalated_error_message: str = "",
     status: int = 200,
 ) -> HttpResponse:
     escalated_requests = list(list_director_escalated_approvals())
@@ -308,6 +315,49 @@ def _render_director_approvals(
             "total_pending_approvals": len(escalated_requests) + len(pending_requesters),
             "tally_mode": "approvals",
             "error_message": error_message,
+            "decline_error_request_id": decline_error_request_id,
+            "decline_reason_value": decline_reason_value,
+            "escalated_error_message": escalated_error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+def _render_director_escalated_tasks_partial(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    escalated_section_error: str = "",
+    escalated_error_message: str = "",
+    decline_error_request_id: int | None = None,
+    decline_reason_value: str = "",
+    escalate_error_request_id: int | None = None,
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
+    status: int = 200,
+) -> HttpResponse:
+    escalated_requests = list(list_director_escalated_approvals())
+    response = render(
+        request,
+        "core/partials/_escalated_tasks_section.html",
+        {
+            "interface_id": "IF-011",
+            "user_account": user,
+            "escalated_requests": escalated_requests,
+            "escalated_approve_url_name": "director:escalated_approve",
+            "escalated_decline_url_name": "director:escalated_decline",
+            "escalate_url_name": "director:escalate_to_vpa",
+            "include_vpa_tally": False,
+            "tally_mode": "approvals",
+            "escalated_section_error": escalated_section_error,
+            "escalated_error_message": escalated_error_message,
+            "decline_error_request_id": decline_error_request_id,
+            "decline_reason_value": decline_reason_value,
+            "escalate_error_request_id": escalate_error_request_id,
+            "oob_toast_message": oob_toast_message,
+            "oob_toast_level": oob_toast_level,
         },
         status=status,
     )
@@ -359,6 +409,101 @@ def director_approvals_view(request: HttpRequest) -> HttpResponse:
     """IF-011 / FR-052: Unit Director Approvals screen for escalated requests and pending registrations."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     return _render_director_approvals(request, user=user)
+
+
+@require_POST
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_escalated_approve_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-011 / FR-050: Approve a Director-escalated FOR APPROVAL request-task."""
+    actor: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        service_request, _ = director_approve_escalated(actor=actor, request_id=request_id)
+    except EscalatedRequestError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        status_code = {"invalid_actor": 403, "invalid_state": 409}.get(exc.error_code, 500)
+        if is_htmx(request):
+            return _render_director_escalated_tasks_partial(
+                request,
+                user=actor,
+                escalated_section_error=exc.message,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
+        return _render_director_approvals(request, user=actor, error_message=exc.message, status=status_code)
+
+    success_msg = f"{service_request.request_number} approved and released to Pending."
+    if is_htmx(request):
+        return _render_director_escalated_tasks_partial(
+            request,
+            user=actor,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
+    return redirect("director:approvals")
+
+
+@require_POST
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_escalated_decline_view(request: HttpRequest, request_id: int) -> HttpResponse:
+    """IF-011 / FR-048: Decline a Director-escalated FOR APPROVAL request-task with mandatory reason."""
+    actor: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = EscalatedDeclineForm(request.POST)
+    form.is_valid()
+    raw_reason = request.POST.get("decline_reason", "")
+    try:
+        service_request, _ = director_decline_escalated(
+            actor=actor,
+            request_id=request_id,
+            decline_reason=form.cleaned_data.get("decline_reason", ""),
+        )
+    except EscalatedRequestError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        status_code = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "invalid_actor": 403,
+            "invalid_state": 409,
+        }.get(exc.error_code, 500)
+        if is_htmx(request):
+            return _render_director_escalated_tasks_partial(
+                request,
+                user=actor,
+                escalated_section_error=exc.message,
+                escalated_error_message=exc.message,
+                decline_error_request_id=request_id,
+                decline_reason_value=raw_reason,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
+        return _render_director_approvals(
+            request,
+            user=actor,
+            error_message=exc.message,
+            decline_error_request_id=request_id,
+            decline_reason_value=raw_reason,
+            escalated_error_message=exc.message,
+            status=status_code,
+        )
+
+    success_msg = f"{service_request.request_number} declined."
+    if is_htmx(request):
+        return _render_director_escalated_tasks_partial(
+            request,
+            user=actor,
+            oob_toast_message=success_msg,
+            oob_toast_level="warning",
+            status=200,
+        )
+    messages.success(request, success_msg)
+    return redirect("director:approvals")
 
 
 @require_POST
@@ -471,6 +616,17 @@ def director_escalate_to_vpa_view(request: HttpRequest, request_id: int) -> Http
             "invalid_state": 409,
         }.get(exc.error_code, 500)
         if surface == "approvals":
+            if is_htmx(request):
+                return _render_director_escalated_tasks_partial(
+                    request,
+                    user=actor,
+                    escalated_section_error=exc.message,
+                    escalated_error_message=exc.message,
+                    escalate_error_request_id=request_id,
+                    oob_toast_message=exc.message,
+                    oob_toast_level="error",
+                    status=status_code,
+                )
             return _render_director_approvals(request, user=actor, error_message=exc.message, status=status_code)
         return _render_triage_queue(
             request,
@@ -484,6 +640,14 @@ def director_escalate_to_vpa_view(request: HttpRequest, request_id: int) -> Http
 
     success_msg = f"Escalated {sr.request_number} to the VPA for executive review."
     if surface == "approvals":
+        if is_htmx(request):
+            return _render_director_escalated_tasks_partial(
+                request,
+                user=actor,
+                oob_toast_message=success_msg,
+                oob_toast_level="warning",
+                status=200,
+            )
         messages.success(request, success_msg)
         return redirect("director:approvals")
     if is_htmx(request):

@@ -893,3 +893,360 @@ class VPAOverrideDecisionTC214Tests(TestCase):
                         action=AuditLogEntry.Action.DENIED_ACCESS,
                     ).count()
                     self.assertEqual(after, before + 1)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAEscalatedDeclineTC183Tests(TestCase):
+    """TC-183 / FR-048: VPA declines escalated FOR APPROVAL request-task with mandatory reason."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Vpa#183!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-183",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="SEC-V183",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS VPA Decline Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.secretary,
+            secretary=self.secretary,
+        )
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="College of Law")
+        self.building = Building.objects.create(name="New Valentine Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-V183",
+            given_name="Carlo",
+            family_name="Diaz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-81831",
+            source=ServiceRequest.Source.WEB,
+            room_number="102",
+            details="Full facade repainting outside capital schedule.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.EXTERIORS_ENVELOPE,
+            triage_priority=PriorityLevel.BLUE,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Deferred to capital improvement cycle review.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Repaint exterior east wing facade.",
+            priority_level=PriorityLevel.BLUE,
+            planned_start=datetime(2026, 6, 1, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 6, 15, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Deferred to capital improvement cycle review.",
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("vpa:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_reason_rejected_and_valid_htmx_decline_updates_oob_tally_and_hides_from_unit(self) -> None:
+        url = reverse("vpa:escalated_decline", kwargs={"request_id": self.sr.request_id})
+        bad = self.client.post(url, data={"decline_reason": "   "}, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(bad.status_code, 400)
+        self.sr.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.FOR_APPROVAL)
+
+        reason = "Scheduled under FY 2027 campus-wide exterior refurbishment contract."
+        ok = self.client.post(
+            url,
+            data={"decline_reason": reason, "surface": "approvals"},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok.status_code, 200)
+        html = ok.content.decode("utf-8")
+        self.assertIn('hx-swap-oob="outerHTML"', html)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.sr.decline_reason, reason)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.vpa,
+                request=self.sr,
+                action=AuditLogEntry.Action.VPA_DECISION,
+                reason=reason,
+            ).exists()
+        )
+        self.assertTrue(Notification.objects.filter(user=self.secretary, request=self.sr).exists())
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAEscalatedApproveTC185Tests(TestCase):
+    """TC-185 / FR-050: VPA approves escalated FOR APPROVAL request-task with OOB tally/toast and DB rollback."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Vpa#185!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-185",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="SEC-V185",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS VPA Approve Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.secretary,
+            secretary=self.secretary,
+        )
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="University Gymnasium")
+        self.building = Building.objects.create(name="CPU Gymnasium")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-V185",
+            given_name="Noel",
+            family_name="Tan",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-81851",
+            source=ServiceRequest.Source.WEB,
+            room_number="COURT",
+            details="Emergency scoreboard hoist rigging inspection before tournament.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.SECURITY_SAFETY,
+            triage_priority=PriorityLevel.RED,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Requires VPA authorization to close gym court for 4 hours.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Inspect and re-tension scoreboard hoist cables.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 9, 7, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 9, 11, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Requires VPA authorization to close gym court for 4 hours.",
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("vpa:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_db_failure_displays_exact_approval_not_saved_and_rolls_back(self) -> None:
+        url = reverse("vpa:escalated_approve", kwargs={"request_id": self.sr.request_id})
+        with patch("core.approvals.AuditLogEntry.objects.create", side_effect=DatabaseError("db down")):
+            fail = self.client.post(url, secure=True)
+        self.assertEqual(fail.status_code, 500)
+        self.assertIn("Approval not saved. Try again.", fail.content.decode("utf-8"))
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.FOR_APPROVAL)
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+
+    def test_htmx_approve_releases_to_pending_swaps_oob_tally_and_notifies_secretary(self) -> None:
+        url = reverse("vpa:escalated_approve", kwargs={"request_id": self.sr.request_id})
+        ok = self.client.post(url, data={"surface": "approvals"}, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(ok.status_code, 200)
+        html = ok.content.decode("utf-8")
+        self.assertIn('hx-swap-oob="outerHTML"', html)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.PROCESSED)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.vpa,
+                request=self.sr,
+                action=AuditLogEntry.Action.VPA_DECISION,
+            ).exists()
+        )
+        self.assertTrue(Notification.objects.filter(user=self.secretary, request=self.sr).exists())
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAApprovalsScreenTC187Tests(TestCase):
+    """TC-187 / FR-052: Shared IF-011 Approvals screen on VPA portal (zero requester/crew PII)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Vpa#187!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-187",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup = UserAccount.objects.create(
+            login_id="SUP-V187",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS VPA Approvals Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.sup,
+        )
+        self.sup.unit = self.unit
+        self.sup.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="Finance Office")
+        self.building = Building.objects.create(name="Administration Building")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-PII-V187",
+            given_name="HiddenRequester",
+            family_name="ConfidentialSurname",
+            affiliation="HiddenAffiliationV187",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("vpa:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_vpa_approvals_empty_state_scoping_and_zero_pii(self) -> None:
+        from core.models import CrewMember, TaskAssignment
+
+        empty_html = self.client.get(reverse("vpa:approvals"), secure=True).content.decode("utf-8")
+        self.assertIn("No escalated requests awaiting approval", empty_html)
+        self.assertIn("No pending requester registrations", empty_html)
+        self.assertNotIn("Over-budget", empty_html)
+        self.assertNotIn("Overtime", empty_html)
+
+        sr_vpa = ServiceRequest.objects.create(
+            request_number="SR-2026-81871",
+            source=ServiceRequest.Source.WEB,
+            room_number="101",
+            details="Main transformer bay preventive outage.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.ELECTRICAL,
+            triage_priority=PriorityLevel.ORANGE,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Campus outage window requires VPA executive approval.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        t_vpa = Task.objects.create(
+            description="Service main switchgear busbars.",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=datetime(2026, 5, 12, 7, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 12, 12, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="Campus outage window requires VPA executive approval.",
+            request=sr_vpa,
+        )
+        crew = CrewMember.objects.create(
+            given_name="SecretCrew",
+            family_name="TechnicianName",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        TaskAssignment.objects.create(task=t_vpa, crew=crew)
+
+        ServiceRequest.objects.create(
+            request_number="SR-2026-81872",
+            source=ServiceRequest.Source.WEB,
+            room_number="103",
+            details="Director-level escalation only.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_priority=PriorityLevel.YELLOW,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Director queue item.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+
+        resp = self.client.get(reverse("vpa:approvals"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn("SR-2026-81871", html)
+        self.assertNotIn("SR-2026-81872", html)
+        self.assertIn("Campus outage window requires VPA executive approval.", html)
+        self.assertIn("Orange · 3–5 days", html)
+        self.assertIn("UTC+08:00", html)
+        # Zero requester or crew PII on escalated task rows (NFR-016)
+        self.assertNotIn("HiddenRequester", html)
+        self.assertNotIn("ConfidentialSurname", html)
+        self.assertNotIn("REQ-PII-V187", html)
+        self.assertNotIn("HiddenAffiliationV187", html)
+        self.assertNotIn("SecretCrew", html)
+        self.assertNotIn("TechnicianName", html)

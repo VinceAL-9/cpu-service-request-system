@@ -18,7 +18,7 @@
 
 {% include "vpa/partials/_tally_strip.html" %}
 
-{% include "core/partials/_escalated_tasks_section.html" %}
+{% include "core/partials/_escalated_tasks_section.html" with escalated_approve_url_name="vpa:escalated_approve" escalated_decline_url_name="vpa:escalated_decline" include_vpa_tally=True %}
 
 {% include "vpa/partials/_pending_requesters_section.html" %}
 

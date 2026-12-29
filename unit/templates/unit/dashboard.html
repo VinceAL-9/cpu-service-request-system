@@ -32,7 +32,7 @@
     </div>
     <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
         <span class="text-sm font-semibold text-cpu-muted">Supervisor</span>
-        <span class="text-sm font-bold text-cpu-ink text-right truncate">{{ unit.supervisor.full_name }}</span>
+        <span class="text-sm font-bold text-cpu-ink text-right truncate">{% if unit.supervisor %}{{ unit.supervisor.full_name }}{% else %}Not assigned{% endif %}</span>
     </div>
     <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs flex items-center justify-between gap-3">
         <span class="text-sm font-semibold text-cpu-muted">Secretary</span>

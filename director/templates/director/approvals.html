@@ -14,7 +14,7 @@
 {% endif %}
 
 <div class="space-y-6">
-    {% include "core/partials/_escalated_tasks_section.html" with escalate_url_name="director:escalate_to_vpa" %}
+    {% include "core/partials/_escalated_tasks_section.html" with escalated_approve_url_name="director:escalated_approve" escalated_decline_url_name="director:escalated_decline" escalate_url_name="director:escalate_to_vpa" include_vpa_tally=False %}
     {% include "core/partials/_pending_requesters_section.html" with approve_url_name="director:requester_approve" reject_url_name="director:requester_reject" include_vpa_tally=False %}
 </div>
 {% endblock %}

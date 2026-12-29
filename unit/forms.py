@@ -83,6 +83,10 @@ class TaskConversionForm(forms.Form):
         return cleaned_data
 
 
+class TaskEditForm(TaskConversionForm):
+    """Validate in-place edits to a Pending task while preserving strict 1:1 Task.request (FR-086, BR-36)."""
+
+
 class TaskRescheduleForm(forms.Form):
     """Validate task planned date-time changes (FR-072, DR-098, DR-099)."""
 
@@ -257,6 +261,10 @@ class TaskPriorityOverrideForm(forms.Form):
         choices=PriorityLevel.choices,
         required=True,
         label="Layered SLA priority",
+        error_messages={
+            "required": "Please select a valid layered priority level.",
+            "invalid_choice": "Please select a valid layered priority level.",
+        },
     )
     reason = forms.CharField(
         max_length=300,
@@ -264,4 +272,52 @@ class TaskPriorityOverrideForm(forms.Form):
         strip=True,
         label="Reason for override (optional)",
         widget=forms.Textarea(attrs={"rows": 2, "maxlength": 300}),
+        error_messages={"max_length": "Reason must be at most 300 characters."},
     )
+
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean() or {}
+        self.apply_error_accessibility_attrs()
+        return cleaned_data
+
+
+class TaskEscalationForm(forms.Form):
+    """Validate manual task escalation reason to the Unit Director (FR-064, DR-111)."""
+
+    escalation_reason = forms.CharField(
+        max_length=500,
+        required=True,
+        strip=True,
+        label="Reason for escalating to Unit Director",
+        help_text="Explain why supervisory approval from the Unit Director is required (1–500 characters).",
+        error_messages={
+            "required": "Please enter a reason for escalating this task.",
+            "max_length": "Escalation reason must be at most 500 characters.",
+        },
+        widget=forms.Textarea(
+            attrs={
+                "rows": 3,
+                "maxlength": 500,
+                "placeholder": "e.g., Requires 2-hour power shutdown across adjacent lecture rooms.",
+            }
+        ),
+    )
+
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean() or {}
+        self.apply_error_accessibility_attrs()
+        return cleaned_data

@@ -3,8 +3,8 @@
 {% block title %}Override Priority — Task #{{ task.task_id }} — {{ interface_id }}{% endblock %}
 
 {% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Overview /</a>{% endblock %}
-{% block heading %}Override priority for Task #{{ task.task_id }}{% endblock %}
-{% block subheading %}<p>{{ task.request.request_number }} · Current: Priority {{ task.priority_level }}</p>{% endblock %}
+{% block heading %}Override layered SLA priority for Task #{{ task.task_id }}{% endblock %}
+{% block subheading %}<p>{{ task.request.request_number }} · Current tier: {{ task.priority_level }}</p>{% endblock %}
 {% block actions %}
 <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Back to overview</a>
 {% endblock %}
@@ -13,14 +13,14 @@
 <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 space-y-6 max-w-2xl" aria-labelledby="priority-override-heading">
     <div class="space-y-3">
         <div>
-            <h2 id="priority-override-heading" class="text-lg font-bold text-cpu-ink">Manual priority override</h2>
-            <p class="text-sm text-cpu-muted mt-0.5">Select a priority level from 1 (lowest) to 4 (highest). Every override is logged atomically in the audit trail.</p>
+            <h2 id="priority-override-heading" class="text-lg font-bold text-cpu-ink">Manual layered SLA priority override</h2>
+            <p class="text-sm text-cpu-muted mt-0.5">Select a color-coded SLA priority tier (Red &gt; Orange &gt; Yellow &gt; Blue). Every override is logged atomically in the audit trail.</p>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-st-gray">1 · Low</div>
-            <div class="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 font-semibold text-st-blue">2 · Normal</div>
-            <div class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 font-semibold text-st-amber">3 · High</div>
-            <div class="rounded-xl border border-red-200 bg-red-50 px-3 py-2 font-semibold text-st-red">4 · Critical</div>
+            <div class="rounded-xl border border-red-200 bg-red-50 px-3 py-2 font-semibold text-st-red">Red · 1–2 days</div>
+            <div class="rounded-xl border border-orange-200 bg-orange-50 px-3 py-2 font-semibold text-orange-800">Orange · 3–5 days</div>
+            <div class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 font-semibold text-st-amber">Yellow · 6–10 days</div>
+            <div class="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 font-semibold text-st-blue">Blue · Project</div>
         </div>
     </div>
 
@@ -47,15 +47,15 @@
         {% for field in form %}
         <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
             <div class="flex items-center justify-between gap-2">
-                {{ field.label_tag }}
+                <label for="{{ field.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ field.label }}</label>
                 {% if field.name == "reason" %}
                 <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="reasonLen + ' / 300'" aria-hidden="true"></span>
                 {% endif %}
             </div>
             {{ field }}
-            {% for error in field.errors %}
-            <p class="field-error" role="alert">{{ error }}</p>
-            {% endfor %}
+            {% if field.errors %}
+            <p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ field.errors.0 }}</p>
+            {% endif %}
         </div>
         {% endfor %}
         <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">

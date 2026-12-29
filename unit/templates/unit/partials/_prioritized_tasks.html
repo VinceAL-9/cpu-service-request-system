@@ -11,7 +11,7 @@
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
             <h2 id="task-list-heading" class="text-lg font-bold text-cpu-ink">Prioritized tasks</h2>
-            <p class="text-sm text-cpu-muted mt-0.5">Tasks are grouped by status, then ordered by priority level and planned start date.</p>
+            <p class="text-sm text-cpu-muted mt-0.5">Tasks are grouped by status, then ordered by layered SLA priority (Red &gt; Orange &gt; Yellow &gt; Blue) and target completion.</p>
         </div>
         <span class="inline-flex items-center self-start rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2 shrink-0">{{ tasks|length }} task{{ tasks|length|pluralize }}</span>
     </div>
@@ -125,6 +125,10 @@
                     <div class="flex flex-wrap gap-2">
                         {% if task.status == "Pending" or task.status == "In Progress" %}
                         <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_assign_crew' task.task_id %}">Assign crew</a>
+                        {% endif %}
+                        {% if task.status == "Pending" %}
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_edit' task.task_id %}">Edit task</a>
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-st-amber" href="{% url 'unit:task_escalate' task.task_id %}">Escalate to Director</a>
                         {% endif %}
                         {% if task.status == "Pending" or task.status == "Awaiting Approval" %}
                         <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>

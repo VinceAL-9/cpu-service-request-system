@@ -882,3 +882,427 @@ class DirectorEscalateToVPATC213Tests(TestCase):
         self.sr_triage.refresh_from_db()
         self.assertEqual(self.sr_triage.status, ServiceRequest.Status.SUBMITTED)
         self.assertEqual(self.sr_triage.escalation_level, EscalationLevel.NONE)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class DirectorEscalatedDeclineTC183Tests(TestCase):
+    """TC-183 / FR-048: Unit Director declines escalated FOR APPROVAL request-task with mandatory reason."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Dir#183!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.director = UserAccount.objects.create(
+            login_id="DIR-183",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="SEC-183",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Decline Test",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.secretary,
+            secretary=self.secretary,
+        )
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-183",
+            given_name="Paolo",
+            family_name="Lim",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-18301",
+            source=ServiceRequest.Source.WEB,
+            room_number="304",
+            details="Custom structural partition tear-down in lab 304.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.STRUCTURAL,
+            triage_priority=PriorityLevel.ORANGE,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Requires structural clearance before wall removal.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Remove non-load-bearing wall partition.",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=datetime(2026, 5, 6, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 7, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Requires structural clearance before wall removal.",
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("director:login"),
+            data={"login_id": self.director.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_or_oversized_decline_reason_rejected_with_400(self) -> None:
+        url = reverse("director:escalated_decline", kwargs={"request_id": self.sr.request_id})
+        for bad_reason in ("", "   ", "r" * 501):
+            with self.subTest(reason_len=len(bad_reason)):
+                resp = self.client.post(
+                    url,
+                    data={"decline_reason": bad_reason},
+                    headers={"HX-Request": "true"},
+                    secure=True,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.sr.refresh_from_db()
+                self.task.refresh_from_db()
+                self.assertEqual(self.sr.status, ServiceRequest.Status.FOR_APPROVAL)
+                self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+                self.assertEqual(Notification.objects.count(), 0)
+
+    def test_valid_decline_discards_task_hides_from_unit_preserves_db_and_notifies_secretary(self) -> None:
+        url = reverse("director:escalated_decline", kwargs={"request_id": self.sr.request_id})
+        reason = "Load-bearing beam confirmed in wall; renovation prohibited under building code."
+        resp = self.client.post(
+            url,
+            data={"decline_reason": reason},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.DECLINED)
+        self.assertEqual(self.sr.decline_reason, reason)
+        self.assertEqual(self.sr.escalation_level, EscalationLevel.NONE)
+        self.assertEqual(self.task.status, Task.Status.DISCARDED)
+        self.assertEqual(self.task.escalation_level, EscalationLevel.NONE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.director,
+                request=self.sr,
+                action=AuditLogEntry.Action.DIRECTOR_DECISION,
+                reason=reason,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.secretary,
+                request=self.sr,
+            ).exists()
+        )
+
+        # Hidden from IF-013 Unit Secretary active queue (FR-062, BR-32), but notification visible
+        self.client.logout()
+        self.client.post(
+            reverse("unit:login"),
+            data={"login_id": self.secretary.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        unit_dash = self.client.get(reverse("unit:dashboard"), secure=True)
+        self.assertEqual(unit_dash.status_code, 200)
+        self.assertEqual(unit_dash.context["request_count"], 0)
+        self.assertEqual(len(unit_dash.context["tasks"]), 0)
+
+        # Still preserved in DB and visible to Requester (NFR-016)
+        self.client.logout()
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        req_dash = self.client.get(reverse("requester:dashboard"), secure=True).content.decode("utf-8")
+        self.assertIn("SR-2026-18301", req_dash)
+        self.assertIn("Declined", req_dash)
+
+    def test_vpa_escalated_item_blocked_for_director_and_audit_failure_rolls_back(self) -> None:
+        url = reverse("director:escalated_decline", kwargs={"request_id": self.sr.request_id})
+        with patch("core.approvals.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
+            fail = self.client.post(url, data={"decline_reason": "Valid reason"}, secure=True)
+        self.assertEqual(fail.status_code, 500)
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.FOR_APPROVAL)
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+
+        # Once escalated to VPA, Unit Director gets 409
+        self.sr.escalation_level = EscalationLevel.VPA
+        self.sr.save(update_fields=["escalation_level"])
+        conflict = self.client.post(url, data={"decline_reason": "Try decline VPA item"}, secure=True)
+        self.assertEqual(conflict.status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class DirectorEscalatedApproveTC185Tests(TestCase):
+    """TC-185 / FR-050: Unit Director approves escalated FOR APPROVAL request-task."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Dir#185!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.director = UserAccount.objects.create(
+            login_id="DIR-185",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.secretary = UserAccount.objects.create(
+            login_id="SEC-185",
+            given_name="Lorna",
+            family_name="Cruz",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Approve Test",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.secretary,
+            secretary=self.secretary,
+        )
+        self.secretary.unit = self.unit
+        self.secretary.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="University Library")
+        self.building = Building.objects.create(name="Henry Luce III Library")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-185",
+            given_name="Ana",
+            family_name="Gomez",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-18501",
+            source=ServiceRequest.Source.WEB,
+            room_number="201",
+            details="Main reading hall breaker upgrade during exam week.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.ELECTRICAL,
+            triage_priority=PriorityLevel.RED,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Requires 2-hour reading hall power outage approval.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace 100A molded case circuit breaker.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 8, 6, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 8, 8, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Requires 2-hour reading hall power outage approval.",
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("director:login"),
+            data={"login_id": self.director.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_db_failure_rolls_back_and_displays_exact_approval_not_saved_message(self) -> None:
+        url = reverse("director:escalated_approve", kwargs={"request_id": self.sr.request_id})
+        with patch("core.approvals.AuditLogEntry.objects.create", side_effect=DatabaseError("db write fail")):
+            resp = self.client.post(url, headers={"HX-Request": "true"}, secure=True)
+        self.assertEqual(resp.status_code, 500)
+        self.assertIn("Approval not saved. Try again.", resp.content.decode("utf-8"))
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.FOR_APPROVAL)
+        self.assertEqual(self.task.status, Task.Status.AWAITING_APPROVAL)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_valid_approve_releases_task_to_pending_audits_and_notifies_secretary(self) -> None:
+        url = reverse("director:escalated_approve", kwargs={"request_id": self.sr.request_id})
+        resp = self.client.post(url, secure=True)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], reverse("director:approvals"))
+        self.sr.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.sr.status, ServiceRequest.Status.PROCESSED)
+        self.assertEqual(self.sr.escalation_level, EscalationLevel.NONE)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+        self.assertEqual(self.task.escalation_level, EscalationLevel.NONE)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.director,
+                request=self.sr,
+                action=AuditLogEntry.Action.DIRECTOR_DECISION,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.secretary,
+                request=self.sr,
+            ).exists()
+        )
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class DirectorApprovalsScreenTC187Tests(TestCase):
+    """TC-187 / FR-052: Shared IF-011 Approvals screen on Unit Director portal (zero PII on escalated tasks)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Dir#187!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.director = UserAccount.objects.create(
+            login_id="DIR-187",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup = UserAccount.objects.create(
+            login_id="SUP-187",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Approvals Screen Unit",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.sup,
+        )
+        self.sup.unit = self.unit
+        self.sup.save(update_fields=["unit"])
+        self.office = Office.objects.create(name="Registrar Office")
+        self.building = Building.objects.create(name="Weston Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-PII-187",
+            given_name="SecretRequester",
+            family_name="PrivateName",
+            affiliation="SecretAffiliation187",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("director:login"),
+            data={"login_id": self.director.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_state_and_populated_approvals_screen_without_legacy_sections_or_pii(self) -> None:
+        # 1) Empty state renders cleanly
+        empty_resp = self.client.get(reverse("director:approvals"), secure=True)
+        self.assertEqual(empty_resp.status_code, 200)
+        empty_html = empty_resp.content.decode("utf-8")
+        self.assertIn("No escalated requests awaiting approval", empty_html)
+        self.assertIn("No pending requester registrations", empty_html)
+        self.assertNotIn("Over-budget", empty_html)
+        self.assertNotIn("Overtime", empty_html)
+
+        # 2) Populate Director-level escalation, VPA-level escalation, and pending requester
+        sr_dir = ServiceRequest.objects.create(
+            request_number="SR-2026-18701",
+            source=ServiceRequest.Source.WEB,
+            room_number="108",
+            details="Air-handling duct modification.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_category=ServiceRequest.Category.MECHANICAL,
+            triage_priority=PriorityLevel.RED,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Ceiling opening affects adjacent lecture room schedule.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        Task.objects.create(
+            description="Modify supply duct branch above Room 108.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 11, 8, 30, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 16, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.AWAITING_APPROVAL,
+            escalation_level=EscalationLevel.DIRECTOR,
+            escalation_reason="Ceiling opening affects adjacent lecture room schedule.",
+            request=sr_dir,
+        )
+        ServiceRequest.objects.create(
+            request_number="SR-2026-18799",
+            source=ServiceRequest.Source.WEB,
+            room_number="210",
+            details="Already escalated to VPA.",
+            status=ServiceRequest.Status.FOR_APPROVAL,
+            triage_priority=PriorityLevel.BLUE,
+            escalation_level=EscalationLevel.VPA,
+            escalation_reason="VPA-only escalation.",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        UserAccount.objects.create(
+            login_id="PEND-187",
+            given_name="PendingApplicant",
+            family_name="FacultyMember",
+            passcode_hash=hash_passcode(self.passcode),
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.PENDING,
+            is_active=True,
+            office=self.office,
+        )
+
+        pop_resp = self.client.get(reverse("director:approvals"), secure=True)
+        self.assertEqual(pop_resp.status_code, 200)
+        html = pop_resp.content.decode("utf-8")
+        self.assertIn("SR-2026-18701", html)
+        self.assertNotIn("SR-2026-18799", html)
+        self.assertIn("Ceiling opening affects adjacent lecture room schedule.", html)
+        self.assertIn("Red · 1–2 days", html)
+        self.assertIn("UTC+08:00", html)
+        self.assertIn("PendingApplicant FacultyMember", html)
+        # Zero requester PII leak on escalated task row (NFR-016)
+        self.assertNotIn("SecretRequester", html)
+        self.assertNotIn("PrivateName", html)
+        self.assertNotIn("REQ-PII-187", html)
+        self.assertNotIn("SecretAffiliation187", html)

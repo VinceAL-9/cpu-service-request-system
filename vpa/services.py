@@ -10,15 +10,24 @@ from django.utils import timezone
 
 from core.approvals import (
     APPROVAL_NOT_SAVED_MESSAGE,
+    DECLINE_NOT_SAVED_MESSAGE,
+    DECLINE_REASON_MAX_LENGTH,
+    DECLINE_REASON_REQUIRED_MESSAGE,
+    DECLINE_REASON_TOO_LONG_MESSAGE,
     REJECTION_NOT_SAVED_MESSAGE,
     REJECTION_REASON_MAX_LENGTH,
     REJECTION_REASON_REQUIRED_MESSAGE,
     REJECTION_REASON_TOO_LONG_MESSAGE,
+    EscalatedRequestError,
     RequesterApprovalError,
     RequesterRejectionError,
+    TaskPriorityOverrideError,
+    approve_escalated_request as shared_approve_escalated_request,
     approve_pending_requester,
+    decline_escalated_request as shared_decline_escalated_request,
     list_escalated_requests_for_level,
     list_pending_requester_registrations,
+    override_open_task_priority,
     reject_pending_requester,
 )
 from core.auth import (
@@ -51,10 +60,6 @@ UNIT_REQUEST_FORM_DETAILS_MAX_LENGTH = 2000
 
 UNIT_ALREADY_EXISTS_MESSAGE = "Unit Already Exists"
 INVALID_VALUES_MESSAGE = "Invalid Values"
-DECLINE_REASON_MAX_LENGTH = 500
-DECLINE_REASON_REQUIRED_MESSAGE = "Please enter a decline reason."
-DECLINE_REASON_TOO_LONG_MESSAGE = "Decline reason must be at most 500 characters."
-DECLINE_NOT_SAVED_MESSAGE = "Decline not saved. Try again."
 
 OVERRIDE_REASON_MAX_LENGTH = 500
 OVERRIDE_REASON_REQUIRED_MESSAGE = "Please enter an override reason."
@@ -67,15 +72,6 @@ VPAAuthResult = AuthResult
 
 class UnitRegistrationError(Exception):
     """Domain validation error raised when unit management fails (FR-049)."""
-
-    def __init__(self, error_code: str, message: str) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
-
-
-class EscalatedRequestError(Exception):
-    """Domain or persistence error raised when approving/declining an escalated request fails (FR-048, FR-050)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -507,46 +503,10 @@ def approve_escalated_request(
     vpa_user: UserAccount,
     request_id: int,
 ) -> tuple[ServiceRequest, Task | None]:
-    """Approve an escalated FOR APPROVAL request-task on behalf of the VPA (FR-050)."""
+    """Approve an escalated FOR APPROVAL request-task on behalf of the VPA via shared IF-011 service (FR-050)."""
     if vpa_user.role != UserAccount.Role.VPA:
         raise EscalatedRequestError("invalid_actor", "Only VPA accounts may approve escalated requests.")
-
-    try:
-        with transaction.atomic():
-            service_request = ServiceRequest.objects.select_for_update().filter(request_id=request_id).first()
-            if service_request is None:
-                raise EscalatedRequestError("not_found", "Service request not found.")
-            if service_request.status != ServiceRequest.Status.FOR_APPROVAL:
-                raise EscalatedRequestError("invalid_state", "Only FOR APPROVAL requests can be approved.")
-            task = Task.objects.select_for_update().filter(request_id=service_request.request_id).first()
-            service_request.status = ServiceRequest.Status.PROCESSED
-            service_request.escalation_level = EscalationLevel.NONE
-            service_request.save(update_fields=["status", "escalation_level"])
-            if task is not None and task.status == Task.Status.AWAITING_APPROVAL:
-                task.status = Task.Status.PENDING
-                task.escalation_level = EscalationLevel.NONE
-                task.save(update_fields=["status", "escalation_level"])
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.VPA_DECISION,
-                old_value=ServiceRequest.Status.FOR_APPROVAL,
-                new_value=ServiceRequest.Status.PROCESSED,
-                reason=f"VPA approved escalated request {service_request.request_number}"[:300],
-                user=vpa_user,
-                request=service_request,
-            )
-            recipient = _get_unit_recipient(service_request)
-            if recipient is not None:
-                Notification.objects.create(
-                    message=f"{service_request.request_number} approved by VPA and released to Pending."[:200],
-                    user=recipient,
-                    request=service_request,
-                )
-    except EscalatedRequestError:
-        raise
-    except DatabaseError as exc:
-        logger.exception("Failed to approve escalated request", extra={"request_id": request_id})
-        raise EscalatedRequestError("save_failed", APPROVAL_NOT_SAVED_MESSAGE) from exc
-    return service_request, task
+    return shared_approve_escalated_request(actor=vpa_user, request_id=request_id)
 
 
 def decline_escalated_request(
@@ -555,53 +515,32 @@ def decline_escalated_request(
     request_id: int,
     decline_reason: str,
 ) -> tuple[ServiceRequest, Task | None]:
-    """Decline an escalated FOR APPROVAL request-task with mandatory reason (FR-048)."""
+    """Decline an escalated FOR APPROVAL request-task with mandatory reason via shared IF-011 service (FR-048)."""
     if vpa_user.role != UserAccount.Role.VPA:
         raise EscalatedRequestError("invalid_actor", "Only VPA accounts may decline escalated requests.")
+    return shared_decline_escalated_request(
+        actor=vpa_user,
+        request_id=request_id,
+        decline_reason=decline_reason,
+    )
 
-    normalized_reason = (decline_reason or "").strip()
-    if not normalized_reason:
-        raise EscalatedRequestError("reason_required", DECLINE_REASON_REQUIRED_MESSAGE)
-    if len(normalized_reason) > DECLINE_REASON_MAX_LENGTH:
-        raise EscalatedRequestError("reason_too_long", DECLINE_REASON_TOO_LONG_MESSAGE)
 
-    try:
-        with transaction.atomic():
-            service_request = ServiceRequest.objects.select_for_update().filter(request_id=request_id).first()
-            if service_request is None:
-                raise EscalatedRequestError("not_found", "Service request not found.")
-            if service_request.status != ServiceRequest.Status.FOR_APPROVAL:
-                raise EscalatedRequestError("invalid_state", "Only FOR APPROVAL requests can be declined.")
-            task = Task.objects.select_for_update().filter(request_id=service_request.request_id).first()
-            service_request.status = ServiceRequest.Status.DECLINED
-            service_request.decline_reason = normalized_reason
-            service_request.escalation_level = EscalationLevel.NONE
-            service_request.save(update_fields=["status", "decline_reason", "escalation_level"])
-            if task is not None and task.status == Task.Status.AWAITING_APPROVAL:
-                task.status = Task.Status.DISCARDED
-                task.escalation_level = EscalationLevel.NONE
-                task.save(update_fields=["status", "escalation_level"])
-            AuditLogEntry.objects.create(
-                action=AuditLogEntry.Action.VPA_DECISION,
-                old_value=ServiceRequest.Status.FOR_APPROVAL,
-                new_value=ServiceRequest.Status.DECLINED,
-                reason=normalized_reason[:300],
-                user=vpa_user,
-                request=service_request,
-            )
-            recipient = _get_unit_recipient(service_request)
-            if recipient is not None:
-                Notification.objects.create(
-                    message=f"{service_request.request_number} declined by VPA: {normalized_reason}"[:200],
-                    user=recipient,
-                    request=service_request,
-                )
-    except EscalatedRequestError:
-        raise
-    except DatabaseError as exc:
-        logger.exception("Failed to decline escalated request", extra={"request_id": request_id})
-        raise EscalatedRequestError("save_failed", DECLINE_NOT_SAVED_MESSAGE) from exc
-    return service_request, task
+def vpa_override_task_priority(
+    *,
+    vpa_user: UserAccount,
+    task_id: int,
+    priority_level: str,
+    reason: str = "",
+) -> Task:
+    """Override an open task's layered SLA priority as VPA with atomic audit logging (FR-074)."""
+    if vpa_user.role != UserAccount.Role.VPA:
+        raise TaskPriorityOverrideError("invalid_actor", "Only VPA accounts may override task priority.")
+    return override_open_task_priority(
+        actor=vpa_user,
+        task_id=task_id,
+        priority_level=priority_level,
+        reason=reason,
+    )
 
 
 def _resolve_unit_recipient_by_id(unit_id: int | None) -> UserAccount | None:

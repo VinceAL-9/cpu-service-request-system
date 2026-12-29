@@ -8,12 +8,22 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.approvals import (
+    APPROVAL_NOT_SAVED_MESSAGE,
+    DECLINE_NOT_SAVED_MESSAGE,
+    DECLINE_REASON_MAX_LENGTH,
+    DECLINE_REASON_REQUIRED_MESSAGE,
+    DECLINE_REASON_TOO_LONG_MESSAGE,
+    EscalatedRequestError,
     RequesterApprovalError,
     RequesterRejectionError,
+    TaskPriorityOverrideError,
+    approve_escalated_request,
     approve_pending_requester,
+    decline_escalated_request,
     list_escalated_requests_for_level,
     list_pending_requester_registrations,
     notify_active_vpas,
+    override_open_task_priority,
     reject_pending_requester,
 )
 from core.auth import AuthResult, authenticate_account_with_cooldown
@@ -74,18 +84,28 @@ class TriageRoutingError(Exception):
 
 
 __all__ = [
+    "APPROVAL_NOT_SAVED_MESSAGE",
+    "DECLINE_NOT_SAVED_MESSAGE",
+    "DECLINE_REASON_MAX_LENGTH",
+    "DECLINE_REASON_REQUIRED_MESSAGE",
+    "DECLINE_REASON_TOO_LONG_MESSAGE",
     "DirectorEscalationError",
     "ESCALATION_NOTE_MAX_LENGTH",
     "ESCALATION_NOTE_REQUIRED_MESSAGE",
     "ESCALATION_NOTE_TOO_LONG_MESSAGE",
     "ESCALATION_NOT_SAVED_MESSAGE",
+    "EscalatedRequestError",
     "MISSING_IN_CHARGE_MESSAGE",
     "RequesterApprovalError",
     "RequesterRejectionError",
     "TRIAGE_NOT_SAVED_MESSAGE",
+    "TaskPriorityOverrideError",
     "TriageRoutingError",
     "authenticate_director",
+    "director_approve_escalated",
     "director_approve_requester",
+    "director_decline_escalated",
+    "director_override_task_priority",
     "director_reject_requester",
     "escalate_to_vpa",
     "list_director_escalated_approvals",
@@ -137,6 +157,50 @@ def director_reject_requester(
 ) -> UserAccount:
     """Reject a PENDING requester registration via shared IF-011 service (FR-054)."""
     return reject_pending_requester(actor=actor, user_id=user_id, rejection_reason=rejection_reason)
+
+
+def director_approve_escalated(
+    *,
+    actor: UserAccount,
+    request_id: int,
+) -> tuple[ServiceRequest, Task | None]:
+    """Approve a Director-escalated FOR APPROVAL request-task via shared IF-011 service (FR-050)."""
+    return approve_escalated_request(actor=actor, request_id=request_id)
+
+
+def director_decline_escalated(
+    *,
+    actor: UserAccount,
+    request_id: int,
+    decline_reason: str,
+) -> tuple[ServiceRequest, Task | None]:
+    """Decline a Director-escalated FOR APPROVAL request-task with mandatory reason via shared IF-011 service (FR-048)."""
+    return decline_escalated_request(
+        actor=actor,
+        request_id=request_id,
+        decline_reason=decline_reason,
+    )
+
+
+def director_override_task_priority(
+    *,
+    actor: UserAccount,
+    task_id: int,
+    priority_level: str,
+    reason: str = "",
+) -> Task:
+    """Override an open task's layered SLA priority as Unit Director (or VPA) with atomic audit logging (FR-074)."""
+    if actor.role not in _TRIAGE_ROLES:
+        raise TaskPriorityOverrideError(
+            "invalid_actor",
+            "Only Unit Director or VPA accounts may override task priority from IF-011.",
+        )
+    return override_open_task_priority(
+        actor=actor,
+        task_id=task_id,
+        priority_level=priority_level,
+        reason=reason,
+    )
 
 
 def list_incoming_triage_requests() -> QuerySet[ServiceRequest]:

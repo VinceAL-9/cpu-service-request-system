@@ -46,6 +46,12 @@ class DirectorEscalateToVPAForm(forms.Form):
     escalation_note = forms.CharField(required=False, strip=True)
 
 
+class EscalatedDeclineForm(forms.Form):
+    """Validate Unit Director decline reason for escalated request-tasks (FR-048, DR-031)."""
+
+    decline_reason = forms.CharField(required=False, strip=True)
+
+
 class Phase3TriageForm(forms.Form):
     """Validate Unit Director Phase 3 triage, classification, SLA priority, and unit routing (FR-076, FR-077, NFR-015)."""
 

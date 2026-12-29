@@ -18,6 +18,16 @@ urlpatterns = [
     path("other-units/", views.director_other_units_view, name="other_units"),
     path("approvals/", views.director_approvals_view, name="approvals"),
     path(
+        "requests/<int:request_id>/approve/",
+        views.director_escalated_approve_view,
+        name="escalated_approve",
+    ),
+    path(
+        "requests/<int:request_id>/decline/",
+        views.director_escalated_decline_view,
+        name="escalated_decline",
+    ),
+    path(
         "requests/<int:request_id>/escalate/",
         views.director_escalate_to_vpa_view,
         name="escalate_to_vpa",

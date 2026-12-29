@@ -165,6 +165,9 @@ def _render_vpa_approvals(
     *,
     user: UserAccount,
     error_message: str = "",
+    decline_error_request_id: int | None = None,
+    decline_reason_value: str = "",
+    escalated_error_message: str = "",
     status: int = 200,
 ) -> HttpResponse:
     escalated_requests = list(list_vpa_escalated_approvals())
@@ -180,6 +183,53 @@ def _render_vpa_approvals(
             "total_pending_approvals": len(escalated_requests) + len(pending_requesters),
             "tally_mode": "approvals",
             "error_message": error_message,
+            "decline_error_request_id": decline_error_request_id,
+            "decline_reason_value": decline_reason_value,
+            "escalated_error_message": escalated_error_message,
+        },
+        status=status,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+def _render_vpa_escalated_tasks_partial(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    escalated_section_error: str = "",
+    escalated_error_message: str = "",
+    decline_error_request_id: int | None = None,
+    decline_reason_value: str = "",
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
+    status: int = 200,
+) -> HttpResponse:
+    escalated_requests = list(list_vpa_escalated_approvals())
+    pending_requesters = list(list_pending_requesters())
+    surface = (request.POST.get("surface") or "approvals").strip()
+    response = render(
+        request,
+        "core/partials/_escalated_tasks_section.html",
+        {
+            "interface_id": "IF-011",
+            "user_account": user,
+            "units": list(list_registered_units()),
+            "escalated_requests": escalated_requests,
+            "pending_requesters": pending_requesters,
+            "pending_approvals_count": len(escalated_requests),
+            "total_pending_approvals": len(escalated_requests) + len(pending_requesters),
+            "tally_mode": surface,
+            "escalated_approve_url_name": "vpa:escalated_approve",
+            "escalated_decline_url_name": "vpa:escalated_decline",
+            "include_vpa_tally": True,
+            "oob_tally": True,
+            "escalated_section_error": escalated_section_error,
+            "escalated_error_message": escalated_error_message,
+            "decline_error_request_id": decline_error_request_id,
+            "decline_reason_value": decline_reason_value,
+            "oob_toast_message": oob_toast_message,
+            "oob_toast_level": oob_toast_level,
         },
         status=status,
     )
@@ -197,6 +247,7 @@ def vpa_approvals_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def escalated_approve_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-011 / FR-050: Approve a VPA-escalated FOR APPROVAL request-task."""
@@ -204,19 +255,42 @@ def escalated_approve_view(request: HttpRequest, request_id: int) -> HttpRespons
     try:
         service_request, _ = approve_escalated_request(vpa_user=vpa_user, request_id=request_id)
     except EscalatedRequestError as exc:
-        status_code = {"invalid_actor": 403, "not_found": 404, "invalid_state": 409}.get(exc.error_code, 500)
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
+        status_code = {"invalid_actor": 403, "invalid_state": 409}.get(exc.error_code, 500)
+        if is_htmx(request):
+            return _render_vpa_escalated_tasks_partial(
+                request,
+                user=vpa_user,
+                escalated_section_error=exc.message,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
         return _render_vpa_approvals(request, user=vpa_user, error_message=exc.message, status=status_code)
-    messages.success(request, f"{service_request.request_number} approved.")
+
+    success_msg = f"{service_request.request_number} approved and released to Pending."
+    if is_htmx(request):
+        return _render_vpa_escalated_tasks_partial(
+            request,
+            user=vpa_user,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.VPA)
 def escalated_decline_view(request: HttpRequest, request_id: int) -> HttpResponse:
     """IF-011 / FR-048: Decline a VPA-escalated FOR APPROVAL request-task."""
     vpa_user: UserAccount = request.user_account  # type: ignore[attr-defined]
     form = EscalatedDeclineForm(request.POST)
     form.is_valid()
+    raw_reason = request.POST.get("decline_reason", "")
     try:
         service_request, _ = decline_escalated_request(
             vpa_user=vpa_user,
@@ -224,15 +298,46 @@ def escalated_decline_view(request: HttpRequest, request_id: int) -> HttpRespons
             decline_reason=form.cleaned_data.get("decline_reason", ""),
         )
     except EscalatedRequestError as exc:
+        if exc.error_code == "not_found":
+            return plain_text_response(exc.message, status=404, never_cache=True)
         status_code = {
             "reason_required": 400,
             "reason_too_long": 400,
             "invalid_actor": 403,
-            "not_found": 404,
             "invalid_state": 409,
         }.get(exc.error_code, 500)
-        return _render_vpa_approvals(request, user=vpa_user, error_message=exc.message, status=status_code)
-    messages.success(request, f"{service_request.request_number} declined.")
+        if is_htmx(request):
+            return _render_vpa_escalated_tasks_partial(
+                request,
+                user=vpa_user,
+                escalated_section_error=exc.message,
+                escalated_error_message=exc.message,
+                decline_error_request_id=request_id,
+                decline_reason_value=raw_reason,
+                oob_toast_message=exc.message,
+                oob_toast_level="error",
+                status=status_code,
+            )
+        return _render_vpa_approvals(
+            request,
+            user=vpa_user,
+            error_message=exc.message,
+            decline_error_request_id=request_id,
+            decline_reason_value=raw_reason,
+            escalated_error_message=exc.message,
+            status=status_code,
+        )
+
+    success_msg = f"{service_request.request_number} declined."
+    if is_htmx(request):
+        return _render_vpa_escalated_tasks_partial(
+            request,
+            user=vpa_user,
+            oob_toast_message=success_msg,
+            oob_toast_level="warning",
+            status=200,
+        )
+    messages.success(request, success_msg)
     return redirect("vpa:approvals")
 
 

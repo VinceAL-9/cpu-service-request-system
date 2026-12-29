@@ -1,0 +1,70 @@
+{% extends "unit/base.html" %}
+{% load ui %}
+
+{% block title %}Escalate Task #{{ task.task_id }} — IF-013{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Dashboard /</a>{% endblock %}
+{% block heading %}Escalate task #{{ task.task_id }} to Unit Director{% endblock %}
+{% block subheading %}<p>{{ task.request.request_number }} · Request supervisory approval from the Unit Director before work starts.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        method="post"
+        novalidate
+        aria-label="Escalate task to Unit Director"
+        x-data="{
+            reasonLen: 0,
+            submitting: false,
+            init() {
+                this.reasonLen = (this.$el.querySelector('[name=escalation_reason]')?.value || '').length;
+            }
+        }"
+        @input="reasonLen = ($el.querySelector('[name=escalation_reason]')?.value || '').length"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
+        {% csrf_token %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            <div class="flex items-center justify-between gap-2">
+                <label for="{{ field.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ field.label }}</label>
+                <span class="text-xs font-semibold text-cpu-muted tabular-nums" x-text="reasonLen + ' / 500'" aria-hidden="true"></span>
+            </div>
+            {{ field }}
+            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="text-xs text-cpu-muted">{{ field.help_text }}</p>{% endif %}
+            {% if field.errors %}<p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ field.errors.0 }}</p>{% endif %}
+        </div>
+        {% endfor %}
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                Send to Unit Director
+            </button>
+        </div>
+    </form>
+
+    <aside class="lg:col-span-4">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+                <h2 class="text-base font-bold text-cpu-ink">Task #{{ task.task_id }}</h2>
+                {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+            </div>
+            <p class="text-xs text-cpu-muted">Request: {{ task.request.request_number }} · Status: {{ task.status }}</p>
+            <p class="text-xs text-cpu-muted">Planned start: {{ task.planned_start|manila_dt }}</p>
+            <p class="text-xs text-cpu-muted">Planned end: {{ task.planned_end|manila_dt }}</p>
+            <p class="text-sm text-cpu-ink pt-2 border-t border-cpu-ink/10">{{ task.description }}</p>
+        </section>
+    </aside>
+</div>
+{% endblock %}

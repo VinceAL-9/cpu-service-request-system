@@ -17,10 +17,13 @@ from core.auth import (
 )
 from core.models import Notification, UserAccount
 from core.responses import is_htmx, plain_text_response
+from core.templatetags.ui import manila_input
 from unit.forms import (
     PhoneEmergencyRequestForm,
     TaskConversionForm,
     TaskCrewAssignmentForm,
+    TaskEditForm,
+    TaskEscalationForm,
     TaskFinishForm,
     TaskPriorityOverrideForm,
     TaskRescheduleForm,
@@ -30,6 +33,8 @@ from unit.forms import (
 from unit.services import (
     CrewAssignmentError,
     PhoneRequestEncodingError,
+    TaskEditError,
+    TaskEscalationError,
     TaskFinishError,
     TaskPriorityOverrideError,
     TaskRecordingError,
@@ -40,7 +45,9 @@ from unit.services import (
     UnitTaskAccessError,
     UnitTaskNotFoundError,
     assign_available_crew_to_task,
+    edit_pending_task,
     encode_phone_emergency_request,
+    escalate_task_to_director,
     get_assigned_unit,
     get_unit_service_request,
     get_unit_task,
@@ -229,7 +236,11 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
         for field_name, msg in exc.field_errors.items():
             form.add_error(field_name if field_name in form.fields else None, msg)
         form.apply_error_accessibility_attrs()
-        status_code = 409 if exc.error_code in ("already_converted", "invalid_state") else 400
+        status_code = {
+            "already_converted": 409,
+            "invalid_state": 409,
+            "save_failed": 500,
+        }.get(exc.error_code, 400)
         response = render(
             request,
             "unit/task_convert.html",
@@ -240,6 +251,204 @@ def task_conversion_view(request: HttpRequest, request_id: int) -> HttpResponse:
         return response
 
     messages.success(request, f"Task #{task.task_id} created in Pending status.")
+    return redirect("unit:dashboard")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_edit_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-013 / FR-086: Edit a Pending task's description, layered priority, and planned dates in place (1:1)."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(user=user, path=request.path, method=request.method or "GET")
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    initial_data = {
+        "description": task.description,
+        "priority_level": task.priority_level,
+        "planned_start": manila_input(task.planned_start),
+        "planned_end": manila_input(task.planned_end),
+    }
+
+    if request.method == "GET":
+        is_pending = task.status == task.Status.PENDING
+        response = render(
+            request,
+            "unit/task_edit.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": TaskEditForm(initial=initial_data),
+                "error_message": "" if is_pending else "Only Pending tasks can be edited.",
+            },
+            status=200 if is_pending else 409,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    if task.status != task.Status.PENDING:
+        response = render(
+            request,
+            "unit/task_edit.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": TaskEditForm(request.POST),
+                "error_message": "Only Pending tasks can be edited.",
+            },
+            status=409,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = TaskEditForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please correct the highlighted fields.",
+        )
+        response = render(
+            request,
+            "unit/task_edit.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": first_err,
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated_task = edit_pending_task(
+            actor=user,
+            task=task,
+            description=form.cleaned_data["description"],
+            priority_level=form.cleaned_data["priority_level"],
+            planned_start=form.cleaned_data["planned_start"],
+            planned_end=form.cleaned_data["planned_end"],
+        )
+    except TaskEditError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = {"invalid_state": 409, "save_failed": 500}.get(exc.error_code, 400)
+        response = render(
+            request,
+            "unit/task_edit.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Task #{updated_task.task_id} updated.")
+    return redirect("unit:dashboard")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_escalate_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-013 / FR-064: Manually escalate a converted Pending task to the Unit Director."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(user=user, path=request.path, method=request.method or "GET")
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    if request.method == "GET":
+        response = render(
+            request,
+            "unit/task_escalate.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": TaskEscalationForm(),
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = TaskEscalationForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please enter a reason for escalating this task.",
+        )
+        response = render(
+            request,
+            "unit/task_escalate.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "error_message": first_err,
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        escalated_task = escalate_task_to_director(
+            actor=user,
+            task=task,
+            escalation_reason=form.cleaned_data["escalation_reason"],
+        )
+    except TaskEscalationError as exc:
+        if exc.error_code in ("reason_required", "reason_too_long"):
+            form.add_error("escalation_reason", exc.message)
+            form.apply_error_accessibility_attrs()
+        status_code = {
+            "reason_required": 400,
+            "reason_too_long": 400,
+            "invalid_state": 409,
+            "forward_failed": 500,
+            "save_failed": 500,
+        }.get(exc.error_code, 500)
+        response = render(
+            request,
+            "unit/task_escalate.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": exc.task or task,
+                "form": form,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(
+        request,
+        f"Task #{escalated_task.task_id} escalated to Unit Director for approval.",
+    )
     return redirect("unit:dashboard")
 
 
@@ -257,14 +466,24 @@ def task_reschedule_view(request: HttpRequest, task_id: int) -> HttpResponse:
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
 
     if request.method == "GET":
-        form = TaskRescheduleForm(initial={"planned_start": task.planned_start, "planned_end": task.planned_end})
+        form = TaskRescheduleForm(
+            initial={
+                "planned_start": manila_input(task.planned_start),
+                "planned_end": manila_input(task.planned_end),
+            }
+        )
         response = render(request, "unit/task_reschedule.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": ""}, status=200)
         add_never_cache_headers(response)
         return response
 
     form = TaskRescheduleForm(request.POST)
     if not form.is_valid():
-        response = render(request, "unit/task_reschedule.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": "Please correct the highlighted fields."}, status=400)
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please correct the highlighted fields.",
+        )
+        response = render(request, "unit/task_reschedule.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": first_err}, status=400)
         add_never_cache_headers(response)
         return response
 
@@ -277,7 +496,10 @@ def task_reschedule_view(request: HttpRequest, task_id: int) -> HttpResponse:
             reason=form.cleaned_data["reason"],
         )
     except TaskRescheduleError as exc:
-        status_code = 409 if exc.error_code == "invalid_state" else 400
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = {"invalid_state": 409, "save_failed": 500}.get(exc.error_code, 400)
         response = render(request, "unit/task_reschedule.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": exc.message}, status=status_code)
         add_never_cache_headers(response)
         return response
@@ -307,7 +529,8 @@ def task_priority_override_view(request: HttpRequest, task_id: int) -> HttpRespo
 
     form = TaskPriorityOverrideForm(request.POST)
     if not form.is_valid():
-        response = render(request, "unit/task_priority_override.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": "Please select a valid priority level."}, status=400)
+        form.apply_error_accessibility_attrs()
+        response = render(request, "unit/task_priority_override.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": "Please select a valid layered priority level."}, status=400)
         add_never_cache_headers(response)
         return response
 
@@ -319,7 +542,10 @@ def task_priority_override_view(request: HttpRequest, task_id: int) -> HttpRespo
             reason=form.cleaned_data.get("reason", ""),
         )
     except TaskPriorityOverrideError as exc:
-        status_code = 409 if exc.error_code == "invalid_state" else 400
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = {"invalid_state": 409, "save_failed": 500}.get(exc.error_code, 400)
         response = render(request, "unit/task_priority_override.html", {"interface_id": "IF-013", "user_account": user, "task": task, "form": form, "error_message": exc.message}, status=status_code)
         add_never_cache_headers(response)
         return response
