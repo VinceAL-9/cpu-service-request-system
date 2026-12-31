@@ -1,5 +1,7 @@
 """Forms for Unit staff authentication, task conversion, escalation, scheduling, and execution (IF-013, SRS v3.1)."""
 
+from decimal import Decimal
+
 from django import forms
 
 from core.models import Building, Office, PriorityLevel, ServiceRequest, UserAccount
@@ -161,6 +163,65 @@ class TaskFinishForm(forms.Form):
         label="Actual finish (UTC+08:00)",
         widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
     )
+
+
+class TaskPhase4TrackingForm(forms.Form):
+    """Validate Phase 4 actualStart, actualFinish, actualDurationDays, and delayDays updates (FR-081, DR-100, DR-101)."""
+
+    actual_start = forms.DateTimeField(
+        required=False,
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"],
+        label="Actual start (UTC+08:00)",
+        help_text="Philippine Standard Time (Asia/Manila).",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+    )
+    actual_finish = forms.DateTimeField(
+        required=False,
+        input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"],
+        label="Actual finish (UTC+08:00)",
+        help_text="Must be on or after the actual start date and time.",
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}, format="%Y-%m-%dT%H:%M"),
+    )
+    actual_duration_days = forms.DecimalField(
+        required=False,
+        min_value=Decimal("0.00"),
+        max_digits=7,
+        decimal_places=2,
+        label="Actual duration in days (optional — leave blank to auto-calculate)",
+        help_text="Calculated automatically as (actualFinish - actualStart) in days when left blank.",
+    )
+    delay_days = forms.IntegerField(
+        required=False,
+        min_value=0,
+        label="Delay in days (optional — leave blank to auto-calculate)",
+        help_text="Calculated automatically as max(0, actualFinish - targetCompletion) when left blank.",
+    )
+    reason = forms.CharField(
+        max_length=300,
+        required=False,
+        strip=True,
+        label="Confirmation / adjustment note (optional)",
+        widget=forms.Textarea(attrs={"rows": 2, "maxlength": 300}),
+    )
+
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark widgets with aria-invalid and aria-describedby when field errors exist (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean() or {}
+        actual_start = cleaned_data.get("actual_start")
+        actual_finish = cleaned_data.get("actual_finish")
+        if actual_start and actual_finish and actual_finish < actual_start:
+            self.add_error(
+                "actual_finish",
+                "Finish date and time cannot be before the start date and time.",
+            )
+        self.apply_error_accessibility_attrs()
+        return cleaned_data
 
 
 class PhoneEmergencyRequestForm(forms.Form):

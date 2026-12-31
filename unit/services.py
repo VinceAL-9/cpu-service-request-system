@@ -147,6 +147,16 @@ class TaskStartError(Exception):
         self.message = message
 
 
+class TaskTrackingUpdateError(Exception):
+    """Raised when updating or confirming Phase 4 execution tracking fields fails (FR-081)."""
+
+    def __init__(self, error_code: str, message: str, *, field_errors: dict[str, str] | None = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.field_errors: dict[str, str] = dict(field_errors or {})
+
+
 class PhoneRequestEncodingError(Exception):
     """Raised when encoding a phone-in emergency request fails (FR-043)."""
 
@@ -946,6 +956,112 @@ def mark_task_finished(
         "released_crew_count": released_count,
         "notification_delivered": notif_result.delivered,
     }
+
+
+def update_task_phase4_tracking(
+    *,
+    actor: UserAccount,
+    task: Task,
+    actual_start: datetime | None,
+    actual_finish: datetime | None,
+    actual_duration_days: Decimal | None = None,
+    delay_days: int | None = None,
+    reason: str = "",
+) -> Task:
+    """Calculate and/or manually confirm Phase 4 actualStart, actualFinish, actualDurationDays, and delayDays (FR-081, FR-075)."""
+    _ensure_unit_staff(actor)
+    if actor.unit_id is None or task.request.unit_id != actor.unit_id:
+        raise UnitTaskAccessError("Access denied.")
+
+    normalized_reason = (reason or "").strip()
+    if len(normalized_reason) > 300:
+        raise TaskTrackingUpdateError(
+            "reason_too_long",
+            "Note must be at most 300 characters.",
+            field_errors={"reason": "Note must be at most 300 characters."},
+        )
+
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            locked_task = (
+                Task.objects.select_for_update()
+                .select_related("request")
+                .get(task_id=task.task_id)
+            )
+            if locked_task.status == Task.Status.DISCARDED:
+                raise TaskTrackingUpdateError(
+                    "invalid_state",
+                    "Discarded tasks cannot be updated.",
+                )
+
+            resolved_start = actual_start if actual_start is not None else locked_task.actual_start
+            resolved_finish = actual_finish if actual_finish is not None else locked_task.actual_finish
+
+            if resolved_start is not None and resolved_finish is not None and resolved_finish < resolved_start:
+                raise TaskTrackingUpdateError(
+                    "invalid_finish_time",
+                    INVALID_FINISH_TIME_MESSAGE,
+                    field_errors={"actual_finish": INVALID_FINISH_TIME_MESSAGE},
+                )
+            if resolved_finish is not None and resolved_finish > now:
+                raise TaskTrackingUpdateError(
+                    "future_finish",
+                    "Finish date and time cannot be in the future.",
+                    field_errors={"actual_finish": "Finish date and time cannot be in the future."},
+                )
+
+            auto_duration, auto_delay = compute_duration_and_delay(
+                actual_start=resolved_start,
+                actual_finish=resolved_finish,
+                target_completion_at=locked_task.request.target_completion_at,
+                now=now,
+            )
+            final_duration = actual_duration_days if actual_duration_days is not None else auto_duration
+            final_delay = delay_days if delay_days is not None else auto_delay
+
+            old_summary = (
+                f"start={format_manila_datetime(locked_task.actual_start)}, "
+                f"finish={format_manila_datetime(locked_task.actual_finish)}, "
+                f"duration={locked_task.actual_duration_days}, delay={locked_task.delay_days}"
+            )
+            new_summary = (
+                f"start={format_manila_datetime(resolved_start)}, "
+                f"finish={format_manila_datetime(resolved_finish)}, "
+                f"duration={final_duration}, delay={final_delay}"
+            )
+
+            locked_task.actual_start = resolved_start
+            locked_task.actual_finish = resolved_finish
+            locked_task.actual_duration_days = final_duration
+            locked_task.delay_days = final_delay
+            locked_task.save(
+                update_fields=[
+                    "actual_start",
+                    "actual_finish",
+                    "actual_duration_days",
+                    "delay_days",
+                ]
+            )
+
+            AuditLogEntry.objects.create(
+                action=AuditLogEntry.Action.TASK_EDIT,
+                old_value=old_summary[:500],
+                new_value=new_summary[:500],
+                reason=(normalized_reason or f"Phase 4 tracking confirmed for Task #{locked_task.task_id}")[:300],
+                user=actor,
+                request=locked_task.request,
+            )
+    except (TaskTrackingUpdateError, UnitTaskAccessError):
+        raise
+    except DatabaseError as exc:
+        logger.exception("Failed to update Phase 4 task tracking", extra={"task_id": task.task_id})
+        raise TaskTrackingUpdateError(
+            "save_failed",
+            "Phase 4 tracking could not be saved. Try again.",
+        ) from exc
+
+    return locked_task
 
 
 def override_task_priority(

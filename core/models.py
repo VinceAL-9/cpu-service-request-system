@@ -11,6 +11,8 @@ Traceability:
 
 from __future__ import annotations
 
+from datetime import datetime
+import math
 from typing import Any
 
 from django.core.validators import (
@@ -626,6 +628,24 @@ class Task(models.Model):
 
     def __str__(self) -> str:
         return f"Task {self.task_id} ({self.priority_level})"
+
+    def get_live_delay_days(self, *, now: datetime | None = None) -> int | None:
+        """Return recorded delay_days when closed, or live max(0, now - targetCompletion) while open (FR-081)."""
+        if (
+            self.status in (self.Status.FINISHED, self.Status.CONFIRMED, self.Status.DISCARDED)
+            and self.delay_days is not None
+        ):
+            return self.delay_days
+        if self.request_id is not None and self.request.target_completion_at is not None:
+            end_ref = self.actual_finish or (now or timezone.now())
+            delta_seconds = (end_ref - self.request.target_completion_at).total_seconds()
+            return max(0, math.ceil(delta_seconds / 86400.0)) if delta_seconds > 0 else 0
+        return self.delay_days
+
+    @property
+    def live_delay_days(self) -> int | None:
+        """Template-friendly live or recorded delay_days property (FR-081)."""
+        return self.get_live_delay_days()
 
 
 class TaskAssignment(models.Model):

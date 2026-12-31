@@ -72,3 +72,31 @@ class CrewMemberForm(forms.Form):
 
     def clean_plumbing_area(self) -> str:
         return self.cleaned_data.get("plumbing_area") or PlumbingArea.NONE
+
+    def apply_error_accessibility_attrs(self) -> None:
+        """Mark invalid fields with aria-invalid and aria-describedby (NFR-015)."""
+        for field_name in self.errors:
+            if field_name in self.fields:
+                self.fields[field_name].widget.attrs["aria-invalid"] = "true"
+                self.fields[field_name].widget.attrs["aria-describedby"] = f"id_{field_name}_error"
+
+    def clean(self) -> dict[str, object]:
+        cleaned_data = super().clean() or {}
+        self.apply_error_accessibility_attrs()
+        return cleaned_data
+
+
+class CrewStatusToggleForm(forms.Form):
+    """Validate crew status toggle strictly between Available and On Leave (FR-065, DR-103)."""
+
+    status = forms.ChoiceField(
+        choices=[
+            (CrewMember.Status.AVAILABLE, CrewMember.Status.AVAILABLE.label),
+            (CrewMember.Status.ON_LEAVE, CrewMember.Status.ON_LEAVE.label),
+        ],
+        required=True,
+        error_messages={
+            "required": "Status must be Available or On Leave.",
+            "invalid_choice": "Status must be Available or On Leave.",
+        },
+    )

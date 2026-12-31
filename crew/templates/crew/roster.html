@@ -1,9 +1,9 @@
-{% extends "requester/base.html" %}
+{% extends "crew/base.html" %}
 
-{% block title %}Crew Roster{% endblock %}
+{% block title %}Crew Roster — IF-013{% endblock %}
 
 {% block heading %}Crew members{% endblock %}
-{% block subheading %}<p>Maintenance crew in your {% if user_account.role == 'VPA' %}service units{% else %}unit{% endif %}, with who is free right now.</p>{% endblock %}
+{% block subheading %}<p>Maintenance crew in your assigned service unit, with live availability.</p>{% endblock %}
 
 {% block content %}
 {% include "crew/partials/_roster_region.html" %}

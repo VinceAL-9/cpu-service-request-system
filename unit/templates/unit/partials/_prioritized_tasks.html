@@ -134,7 +134,12 @@
                         <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
                         {% endif %}
                         <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-navy/30 bg-white px-3 text-xs font-bold text-cpu-navy" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
+                        <a class="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-3 text-xs font-bold text-cpu-ink" href="{% url 'unit:task_tracking' task.task_id %}">Phase 4 tracking</a>
                     </div>
+                </div>
+                {% elif task.status == "Finished" or task.status == "Confirmed" %}
+                <div class="pt-2 border-t border-cpu-ink/10">
+                    <a class="w-full min-h-[44px] inline-flex items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-3 text-xs font-bold text-cpu-ink" href="{% url 'unit:task_tracking' task.task_id %}">Phase 4 tracking</a>
                 </div>
                 {% endif %}
             </article>

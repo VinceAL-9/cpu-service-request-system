@@ -25,6 +25,7 @@ from unit.forms import (
     TaskEditForm,
     TaskEscalationForm,
     TaskFinishForm,
+    TaskPhase4TrackingForm,
     TaskPriorityOverrideForm,
     TaskRescheduleForm,
     TaskStartForm,
@@ -40,11 +41,13 @@ from unit.services import (
     TaskRecordingError,
     TaskRescheduleError,
     TaskStartError,
+    TaskTrackingUpdateError,
     UnitServiceRequestAccessError,
     UnitServiceRequestNotFoundError,
     UnitTaskAccessError,
     UnitTaskNotFoundError,
     assign_available_crew_to_task,
+    compute_duration_and_delay,
     edit_pending_task,
     encode_phone_emergency_request,
     escalate_task_to_director,
@@ -63,6 +66,7 @@ from unit.services import (
     override_task_priority,
     record_task_for_request,
     reschedule_task_dates,
+    update_task_phase4_tracking,
 )
 
 
@@ -570,8 +574,15 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
 
     template = "unit/partials/_assignment_panels.html" if is_htmx(request) else "unit/task_assign.html"
     error_message = ""
+    oob_toast_message = ""
+    oob_toast_level = "success"
+    selected_crew_id: int | None = None
+    release_reason_value = ""
     status_code = 200
     if request.method == "POST":
+        raw_crew = (request.POST.get("crew_id") or "").strip()
+        selected_crew_id = int(raw_crew) if raw_crew.isdigit() else None
+        release_reason_value = request.POST.get("release_reason", "")
         form = TaskCrewAssignmentForm(request.POST)
         if form.is_valid():
             try:
@@ -581,15 +592,34 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
                     crew_id=form.cleaned_data["crew_id"],
                     release_reason=form.cleaned_data.get("release_reason", ""),
                 )
+                selected_crew_id = None
+                release_reason_value = ""
                 if not is_htmx(request):
                     messages.success(request, f"Crew assigned to Task #{task.task_id}.")
                     return redirect("unit:task_assign_crew", task_id=task.task_id)
+                oob_toast_message = f"Crew assigned to Task #{task.task_id}."
+                oob_toast_level = "success"
             except CrewAssignmentError as exc:
                 error_message = exc.message
-                status_code = 409 if exc.error_code in ("on_leave", "already_assigned", "invalid_state") else 400
+                status_code = {
+                    "on_leave": 409,
+                    "already_assigned": 409,
+                    "invalid_state": 409,
+                    "not_found": 404,
+                    "save_failed": 500,
+                }.get(exc.error_code, 400)
+                if is_htmx(request):
+                    oob_toast_message = error_message
+                    oob_toast_level = "error"
         else:
-            error_message = "Please select a valid crew member."
+            error_message = next(
+                (str(errs[0]) for errs in form.errors.values() if errs),
+                "Please select a valid crew member.",
+            )
             status_code = 400
+            if is_htmx(request):
+                oob_toast_message = error_message
+                oob_toast_level = "error"
 
     response = render(
         request,
@@ -602,7 +632,11 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
             "available_crew": list_available_unit_crew(user),
             "reassignable_crew": list_reassignable_unit_crew(user, task),
             "reassignable_assignments": list_reassignable_assignments(user, task),
+            "selected_crew_id": selected_crew_id,
+            "release_reason_value": release_reason_value,
             "error_message": error_message,
+            "oob_toast_message": oob_toast_message,
+            "oob_toast_level": oob_toast_level,
         },
         status=status_code,
     )
@@ -610,10 +644,57 @@ def task_assign_crew_view(request: HttpRequest, task_id: int) -> HttpResponse:
     return response
 
 
+def _render_unit_tasks_action_response(
+    request: HttpRequest,
+    *,
+    user: UserAccount,
+    task_action_error: str = "",
+    oob_toast_message: str = "",
+    oob_toast_level: str = "success",
+    status: int = 200,
+) -> HttpResponse:
+    """Render HTMX #prioritized-tasks partial or full-page dashboard on task start/finish actions."""
+    unit = get_assigned_unit(user)
+    now = timezone.now()
+    tasks = list(list_unit_tasks(user))
+    base_ctx: dict[str, object] = {
+        "interface_id": "IF-013",
+        "user_account": user,
+        "unit": unit,
+        "task_groups": group_unit_tasks(tasks),
+        "tasks": tasks,
+        "today": now,
+        "now": now,
+        "task_action_error": task_action_error,
+        "oob_toast_message": oob_toast_message if is_htmx(request) else "",
+        "oob_toast_level": oob_toast_level,
+    }
+    if is_htmx(request):
+        response = render(request, "unit/partials/_prioritized_tasks.html", base_ctx, status=status)
+        add_never_cache_headers(response)
+        return response
+
+    request_groups = list_unit_incoming_requests(user)
+    base_ctx.update(
+        {
+            "request_groups": request_groups,
+            "incoming_groups": request_groups,
+            "request_count": sum(len(group["requests"]) for group in request_groups),
+            "notifications": list(
+                Notification.objects.filter(user=user).select_related("request").order_by("-created_at")[:10]
+            ),
+        }
+    )
+    response = render(request, "unit/dashboard.html", base_ctx, status=status)
+    add_never_cache_headers(response)
+    return response
+
+
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
-    """IF-013 / FR-070: Mark a Pending task as In Progress."""
+    """IF-013 / FR-070: Mark a Pending task as In Progress with actualStart (UTC+08:00)."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     try:
         task = get_unit_task(user, task_id)
@@ -624,20 +705,52 @@ def task_start_view(request: HttpRequest, task_id: int) -> HttpResponse:
         return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
 
     form = TaskStartForm(request.POST)
-    actual_start = form.cleaned_data.get("actual_start") if form.is_valid() else None
+    if not form.is_valid():
+        err_msg = "Invalid start date and time."
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            task_action_error=err_msg,
+            oob_toast_message=err_msg,
+            oob_toast_level="error",
+            status=400,
+        )
+
     try:
-        mark_task_started(actor=user, task=task, actual_start=actual_start)
+        started_task = mark_task_started(
+            actor=user,
+            task=task,
+            actual_start=form.cleaned_data.get("actual_start"),
+        )
     except TaskStartError as exc:
-        messages.error(request, exc.message)
-        return redirect("unit:dashboard")
-    messages.success(request, f"Task #{task.task_id} started.")
+        status_code = 500 if exc.error_code == "save_failed" else 409
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            task_action_error=exc.message,
+            oob_toast_message=exc.message,
+            oob_toast_level="error",
+            status=status_code,
+        )
+
+    success_msg = f"Task #{started_task.task_id} started."
+    if is_htmx(request):
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
     return redirect("unit:dashboard")
 
 
 @require_POST
+@vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.UNIT_STAFF)
 def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
-    """IF-013 / FR-071: Mark a task as Finished with Asia/Manila DateTime validation."""
+    """IF-013 / FR-071, FR-069, FR-081: Mark a task as Finished with Asia/Manila DateTime validation & crew release."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     try:
         task = get_unit_task(user, task_id)
@@ -649,13 +762,158 @@ def task_finish_view(request: HttpRequest, task_id: int) -> HttpResponse:
 
     form = TaskFinishForm(request.POST)
     if not form.is_valid():
-        messages.error(request, "Invalid finish date and time.")
-        return redirect("unit:dashboard")
+        err_msg = "Invalid finish date and time."
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            task_action_error=err_msg,
+            oob_toast_message=err_msg,
+            oob_toast_level="error",
+            status=400,
+        )
 
     try:
-        mark_task_finished(actor=user, task=task, actual_finish=form.cleaned_data.get("actual_finish"))
+        result = mark_task_finished(
+            actor=user,
+            task=task,
+            actual_finish=form.cleaned_data.get("actual_finish"),
+        )
     except TaskFinishError as exc:
-        messages.error(request, exc.message)
-        return redirect("unit:dashboard")
-    messages.success(request, f"Task #{task.task_id} marked Finished.")
+        status_code = {
+            "invalid_state": 409,
+            "save_failed": 500,
+            "invalid_finish_time": 400,
+            "future_finish": 400,
+        }.get(exc.error_code, 400)
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            task_action_error=exc.message,
+            oob_toast_message=exc.message,
+            oob_toast_level="error",
+            status=status_code,
+        )
+
+    finished_task = result["task"]
+    success_msg = f"Task #{finished_task.task_id} marked Finished."
+    if is_htmx(request):
+        return _render_unit_tasks_action_response(
+            request,
+            user=user,
+            oob_toast_message=success_msg,
+            oob_toast_level="success",
+            status=200,
+        )
+    messages.success(request, success_msg)
+    return redirect("unit:dashboard")
+
+
+@require_http_methods(["GET", "POST"])
+@role_required(UserAccount.Role.UNIT_STAFF)
+def task_phase4_tracking_view(request: HttpRequest, task_id: int) -> HttpResponse:
+    """IF-013 / FR-081: Review, calculate, or manually confirm Phase 4 actualStart, actualFinish, actualDurationDays, and delayDays."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        task = get_unit_task(user, task_id)
+    except UnitTaskNotFoundError:
+        return plain_text_response("Task not found.", status=404, never_cache=True)
+    except UnitTaskAccessError:
+        record_denied_access(user=user, path=request.path, method=request.method or "GET")
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+    preview_duration, preview_delay = compute_duration_and_delay(
+        actual_start=task.actual_start,
+        actual_finish=task.actual_finish,
+        target_completion_at=task.request.target_completion_at,
+    )
+
+    if request.method == "GET":
+        form = TaskPhase4TrackingForm(
+            initial={
+                "actual_start": manila_input(task.actual_start),
+                "actual_finish": manila_input(task.actual_finish),
+                "actual_duration_days": task.actual_duration_days,
+                "delay_days": task.delay_days,
+            }
+        )
+        response = render(
+            request,
+            "unit/task_tracking.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "preview_duration": preview_duration,
+                "preview_delay": preview_delay,
+                "error_message": "",
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    form = TaskPhase4TrackingForm(request.POST)
+    if not form.is_valid():
+        form.apply_error_accessibility_attrs()
+        first_err = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Please correct the highlighted fields.",
+        )
+        response = render(
+            request,
+            "unit/task_tracking.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "preview_duration": preview_duration,
+                "preview_delay": preview_delay,
+                "error_message": first_err,
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated_task = update_task_phase4_tracking(
+            actor=user,
+            task=task,
+            actual_start=form.cleaned_data.get("actual_start"),
+            actual_finish=form.cleaned_data.get("actual_finish"),
+            actual_duration_days=form.cleaned_data.get("actual_duration_days"),
+            delay_days=form.cleaned_data.get("delay_days"),
+            reason=form.cleaned_data.get("reason", ""),
+        )
+    except TaskTrackingUpdateError as exc:
+        for field_name, msg in exc.field_errors.items():
+            form.add_error(field_name if field_name in form.fields else None, msg)
+        form.apply_error_accessibility_attrs()
+        status_code = {
+            "invalid_state": 409,
+            "save_failed": 500,
+            "invalid_finish_time": 400,
+            "future_finish": 400,
+            "reason_too_long": 400,
+        }.get(exc.error_code, 400)
+        response = render(
+            request,
+            "unit/task_tracking.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "task": task,
+                "form": form,
+                "preview_duration": preview_duration,
+                "preview_delay": preview_delay,
+                "error_message": exc.message,
+            },
+            status=status_code,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, f"Phase 4 tracking confirmed for Task #{updated_task.task_id}.")
     return redirect("unit:dashboard")

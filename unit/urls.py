@@ -54,4 +54,9 @@ urlpatterns = [
         views.task_finish_view,
         name="task_finish",
     ),
+    path(
+        "tasks/<int:task_id>/tracking/",
+        views.task_phase4_tracking_view,
+        name="task_tracking",
+    ),
 ]

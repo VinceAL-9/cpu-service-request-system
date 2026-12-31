@@ -1,4 +1,4 @@
-{% extends "requester/base.html" %}
+{% extends "crew/base.html" %}
 
 {% block title %}Crew member — {{ member.full_name }}{% endblock %}
 
@@ -9,6 +9,17 @@
 {% block actions %}
 {% if user_account.role == 'Unit Secretary or Supervisor' %}
 <div class="flex flex-wrap items-center gap-2">
+    <form method="post" action="{% url 'crew:toggle_status' member.crew_id %}" class="inline-flex m-0">
+        {% csrf_token %}
+        <input type="hidden" name="surface" value="detail">
+        {% if member.status == "On Leave" %}
+        <input type="hidden" name="status" value="Available">
+        <button class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-st-green hover:bg-emerald-100 transition cursor-pointer" type="submit">Mark Available</button>
+        {% else %}
+        <input type="hidden" name="status" value="On Leave">
+        <button class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-st-amber hover:bg-amber-100 transition cursor-pointer" type="submit">Mark On Leave</button>
+        {% endif %}
+    </form>
     <a
         class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-navy/25 bg-white px-4 py-2 text-sm font-semibold text-cpu-navy hover:bg-cpu-paper transition"
         href="{% url 'crew:edit' member.crew_id %}"

@@ -1,4 +1,4 @@
-{% extends "requester/base.html" %}
+{% extends "crew/base.html" %}
 
 {% block title %}{% if member %}Edit {{ member.full_name }}{% else %}Add crew member{% endif %}{% endblock %}
 
@@ -25,11 +25,11 @@
             class="space-y-1.5 rounded-xl p-1 transition-colors [&_label]:block [&_label]:text-sm [&_label]:font-semibold [&_label]:text-cpu-ink [&_input]:min-h-[44px] [&_input]:w-full [&_input]:rounded-xl [&_input]:border [&_input]:border-cpu-ink/20 [&_input]:bg-white [&_input]:px-3.5 [&_input]:py-2 [&_input]:text-sm [&_input]:text-cpu-ink [&_input]:focus:border-cpu-navy [&_input]:focus:outline-none [&_input]:focus:ring-2 [&_input]:focus:ring-cpu-navy/20 [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-cpu-ink/20 [&_select]:bg-white [&_select]:px-3.5 [&_select]:py-2 [&_select]:text-sm [&_select]:text-cpu-ink [&_select]:focus:border-cpu-navy [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-navy/20 data-[invalid=true]:[&_input]:border-st-red data-[invalid=true]:[&_select]:border-st-red"
             {% if field.errors %}data-invalid="true"{% endif %}
         >
-            {{ field.label_tag }}
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
             {{ field }}
-            {% for error in field.errors %}
-            <p class="text-xs font-semibold text-st-red" role="alert">{{ error }}</p>
-            {% endfor %}
+            {% if field.errors %}
+            <p id="{{ field.id_for_label }}_error" class="text-xs font-semibold text-st-red" role="alert">{{ field.errors.0 }}</p>
+            {% endif %}
         </div>
         {% endif %}
         {% endfor %}

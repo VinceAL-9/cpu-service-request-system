@@ -130,9 +130,7 @@ def list_crew_for_actor(
     if status and status not in CrewMember.Status.values:
         raise ValueError(f"Invalid crew status: {status!r}")
 
-    if user.role == UserAccount.Role.VPA:
-        queryset = CrewMember.objects.select_related("unit").all()
-    elif user.role == UserAccount.Role.UNIT_STAFF:
+    if user.role == UserAccount.Role.UNIT_STAFF:
         if user.unit_id is None:
             return CrewPage(items=(), total=0, limit=resolved_limit, offset=resolved_offset)
         queryset = CrewMember.objects.select_related("unit").filter(unit_id=user.unit_id)
@@ -164,9 +162,6 @@ def get_crew_member_for_actor(user: UserAccount, crew_id: int) -> CrewMember:
     )
     if crew_member is None:
         raise CrewNotFoundError(f"Crew member {crew_id} does not exist.")
-
-    if user.role == UserAccount.Role.VPA:
-        return crew_member
 
     if user.role == UserAccount.Role.UNIT_STAFF:
         if user.unit_id is not None and crew_member.unit_id == user.unit_id:
@@ -403,7 +398,19 @@ def update_crew_member(
             locked_crew.plumbing_area = resolved_area
             update_fields = ["given_name", "family_name", "maintenance_level", "plumbing_area"]
             if resolved_status is not None:
-                locked_crew.status = resolved_status
+                if resolved_status == CrewMember.Status.ON_LEAVE:
+                    locked_crew.status = CrewMember.Status.ON_LEAVE
+                else:
+                    has_open = TaskAssignment.objects.filter(
+                        crew_id=locked_crew.crew_id,
+                        released_at__isnull=True,
+                        task__status__in=ACTIVE_ASSIGNMENT_TASK_STATUSES,
+                    ).exists()
+                    locked_crew.status = (
+                        CrewMember.Status.OCCUPIED
+                        if has_open
+                        else CrewMember.Status.AVAILABLE
+                    )
                 update_fields.append("status")
             locked_crew.save(update_fields=update_fields)
     except (CrewNotFoundError, CrewAccessDeniedError, CrewManagementError):
@@ -421,7 +428,7 @@ def toggle_crew_status(
     crew_id: int,
     target_status: str,
 ) -> CrewMember:
-    """Toggle a unit crew member between Available and On Leave (FR-065)."""
+    """Toggle a unit crew member between Available and On Leave (FR-065, FR-066, DR-103)."""
     unit_id = _require_unit_staff_with_unit(actor)
     if target_status not in (CrewMember.Status.AVAILABLE, CrewMember.Status.ON_LEAVE):
         raise CrewManagementError("validation_error", "Status must be Available or On Leave.")
@@ -432,9 +439,21 @@ def toggle_crew_status(
             raise CrewNotFoundError(f"Crew member {crew_id} does not exist.")
         if locked_crew.unit_id != unit_id:
             raise CrewAccessDeniedError("Unit staff may only update crew assigned to their own unit.")
-        locked_crew.status = target_status
+        if target_status == CrewMember.Status.ON_LEAVE:
+            locked_crew.status = CrewMember.Status.ON_LEAVE
+        else:
+            has_open = TaskAssignment.objects.filter(
+                crew_id=locked_crew.crew_id,
+                released_at__isnull=True,
+                task__status__in=ACTIVE_ASSIGNMENT_TASK_STATUSES,
+            ).exists()
+            locked_crew.status = (
+                CrewMember.Status.OCCUPIED
+                if has_open
+                else CrewMember.Status.AVAILABLE
+            )
         locked_crew.save(update_fields=["status"])
-    return locked_crew
+    return get_crew_member_for_actor(actor, crew_id)
 
 
 def remove_crew_member(

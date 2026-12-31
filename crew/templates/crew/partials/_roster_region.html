@@ -70,8 +70,10 @@
                 <tr>
                     <th scope="col" class="px-4 py-3">Crew member</th>
                     <th scope="col" class="px-4 py-3 text-right">Level</th>
+                    <th scope="col" class="px-4 py-3">Plumbing area</th>
                     <th scope="col" class="px-4 py-3">Availability</th>
                     <th scope="col" class="px-4 py-3">Service unit</th>
+                    <th scope="col" class="px-4 py-3 text-right">Action</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-cpu-ink/10 bg-white">
@@ -82,12 +84,33 @@
                         <div class="text-xs text-cpu-muted tabular-nums">Crew #{{ member.crew_id }}</div>
                     </td>
                     <td class="px-4 py-3.5 text-right font-medium text-cpu-ink tabular-nums">{{ member.maintenance_level }}</td>
+                    <td class="px-4 py-3.5 text-cpu-ink-2">{{ member.plumbing_area }}</td>
                     <td class="px-4 py-3.5">
                         {% with shown_status=member.display_status|default:member.status %}
                             {% include "core/partials/_status_badge.html" with status=shown_status %}
                         {% endwith %}
                     </td>
                     <td class="px-4 py-3.5 text-cpu-muted">{{ member.unit.name }}</td>
+                    <td class="px-4 py-3.5 text-right whitespace-nowrap">
+                        <form
+                            method="post"
+                            action="{% url 'crew:toggle_status' member.crew_id %}"
+                            hx-post="{% url 'crew:toggle_status' member.crew_id %}"
+                            hx-target="#crew-roster-region"
+                            hx-swap="outerHTML"
+                            class="inline-flex m-0"
+                        >
+                            {% csrf_token %}
+                            <input type="hidden" name="surface" value="roster">
+                            {% if member.status == "On Leave" %}
+                            <input type="hidden" name="status" value="Available">
+                            <button type="submit" class="inline-flex min-h-[38px] items-center justify-center rounded-full border border-emerald-300 bg-emerald-50 px-3.5 text-xs font-bold text-st-green hover:bg-emerald-100 transition cursor-pointer">Set Available</button>
+                            {% else %}
+                            <input type="hidden" name="status" value="On Leave">
+                            <button type="submit" class="inline-flex min-h-[38px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-3.5 text-xs font-bold text-cpu-ink hover:bg-cpu-paper transition cursor-pointer">Set On Leave</button>
+                            {% endif %}
+                        </form>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -109,11 +132,11 @@
             <dl class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs pt-1 border-t border-cpu-ink/10">
                 <div>
                     <dt class="text-cpu-muted font-medium">Level</dt>
-                    <dd class="font-semibold text-cpu-ink">{{ member.maintenance_level }}</dd>
+                    <dd class="font-semibold text-cpu-ink tabular-nums">{{ member.maintenance_level }}</dd>
                 </div>
                 <div>
-                    <dt class="text-cpu-muted font-medium">Level</dt>
-                    <dd class="font-semibold text-cpu-ink tabular-nums">{{ member.maintenance_level }}</dd>
+                    <dt class="text-cpu-muted font-medium">Plumbing area</dt>
+                    <dd class="font-semibold text-cpu-ink">{{ member.plumbing_area }}</dd>
                 </div>
                 <div class="col-span-2">
                     <dt class="text-cpu-muted font-medium">Service unit</dt>
@@ -126,7 +149,7 @@
     {% elif page %}
     <div class="rounded-xl border border-dashed border-cpu-ink/20 bg-cpu-paper/40 px-5 py-10 text-center space-y-2">
         <strong class="block text-base font-bold text-cpu-ink">No crew members match these filters</strong>
-        <p class="text-sm text-cpu-muted">Change the availability or trade, or clear the filters.</p>
+        <p class="text-sm text-cpu-muted">Change the availability filter, or clear the filters.</p>
         <div class="pt-2">
             <a
                 class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-4 py-2 text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition"
@@ -144,5 +167,9 @@
 
     {% if page %}
         {% include "core/partials/_pagination.html" with summary=pagination_summary prev_url=prev_url next_url=next_url hx_target="#crew-roster-region" aria_label="Crew roster pagination" %}
+    {% endif %}
+
+    {% if oob_toast_message %}
+        {% include "core/partials/_toast_container.html" with oob=True toast_message=oob_toast_message toast_level=oob_toast_level %}
     {% endif %}
 </section>

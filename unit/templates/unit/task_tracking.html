@@ -1,0 +1,72 @@
+{% extends "unit/base.html" %}
+{% load ui %}
+
+{% block title %}Phase 4 Tracking — Task #{{ task.task_id }} — IF-013{% endblock %}
+{% block crumb %}<a class="crumb" href="{% url 'unit:dashboard' %}">Dashboard /</a>{% endblock %}
+{% block heading %}Phase 4 tracking for Task #{{ task.task_id }}{% endblock %}
+{% block subheading %}<p>{{ task.request.request_number }} · Review or confirm actual start/finish timestamps (UTC+08:00), actual duration, and SLA delay.</p>{% endblock %}
+{% block actions %}
+<a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Back to dashboard</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <form
+        class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-7 flex flex-col gap-5"
+        method="post"
+        novalidate
+        aria-label="Update Phase 4 execution tracking"
+        x-data="{ submitting: false }"
+        @submit="submitting = true"
+        :aria-busy="String(submitting)"
+    >
+        {% csrf_token %}
+        {% if error_message %}
+        <p class="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-st-red" role="alert">{{ error_message }}</p>
+        {% endif %}
+        {% for field in form %}
+        <div class="field"{% if field.errors %} data-invalid="true"{% endif %}>
+            <label for="{{ field.id_for_label }}" class="text-sm font-bold text-cpu-ink">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}<p id="{{ field.id_for_label }}_help" class="text-xs text-cpu-muted">{{ field.help_text }}</p>{% endif %}
+            {% if field.errors %}<p id="{{ field.id_for_label }}_error" class="field-error" role="alert">{{ field.errors.0 }}</p>{% endif %}
+        </div>
+        {% endfor %}
+        <div class="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-cpu-ink/10">
+            <a class="inline-flex min-h-[44px] items-center justify-center rounded-full border border-cpu-ink/20 px-5 text-sm font-bold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:dashboard' %}">Cancel</a>
+            <button
+                class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-navy hover:bg-cpu-navy-hover px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-70"
+                type="submit"
+                :disabled="submitting"
+            >
+                Confirm Phase 4 tracking
+            </button>
+        </div>
+    </form>
+
+    <aside class="lg:col-span-4">
+        <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+                <h2 class="text-base font-bold text-cpu-ink">SLA &amp; Metrics Summary</h2>
+                {% include "core/partials/_priority_badge.html" with level=task.priority_level %}
+            </div>
+            <p class="text-xs text-cpu-muted">Status: {{ task.status }}</p>
+            {% if task.request.target_completion_at %}
+            <p class="text-xs text-cpu-muted">SLA Target: {{ task.request.target_completion_at|manila_dt }}</p>
+            {% endif %}
+            <p class="text-xs text-cpu-muted">Recorded start: {{ task.actual_start|manila_dt }}</p>
+            <p class="text-xs text-cpu-muted">Recorded finish: {{ task.actual_finish|manila_dt }}</p>
+            <div class="pt-2 border-t border-cpu-ink/10 grid grid-cols-2 gap-2 text-xs">
+                <div class="rounded-xl bg-cpu-paper/70 border border-cpu-ink/10 p-2.5">
+                    <span class="block text-cpu-muted">Computed duration</span>
+                    <strong class="text-sm text-cpu-ink tabular-nums">{% if preview_duration != None %}{{ preview_duration }} day{{ preview_duration|pluralize }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="rounded-xl bg-cpu-paper/70 border border-cpu-ink/10 p-2.5">
+                    <span class="block text-cpu-muted">Computed delay</span>
+                    <strong class="text-sm text-cpu-ink tabular-nums">{% if preview_delay != None %}{{ preview_delay }} day{{ preview_delay|pluralize }}{% else %}—{% endif %}</strong>
+                </div>
+            </div>
+        </section>
+    </aside>
+</div>
+{% endblock %}

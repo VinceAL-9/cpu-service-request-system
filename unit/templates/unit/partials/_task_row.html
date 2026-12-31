@@ -4,6 +4,13 @@
     </td>
     <td class="py-3.5 px-4 align-top max-w-xs">
         <p class="font-medium text-cpu-ink">{{ task.description }}</p>
+        {% if task.actual_duration_days != None or task.live_delay_days != None %}
+        <p class="text-xs text-cpu-muted mt-1 tabular-nums">
+            {% if task.actual_duration_days != None %}Duration: {{ task.actual_duration_days }}d{% endif %}
+            {% if task.actual_duration_days != None and task.live_delay_days != None %} · {% endif %}
+            {% if task.live_delay_days != None %}Delay: {{ task.live_delay_days }}d{% endif %}
+        </p>
+        {% endif %}
         {% if today and task.planned_end < today and task.status != "Finished" and task.status != "Confirmed" and task.status != "Discarded" %}
         <div class="mt-1.5">
             {% include "core/partials/_status_badge.html" with status="Overdue" %}
@@ -79,9 +86,12 @@
                     <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_reschedule' task.task_id %}">Reschedule</a>
                     {% endif %}
                     <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_priority_override' task.task_id %}">Override priority</a>
+                    <a role="menuitem" class="flex items-center min-h-[40px] px-3 rounded-xl text-sm font-semibold text-cpu-ink hover:bg-cpu-paper transition" href="{% url 'unit:task_tracking' task.task_id %}">Phase 4 tracking</a>
                 </div>
             </div>
         </div>
+        {% elif task.status == "Finished" or task.status == "Confirmed" %}
+        <a class="inline-flex min-h-[38px] items-center justify-center rounded-full border border-cpu-ink/20 bg-white px-3.5 text-xs font-bold text-cpu-ink hover:border-cpu-navy hover:text-cpu-navy transition" href="{% url 'unit:task_tracking' task.task_id %}">Phase 4 tracking</a>
         {% else %}
         <span class="text-cpu-muted">—</span>
         {% endif %}

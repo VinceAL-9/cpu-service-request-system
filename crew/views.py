@@ -21,17 +21,18 @@ from core.auth import (
 )
 from core.models import Unit, UserAccount
 from core.responses import is_htmx, plain_text_response
-from crew.forms import CrewFilterForm, CrewMemberForm
+from crew.forms import CrewFilterForm, CrewMemberForm, CrewStatusToggleForm
 from crew.services import (
     CrewAccessDeniedError,
     CrewManagementError,
     CrewNotFoundError,
     create_crew_member,
     get_crew_member_for_actor,
-    list_crew_for_actor,
     is_task_display_working_day,
+    list_crew_for_actor,
     list_task_display_payload,
     remove_crew_member,
+    toggle_crew_status,
     update_crew_member,
 )
 
@@ -272,10 +273,12 @@ def crew_create_view(request: HttpRequest) -> HttpResponse:
 
     form = CrewMemberForm(request.POST)
     if not form.is_valid():
+        form.apply_error_accessibility_attrs()
         response = render(
             request,
             "crew/form.html",
             {
+                "interface_id": "IF-013",
                 "user_account": user,
                 "form": form,
                 "member": None,
@@ -358,10 +361,12 @@ def crew_edit_view(request: HttpRequest, crew_id: int) -> HttpResponse:
 
     form = CrewMemberForm(request.POST)
     if not form.is_valid():
+        form.apply_error_accessibility_attrs()
         response = render(
             request,
             "crew/form.html",
             {
+                "interface_id": "IF-013",
                 "user_account": user,
                 "form": form,
                 "member": member,
@@ -461,3 +466,104 @@ def crew_remove_view(request: HttpRequest, crew_id: int) -> HttpResponse:
 
     messages.success(request, f"Removed crew member {removed_name}.")
     return redirect("crew:dashboard")
+
+
+@require_POST
+@vary_on_headers("HX-Request")
+@role_required(UserAccount.Role.UNIT_STAFF)
+def crew_status_toggle_view(request: HttpRequest, crew_id: int) -> HttpResponse:
+    """IF-013 / FR-065: Toggle a crew member between Available and On Leave."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    form = CrewStatusToggleForm(request.POST)
+    surface = (request.POST.get("surface") or "detail").strip()
+
+    if not form.is_valid():
+        err_msg = next(
+            (str(errs[0]) for errs in form.errors.values() if errs),
+            "Status must be Available or On Leave.",
+        )
+        try:
+            member = get_crew_member_for_actor(user, crew_id)
+        except CrewNotFoundError:
+            return plain_text_response("Crew member not found.", status=404, never_cache=True)
+        except CrewAccessDeniedError:
+            record_denied_access(
+                user=user,
+                path=request.path,
+                method="POST",
+                reason=f"Cross-unit crew status toggle denied for crew_id={crew_id}",
+            )
+            return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+
+        response = render(
+            request,
+            "crew/detail.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "member": member,
+                "error_message": err_msg,
+                "open_tasks": (),
+            },
+            status=400,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    try:
+        updated = toggle_crew_status(
+            actor=user,
+            crew_id=crew_id,
+            target_status=form.cleaned_data["status"],
+        )
+    except CrewNotFoundError:
+        return plain_text_response("Crew member not found.", status=404, never_cache=True)
+    except CrewAccessDeniedError:
+        record_denied_access(
+            user=user,
+            path=request.path,
+            method="POST",
+            reason=f"Cross-unit crew status toggle denied for crew_id={crew_id}",
+        )
+        return plain_text_response(ACCESS_DENIED_MESSAGE, status=403, never_cache=False)
+    except CrewManagementError as exc:
+        return plain_text_response(exc.message, status=400, never_cache=True)
+
+    shown_status = getattr(updated, "display_status", updated.status)
+    toast_msg = f"{updated.full_name} is now {shown_status}."
+
+    if is_htmx(request) and surface == "roster":
+        filter_form = CrewFilterForm(request.GET)
+        filter_form.is_valid()
+        page = list_crew_for_actor(
+            user,
+            status=filter_form.cleaned_data.get("status") if filter_form.is_valid() else None,
+            limit=filter_form.cleaned_data.get("limit") if filter_form.is_valid() else None,
+            offset=(filter_form.cleaned_data.get("offset") or 0) if filter_form.is_valid() else 0,
+        )
+        previous_offset = max(page.offset - page.limit, 0)
+        next_offset = page.offset + page.limit
+        response = render(
+            request,
+            "crew/partials/_roster_region.html",
+            {
+                "interface_id": "IF-013",
+                "user_account": user,
+                "form": filter_form,
+                "page": page,
+                "previous_offset": previous_offset,
+                "next_offset": next_offset,
+                "error_message": "",
+                "oob_toast_message": toast_msg,
+                "oob_toast_level": "success",
+                **_roster_pagination_context(filter_form, page, previous_offset, next_offset),
+            },
+            status=200,
+        )
+        add_never_cache_headers(response)
+        return response
+
+    messages.success(request, toast_msg)
+    if surface == "roster":
+        return redirect("crew:dashboard")
+    return redirect("crew:detail", crew_id=updated.crew_id)
