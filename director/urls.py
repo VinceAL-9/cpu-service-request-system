@@ -9,6 +9,7 @@ app_name = "director"
 urlpatterns = [
     path("", views.director_dashboard_view, name="dashboard"),
     path("login/", views.director_login_view, name="login"),
+    path("units/<int:unit_id>/", views.director_unit_view, name="unit_view"),
     path("triage/", views.director_triage_queue_view, name="triage_queue"),
     path(
         "triage/<int:request_id>/route/",

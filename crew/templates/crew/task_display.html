@@ -45,16 +45,20 @@
             <form id="task-filters" class="grid grid-cols-1 gap-4 border-b border-slate-800 bg-slate-900/70 px-5 py-4 sm:grid-cols-2 lg:grid-cols-[240px_minmax(280px,1fr)] sm:px-6" role="search" aria-label="Filter tasks" hidden>
                 <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wider [&_label]:text-slate-300 [&_select]:min-h-[44px] [&_select]:w-full [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-700 [&_select]:bg-slate-800 [&_select]:px-3.5 [&_select]:py-2 [&_select]:text-sm [&_select]:font-medium [&_select]:text-white [&_select]:focus:border-cpu-gold [&_select]:focus:outline-none [&_select]:focus:ring-2 [&_select]:focus:ring-cpu-gold/40">
                     <label for="task-status-filter">Status</label>
-                    <select id="task-status-filter" name="status"><option value="">All</option><option value="Pending">Pending</option><option value="In Progress">In Progress</option></select>
+                    <select id="task-status-filter" name="status">
+                        <option value=""{% if not active_status %} selected{% endif %}>All</option>
+                        <option value="Pending"{% if active_status == "Pending" %} selected{% endif %}>Pending</option>
+                        <option value="In Progress"{% if active_status == "In Progress" %} selected{% endif %}>In Progress</option>
+                    </select>
                 </div>
                 <div class="space-y-1.5 [&_label]:block [&_label]:text-xs [&_label]:font-bold [&_label]:uppercase [&_label]:tracking-wider [&_label]:text-slate-300">
                     <label for="task-crew-search">Crew name</label>
-                    <input id="task-crew-search" name="crew" type="search" autocomplete="off" spellcheck="false" placeholder="Search by crew name" class="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-medium text-white placeholder:text-slate-400 focus:border-cpu-gold focus:outline-none focus:ring-2 focus:ring-cpu-gold/40">
+                    <input id="task-crew-search" name="crew" type="search" value="{{ active_crew_query }}" autocomplete="off" spellcheck="false" placeholder="Search by crew name" class="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-medium text-white placeholder:text-slate-400 focus:border-cpu-gold focus:outline-none focus:ring-2 focus:ring-cpu-gold/40">
                 </div>
             </form>
 
-            <p id="no-match-state" class="px-6 py-12 text-center text-base font-medium text-slate-300" role="status" hidden>no matching tasks</p>
-            <p id="empty-state" class="px-6 py-12 text-center text-base text-slate-300" {% if tasks or not working_day %}hidden{% endif %}>
+            <p id="no-match-state" class="px-6 py-12 text-center text-base font-medium text-slate-300" role="status" {% if not show_no_match %}hidden{% endif %}>no matching tasks</p>
+            <p id="empty-state" class="px-6 py-12 text-center text-base text-slate-300" {% if has_any_tasks or not working_day %}hidden{% endif %}>
                 <strong class="mb-1 block text-lg font-bold text-white">No tasks are currently listed for this unit.</strong>
                 Scheduled tasks will appear here automatically.
             </p>
@@ -92,8 +96,8 @@
                             <td class="font-semibold text-white">{{ task.description }}</td>
                             <td class="font-mono text-xs sm:text-sm text-cpu-gold whitespace-nowrap">{{ task.request_number }}</td>
                             <td class="text-slate-200">{{ task.crew_names|join:", " }}</td>
-                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_start }}</td>
-                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_end }}</td>
+                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_start_display|default:task.planned_start }}</td>
+                            <td class="text-slate-300 tabular-nums whitespace-nowrap">{{ task.planned_end_display|default:task.planned_end }}</td>
                             <td>
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     {% if task.status == 'In Progress' %}
@@ -103,7 +107,7 @@
                                     {% else %}
                                     <span class="inline-flex items-center rounded-full border border-slate-600 bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200 whitespace-nowrap">{{ task.status }}</span>
                                     {% endif %}
-                                    {% if task.planned_end < today and task.status != 'Finished' %}
+                                    {% if task.is_overdue %}
                                     <span class="inline-flex items-center rounded-full border border-red-400/50 bg-red-500/25 px-2.5 py-1 text-xs font-bold text-red-100 whitespace-nowrap">Overdue</span>
                                     {% endif %}
                                 </div>
@@ -115,6 +119,6 @@
             </div>
         </section>
     </main>
-    {{ tasks|json_script:"initial-task-data" }}
+    {{ initial_tasks|default:tasks|json_script:"initial-task-data" }}
 </body>
 </html>

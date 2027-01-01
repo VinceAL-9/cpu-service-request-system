@@ -35,6 +35,8 @@ from director.services import (
     director_decline_escalated,
     director_reject_requester,
     escalate_to_vpa,
+    get_director_monitoring_overview,
+    get_director_unit_monitoring_data,
     list_director_escalated_approvals,
     list_director_pending_requesters,
     list_incoming_triage_requests,
@@ -104,20 +106,50 @@ def director_login_view(request: HttpRequest) -> HttpResponse:
 @require_GET
 @role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
 def director_dashboard_view(request: HttpRequest) -> HttpResponse:
-    """Overview dashboard for Unit Director (IF-011); expanded with full analytics in Sprint 6 (FR-080)."""
+    """IF-011 / FR-080: Zero-crew-PII Unit Director Monitoring Dashboard across supervised units + Other Units."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
-    triage_count = list_incoming_triage_requests().count()
-    other_units_count = list_other_units_requests().count()
-    approvals_count = list_director_escalated_approvals().count() + list_director_pending_requesters().count()
+    overview = get_director_monitoring_overview()
     response = render(
         request,
         "director/dashboard.html",
         {
             "interface_id": "IF-011",
             "user_account": user,
-            "triage_count": triage_count,
-            "other_units_count": other_units_count,
-            "approvals_count": approvals_count,
+            **overview,
+        },
+        status=200,
+    )
+    add_never_cache_headers(response)
+    return response
+
+
+@require_GET
+@role_required(UserAccount.Role.UNIT_DIRECTOR, UserAccount.Role.VPA)
+def director_unit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
+    """IF-011 / FR-080: Zero-crew-PII Unit Director drilldown performance view for a Service Unit."""
+    user: UserAccount = request.user_account  # type: ignore[attr-defined]
+    try:
+        limit = max(1, min(int(request.GET.get("limit", 50)), 100))
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        offset = max(0, int(request.GET.get("offset", 0)))
+    except (TypeError, ValueError):
+        offset = 0
+
+    unit_data = get_director_unit_monitoring_data(unit_id, limit=limit, offset=offset)
+    if unit_data is None:
+        return plain_text_response("Service unit not found.", status=404, never_cache=True)
+
+    response = render(
+        request,
+        "director/unit_view.html",
+        {
+            "interface_id": "IF-011",
+            "user_account": user,
+            "page_limit": limit,
+            "page_offset": offset,
+            **unit_data,
         },
         status=200,
     )

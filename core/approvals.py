@@ -1,9 +1,10 @@
 """Shared IF-011 administrative approval queue services (FR-048, FR-050..FR-054, FR-056, NFR-016)."""
 
 import logging
+from typing import TypedDict
 
 from django.db import DatabaseError, transaction
-from django.db.models import QuerySet
+from django.db.models import Count, F, Max, Q, QuerySet, Sum
 
 from core.models import (
     PRIORITY_RANK_MAP,
@@ -541,3 +542,345 @@ def override_open_task_priority(
         ) from exc
 
     return locked_task
+
+
+class UnitMonitoringTaskRow(TypedDict):
+    """PII-free task row projection for IF-011 VPA & Unit Director monitoring views (FR-051, FR-080, NFR-016)."""
+
+    task_id: int
+    request_id: int
+    request_number: str
+    description: str
+    priority_level: str
+    priority_rank: int
+    status: str
+    planned_start: object
+    planned_end: object
+    actual_start: object
+    actual_finish: object
+    delay_days: int | None
+    actual_duration_days: object
+    satisfaction_rating: int | None
+    request_status: str
+    submitted_at: object
+    target_completion_at: object
+
+
+def get_unit_monitoring_data(
+    unit_id: int,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, object] | None:
+    """Return zero-PII unit performance metrics and bounded task rows in O(1) SQL queries (FR-051, FR-080, NFR-012, NFR-016)."""
+    bounded_limit = max(1, min(limit, 100))
+    bounded_offset = max(0, offset)
+
+    unit = (
+        Unit.objects.only("unit_id", "name", "supervision_group", "is_active")
+        .filter(unit_id=unit_id)
+        .first()
+    )
+    if unit is None:
+        return None
+
+    request_counts = dict(
+        ServiceRequest.objects.filter(unit_id=unit_id)
+        .values_list("status")
+        .annotate(cnt=Count("request_id"))
+    )
+
+    task_qs = Task.objects.filter(request__unit_id=unit_id)
+    grouped_tasks = list(
+        task_qs.values("status", "priority_level").annotate(
+            cnt=Count("task_id"),
+            delayed_cnt=Count("task_id", filter=Q(delay_days__gt=0)),
+            sum_delay=Sum("delay_days"),
+            cnt_delay=Count("delay_days"),
+            max_delay=Max("delay_days"),
+            sum_rating=Sum("satisfaction_rating"),
+            cnt_rating=Count("satisfaction_rating"),
+        )
+    )
+
+    task_counts: dict[str, int] = {}
+    priority_counts: dict[str, int] = {}
+    delayed_tasks_count = 0
+    total_delay_sum = 0
+    total_delay_cnt = 0
+    max_delay_days: int | None = None
+    total_rating_sum = 0
+    total_rating_cnt = 0
+
+    for grp in grouped_tasks:
+        st = grp["status"]
+        pr = grp["priority_level"]
+        c = int(grp["cnt"] or 0)
+        task_counts[st] = task_counts.get(st, 0) + c
+        priority_counts[pr] = priority_counts.get(pr, 0) + c
+        delayed_tasks_count += int(grp["delayed_cnt"] or 0)
+        if grp["cnt_delay"]:
+            total_delay_sum += int(grp["sum_delay"] or 0)
+            total_delay_cnt += int(grp["cnt_delay"] or 0)
+            grp_max = int(grp["max_delay"]) if grp["max_delay"] is not None else 0
+            max_delay_days = grp_max if max_delay_days is None else max(max_delay_days, grp_max)
+        if grp["cnt_rating"]:
+            total_rating_sum += int(grp["sum_rating"] or 0)
+            total_rating_cnt += int(grp["cnt_rating"] or 0)
+
+    avg_delay_days: float | None = (
+        total_delay_sum / total_delay_cnt if total_delay_cnt > 0 else None
+    )
+    avg_rating: float | None = (
+        total_rating_sum / total_rating_cnt if total_rating_cnt > 0 else None
+    )
+
+    total_requests = sum(request_counts.values())
+    total_tasks = sum(task_counts.values())
+
+    rows: list[UnitMonitoringTaskRow] = [
+        {
+            "task_id": row["task_id"],
+            "request_id": row["request_id"],
+            "request_number": row["request__request_number"],
+            "description": row["description"],
+            "priority_level": row["priority_level"],
+            "priority_rank": row["priority_rank"],
+            "status": row["status"],
+            "planned_start": row["planned_start"],
+            "planned_end": row["planned_end"],
+            "actual_start": row["actual_start"],
+            "actual_finish": row["actual_finish"],
+            "delay_days": row["delay_days"],
+            "actual_duration_days": row["actual_duration_days"],
+            "satisfaction_rating": row["satisfaction_rating"],
+            "request_status": row["request__status"],
+            "submitted_at": row["request__submitted_at"],
+            "target_completion_at": row["request__target_completion_at"],
+        }
+        for row in task_qs.order_by(
+            "-priority_rank",
+            F("request__target_completion_at").asc(nulls_last=True),
+            "planned_start",
+            "task_id",
+        ).values(
+            "task_id",
+            "request_id",
+            "request__request_number",
+            "description",
+            "priority_level",
+            "priority_rank",
+            "status",
+            "planned_start",
+            "planned_end",
+            "actual_start",
+            "actual_finish",
+            "delay_days",
+            "actual_duration_days",
+            "satisfaction_rating",
+            "request__status",
+            "request__submitted_at",
+            "request__target_completion_at",
+        )[bounded_offset : bounded_offset + bounded_limit]
+    ]
+
+    return {
+        "unit": unit,
+        "total_requests": total_requests,
+        "total_tasks": total_tasks,
+        "delayed_tasks_count": delayed_tasks_count,
+        "max_delay_days": max_delay_days,
+        "rated_tasks_count": total_rating_cnt,
+        "request_status_counts": [
+            {"status": status, "count": request_counts.get(status, 0)}
+            for status in ServiceRequest.Status.values
+        ],
+        "task_status_counts": [
+            {"status": status, "count": task_counts.get(status, 0)}
+            for status in Task.Status.values
+        ],
+        "priority_counts": [
+            {"priority": level, "count": priority_counts.get(level, 0)}
+            for level in PriorityLevel.values
+        ],
+        "avg_delay_days": avg_delay_days,
+        "avg_rating": avg_rating,
+        "tasks": rows,
+        "has_prev": bounded_offset > 0,
+        "has_next": (bounded_offset + bounded_limit) < total_tasks,
+        "prev_offset": max(0, bounded_offset - bounded_limit),
+        "next_offset": bounded_offset + bounded_limit,
+    }
+
+
+def get_director_monitoring_overview() -> dict[str, object]:
+    """Return O(1)-query, zero-crew-PII operational monitoring metrics across supervised & Other Units (FR-080, FR-077, NFR-012, NFR-016)."""
+    units = list(
+        Unit.objects.only("unit_id", "name", "supervision_group", "is_active")
+        .order_by("supervision_group", "name", "unit_id")
+    )
+    unit_map = {u.unit_id: u for u in units}
+    supervised_ids = {
+        u.unit_id for u in units if u.supervision_group == Unit.SupervisionGroup.UNDER_DIRECTOR
+    }
+    other_ids = {
+        u.unit_id for u in units if u.supervision_group == Unit.SupervisionGroup.OTHER_UNITS
+    }
+
+    sr_groups = list(
+        ServiceRequest.objects.values(
+            "unit_id",
+            "status",
+            "triage_priority",
+            "escalation_level",
+        ).annotate(cnt=Count("request_id"))
+    )
+
+    task_groups = list(
+        Task.objects.values(
+            "request__unit_id",
+            "status",
+            "priority_level",
+        ).annotate(
+            cnt=Count("task_id"),
+            delayed_cnt=Count("task_id", filter=Q(delay_days__gt=0)),
+            sum_delay=Sum("delay_days"),
+            cnt_delay=Count("delay_days"),
+            max_delay=Max("delay_days"),
+            sum_rating=Sum("satisfaction_rating"),
+            cnt_rating=Count("satisfaction_rating"),
+        )
+    )
+
+    pending_requesters_count = list_pending_requester_registrations().count()
+
+    triage_count = 0
+    director_escalated_count = 0
+    sup_req_status: dict[str, int] = {}
+    per_unit_req_count: dict[int, int] = {u.unit_id: 0 for u in units}
+    other_units_total = 0
+    other_units_prio: dict[str, int] = {}
+
+    for row in sr_groups:
+        uid = row["unit_id"]
+        st = row["status"]
+        prio = row["triage_priority"] or ""
+        esc = row["escalation_level"]
+        c = int(row["cnt"] or 0)
+
+        if st == ServiceRequest.Status.SUBMITTED and uid is None:
+            triage_count += c
+        if st == ServiceRequest.Status.FOR_APPROVAL and esc == EscalationLevel.DIRECTOR:
+            director_escalated_count += c
+
+        if uid in supervised_ids:
+            sup_req_status[st] = sup_req_status.get(st, 0) + c
+            per_unit_req_count[uid] = per_unit_req_count.get(uid, 0) + c
+        elif uid in other_ids and st != ServiceRequest.Status.SUBMITTED:
+            other_units_total += c
+            per_unit_req_count[uid] = per_unit_req_count.get(uid, 0) + c
+            if prio in PriorityLevel.values:
+                other_units_prio[prio] = other_units_prio.get(prio, 0) + c
+
+    sup_task_status: dict[str, int] = {}
+    sup_task_prio: dict[str, int] = {}
+    per_unit_task_count: dict[int, int] = {u.unit_id: 0 for u in units}
+    per_unit_delayed: dict[int, int] = {u.unit_id: 0 for u in units}
+    per_unit_delay_sum: dict[int, int] = {u.unit_id: 0 for u in units}
+    per_unit_delay_cnt: dict[int, int] = {u.unit_id: 0 for u in units}
+    per_unit_rating_sum: dict[int, int] = {u.unit_id: 0 for u in units}
+    per_unit_rating_cnt: dict[int, int] = {u.unit_id: 0 for u in units}
+
+    total_delayed_tasks = 0
+    total_delay_sum = 0
+    total_delay_cnt = 0
+    max_delay_days: int | None = None
+    total_rating_sum = 0
+    total_rating_cnt = 0
+
+    for grp in task_groups:
+        uid = grp["request__unit_id"]
+        if uid not in supervised_ids:
+            continue
+        st = grp["status"]
+        pr = grp["priority_level"]
+        c = int(grp["cnt"] or 0)
+        d_cnt = int(grp["delayed_cnt"] or 0)
+
+        sup_task_status[st] = sup_task_status.get(st, 0) + c
+        sup_task_prio[pr] = sup_task_prio.get(pr, 0) + c
+        per_unit_task_count[uid] = per_unit_task_count.get(uid, 0) + c
+        per_unit_delayed[uid] = per_unit_delayed.get(uid, 0) + d_cnt
+        total_delayed_tasks += d_cnt
+
+        if grp["cnt_delay"]:
+            s_d = int(grp["sum_delay"] or 0)
+            c_d = int(grp["cnt_delay"] or 0)
+            per_unit_delay_sum[uid] += s_d
+            per_unit_delay_cnt[uid] += c_d
+            total_delay_sum += s_d
+            total_delay_cnt += c_d
+            g_max = int(grp["max_delay"]) if grp["max_delay"] is not None else 0
+            max_delay_days = g_max if max_delay_days is None else max(max_delay_days, g_max)
+
+        if grp["cnt_rating"]:
+            s_r = int(grp["sum_rating"] or 0)
+            c_r = int(grp["cnt_rating"] or 0)
+            per_unit_rating_sum[uid] += s_r
+            per_unit_rating_cnt[uid] += c_r
+            total_rating_sum += s_r
+            total_rating_cnt += c_r
+
+    supervised_unit_rows = []
+    for uid in sorted(supervised_ids, key=lambda x: (unit_map[x].name, x)):
+        u = unit_map[uid]
+        d_cnt = per_unit_delay_cnt[uid]
+        r_cnt = per_unit_rating_cnt[uid]
+        supervised_unit_rows.append(
+            {
+                "unit": u,
+                "total_requests": per_unit_req_count[uid],
+                "total_tasks": per_unit_task_count[uid],
+                "delayed_tasks_count": per_unit_delayed[uid],
+                "avg_delay_days": (per_unit_delay_sum[uid] / d_cnt) if d_cnt > 0 else None,
+                "avg_rating": (per_unit_rating_sum[uid] / r_cnt) if r_cnt > 0 else None,
+            }
+        )
+
+    other_unit_rows = [
+        {
+            "unit": unit_map[uid],
+            "routed_count": per_unit_req_count[uid],
+        }
+        for uid in sorted(other_ids, key=lambda x: (unit_map[x].name, x))
+    ]
+
+    return {
+        "triage_count": triage_count,
+        "other_units_count": other_units_total,
+        "approvals_count": director_escalated_count + pending_requesters_count,
+        "total_supervised_requests": sum(sup_req_status.values()),
+        "total_supervised_tasks": sum(sup_task_status.values()),
+        "delayed_tasks_count": total_delayed_tasks,
+        "max_delay_days": max_delay_days,
+        "avg_delay_days": (total_delay_sum / total_delay_cnt) if total_delay_cnt > 0 else None,
+        "avg_rating": (total_rating_sum / total_rating_cnt) if total_rating_cnt > 0 else None,
+        "request_status_counts": [
+            {"status": st, "count": sup_req_status.get(st, 0)}
+            for st in ServiceRequest.Status.values
+        ],
+        "task_status_counts": [
+            {"status": st, "count": sup_task_status.get(st, 0)}
+            for st in Task.Status.values
+        ],
+        "priority_counts": [
+            {"priority": pr, "count": sup_task_prio.get(pr, 0)}
+            for pr in PriorityLevel.values
+        ],
+        "other_units_priority_counts": [
+            {"priority": pr, "count": other_units_prio.get(pr, 0)}
+            for pr in PriorityLevel.values
+        ],
+        "supervised_units": supervised_unit_rows,
+        "other_units_summary": other_unit_rows,
+    }

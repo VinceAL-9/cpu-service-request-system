@@ -1624,3 +1624,849 @@ class UsabilityFormsNFR015TC225Tests(TestCase):
         self.assertIn('aria-describedby="id_planned_end_error"', bad_html)
         self.assertIn('id="id_planned_end_error"', bad_html)
         self.assertIn("Planned end cannot be before planned start.", bad_html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class AvailabilityHealthCheckNFR013TC223Tests(TestCase):
+    """TC-223 / NFR-013: Weekday operational availability (>= 99.0%, 07:30-17:00 UTC+08:00) & /healthz/ probe."""
+
+    def test_tc223_healthz_returns_200_when_database_is_healthy_and_never_caches(self) -> None:
+        resp = self.client.get(reverse("core:healthz"), secure=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"status": "ok"})
+        self.assertIn("no-store", resp.headers.get("Cache-Control", "").lower())
+
+    def test_tc223_healthz_returns_503_on_database_outage_without_leaking_metadata(self) -> None:
+        with self.assertLogs("core.views", level="ERROR"):
+            with patch(
+                "core.views.connection.cursor",
+                side_effect=DatabaseError("postgresql://secret_user:secret_pw@ep-neon.aws.neon.tech/neondb"),
+            ):
+                resp = self.client.get(reverse("core:healthz"), secure=True)
+        self.assertEqual(resp.status_code, 503)
+        body = resp.content.decode("utf-8")
+        self.assertEqual(resp.json(), {"status": "unavailable"})
+        self.assertNotIn("secret_user", body)
+        self.assertNotIn("secret_pw", body)
+        self.assertNotIn("neon.tech", body)
+        self.assertIn("no-store", resp.headers.get("Cache-Control", "").lower())
+
+    def test_tc223_neon_pooling_config_and_weekday_operational_window_exclude_weekends(self) -> None:
+        from datetime import timedelta
+        from core.views import (
+            WEEKDAY_AVAILABILITY_MINIMUM_PCT,
+            compute_weekday_operational_uptime_pct,
+            is_within_weekday_operational_window,
+        )
+
+        settings_source = (Path(settings.BASE_DIR) / "config" / "settings.py").read_text(encoding="utf-8")
+        self.assertIn("conn_max_age=600", settings_source)
+        self.assertIn("conn_health_checks=True", settings_source)
+        self.assertIn("ssl_require=True", settings_source)
+
+        # Monday 2026-12-28 in Asia/Manila (UTC+08:00)
+        self.assertFalse(is_within_weekday_operational_window(datetime(2026, 12, 28, 7, 29, tzinfo=MANILA_TZ)))
+        self.assertTrue(is_within_weekday_operational_window(datetime(2026, 12, 28, 7, 30, tzinfo=MANILA_TZ)))
+        self.assertTrue(is_within_weekday_operational_window(datetime(2026, 12, 28, 12, 0, tzinfo=MANILA_TZ)))
+        self.assertTrue(is_within_weekday_operational_window(datetime(2026, 12, 28, 17, 0, tzinfo=MANILA_TZ)))
+        self.assertFalse(is_within_weekday_operational_window(datetime(2026, 12, 28, 17, 1, tzinfo=MANILA_TZ)))
+
+        # Saturday 2026-12-26 & Sunday 2026-12-27 excluded per CON-12 (no weekend overtime commitment)
+        self.assertFalse(is_within_weekday_operational_window(datetime(2026, 12, 26, 10, 0, tzinfo=MANILA_TZ)))
+        self.assertFalse(is_within_weekday_operational_window(datetime(2026, 12, 27, 10, 0, tzinfo=MANILA_TZ)))
+
+        # Simulate 5-minute health-check probes across a full week (Mon-Sun) with 1 transient 5-minute drop on Wednesday
+        week_start = datetime(2026, 12, 28, 0, 0, tzinfo=MANILA_TZ)
+        outage_slot = datetime(2026, 12, 30, 11, 15, tzinfo=MANILA_TZ)
+        weekend_maintenance = datetime(2027, 1, 2, 10, 0, tzinfo=MANILA_TZ)  # Saturday
+        probes: list[tuple[datetime, bool]] = []
+        for step in range(7 * 24 * 12):
+            ts = week_start + timedelta(minutes=5 * step)
+            is_up = ts not in {outage_slot, weekend_maintenance}
+            probes.append((ts, is_up))
+
+        uptime_pct = compute_weekday_operational_uptime_pct(probes)
+        self.assertGreaterEqual(uptime_pct, WEEKDAY_AVAILABILITY_MINIMUM_PCT)
+        self.assertGreater(uptime_pct, 99.5)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class PerformanceNFR012TC222Tests(TestCase):
+    """TC-222 / NFR-012: <= 3.0s p95 server render latency & O(1) query scaling across all 4 core views at 5,000 records."""
+
+    def setUp(self) -> None:
+        from decimal import Decimal
+        from datetime import timedelta
+
+        cache.clear()
+        self.passcode = "PerfScale#2026!"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-5000",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-5000",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-5000",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-5000",
+            given_name="Clara",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS intake form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+        self.other_unit = Unit.objects.create(
+            name="Educational Media Services",
+            supervision_group=Unit.SupervisionGroup.OTHER_UNITS,
+            request_form_details="Logged outside active V1 FMS scope.",
+        )
+
+        # Seed 5,000 ServiceRequests (120 awaiting Director triage, 180 Other Units, 4,700 FMS) + 4,600 Tasks
+        base_dt = datetime(2026, 11, 2, 8, 0, tzinfo=MANILA_TZ)
+        priorities = (PriorityLevel.RED, PriorityLevel.ORANGE, PriorityLevel.YELLOW, PriorityLevel.BLUE)
+        ranks = {
+            PriorityLevel.RED: 4,
+            PriorityLevel.ORANGE: 3,
+            PriorityLevel.YELLOW: 2,
+            PriorityLevel.BLUE: 1,
+        }
+        task_statuses = (
+            Task.Status.PENDING,
+            Task.Status.IN_PROGRESS,
+            Task.Status.FINISHED,
+            Task.Status.CONFIRMED,
+        )
+
+        sr_batch: list[ServiceRequest] = []
+        for idx in range(1, 5001):
+            prio = priorities[idx % 4]
+            sub_dt = base_dt + timedelta(minutes=idx)
+            if idx <= 120:
+                # Incoming SUBMITTED requests in Director triage inbox (unit=None)
+                sr_batch.append(
+                    ServiceRequest(
+                        request_number=f"SR-2026-{idx:05d}",
+                        details=f"Submitted campus repair request #{idx} awaiting Phase 3 triage.",
+                        room_number=f"R{idx % 300:03d}",
+                        status=ServiceRequest.Status.SUBMITTED,
+                        requester=self.requester,
+                        office=self.office,
+                        building=self.building,
+                        unit=None,
+                        submitted_at=sub_dt,
+                    )
+                )
+            elif idx <= 300:
+                # Logged & routed to Other Units
+                sr_batch.append(
+                    ServiceRequest(
+                        request_number=f"SR-2026-{idx:05d}",
+                        details=f"Other unit external service request #{idx}.",
+                        room_number=f"R{idx % 300:03d}",
+                        status=ServiceRequest.Status.ROUTED,
+                        request_type=ServiceRequest.RequestType.MAINTENANCE_OPERATIONS,
+                        triage_category=ServiceRequest.Category.MULTIMEDIA_DEVICES,
+                        triage_priority=prio,
+                        triaged_at=sub_dt + timedelta(minutes=15),
+                        target_completion_at=sub_dt + timedelta(days=3),
+                        other_unit_contact="Engr. Roberto Lim",
+                        requester=self.requester,
+                        office=self.office,
+                        building=self.building,
+                        unit=self.other_unit,
+                        submitted_at=sub_dt,
+                    )
+                )
+            elif idx <= 400:
+                # Routed to FMS awaiting conversion
+                sr_batch.append(
+                    ServiceRequest(
+                        request_number=f"SR-2026-{idx:05d}",
+                        details=f"Routed FMS request #{idx} ready for unit task conversion.",
+                        room_number=f"R{idx % 300:03d}",
+                        status=ServiceRequest.Status.ROUTED,
+                        request_type=ServiceRequest.RequestType.MAINTENANCE_OPERATIONS,
+                        triage_category=ServiceRequest.Category.PLUMBING_SANITARY,
+                        triage_priority=prio,
+                        triaged_at=sub_dt + timedelta(minutes=10),
+                        target_completion_at=sub_dt + timedelta(days=2),
+                        requester=self.requester,
+                        office=self.office,
+                        building=self.building,
+                        unit=self.unit,
+                        submitted_at=sub_dt,
+                    )
+                )
+            else:
+                # 4,600 Processed FMS requests with 1:1 Tasks
+                sr_batch.append(
+                    ServiceRequest(
+                        request_number=f"SR-2026-{idx:05d}",
+                        details=f"Processed FMS maintenance request #{idx}.",
+                        room_number=f"R{idx % 300:03d}",
+                        status=ServiceRequest.Status.PROCESSED,
+                        request_type=ServiceRequest.RequestType.MAINTENANCE_OPERATIONS,
+                        triage_category=ServiceRequest.Category.ELECTRICAL,
+                        triage_priority=prio,
+                        triaged_at=sub_dt + timedelta(minutes=10),
+                        target_completion_at=sub_dt + timedelta(days=2),
+                        requester=self.requester,
+                        office=self.office,
+                        building=self.building,
+                        unit=self.unit,
+                        submitted_at=sub_dt,
+                    )
+                )
+
+        ServiceRequest.objects.bulk_create(sr_batch, batch_size=1000)
+        # Ensure submitted_at reflects seeded distribution (auto_now_add sets creation timestamp)
+        processed_srs = list(
+            ServiceRequest.objects.filter(
+                unit=self.unit,
+                status=ServiceRequest.Status.PROCESSED,
+            )
+            .order_by("request_id")
+            .values_list("request_id", flat=True)
+        )
+        self.assertEqual(ServiceRequest.objects.count(), 5000)
+        self.assertEqual(len(processed_srs), 4600)
+
+        task_batch: list[Task] = []
+        for offset, req_id in enumerate(processed_srs):
+            prio = priorities[offset % 4]
+            t_status = task_statuses[offset % 4]
+            p_start = base_dt + timedelta(hours=offset % 500)
+            p_end = p_start + timedelta(hours=8)
+            is_done = t_status in {Task.Status.FINISHED, Task.Status.CONFIRMED}
+            task_batch.append(
+                Task(
+                    description=f"FMS operational maintenance task #{offset + 1}",
+                    priority_level=prio,
+                    priority_rank=ranks[prio],
+                    planned_start=p_start,
+                    planned_end=p_end,
+                    actual_start=p_start if t_status != Task.Status.PENDING else None,
+                    actual_finish=p_end if is_done else None,
+                    actual_duration_days=Decimal("0.33") if is_done else None,
+                    delay_days=Decimal("0.25") if (is_done and offset % 5 == 0) else (Decimal("0.00") if is_done else None),
+                    satisfaction_rating=((offset % 5) + 1) if t_status == Task.Status.CONFIRMED else None,
+                    confirmed_at=p_end + timedelta(hours=1) if t_status == Task.Status.CONFIRMED else None,
+                    status=t_status,
+                    request_id=req_id,
+                )
+            )
+        Task.objects.bulk_create(task_batch, batch_size=1000)
+        self.assertEqual(Task.objects.count(), 4600)
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        cache.clear()
+        self.client.logout()
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    @staticmethod
+    def _p95(samples: list[float]) -> float:
+        ordered = sorted(samples)
+        idx = max(0, min(len(ordered) - 1, int(round(0.95 * len(ordered))) - 1))
+        return ordered[idx]
+
+    def test_tc222_composite_indexes_and_p95_under_3s_with_constant_o1_queries_at_5000_records(self) -> None:
+        import time
+        from django.test.utils import CaptureQueriesContext
+
+        sr_index_names = {idx.name for idx in ServiceRequest._meta.indexes}
+        task_index_names = {idx.name for idx in Task._meta.indexes}
+        self.assertTrue(
+            {"idx_sr_unit_status_sub", "idx_sr_status_triaged", "idx_sr_requester_submitted"}.issubset(sr_index_names)
+        )
+        self.assertIn("idx_task_status_prio_start", task_index_names)
+
+        benchmarks = (
+            (
+                "VPA Performance View",
+                self.vpa,
+                reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id}),
+                12,
+            ),
+            (
+                "Unit Director Triage Queue",
+                self.director,
+                reverse("director:triage_queue"),
+                12,
+            ),
+            (
+                "Unit Director Monitoring Dashboard",
+                self.director,
+                reverse("director:dashboard"),
+                12,
+            ),
+            (
+                "Supervisor Task List",
+                self.staff,
+                reverse("unit:dashboard"),
+                12,
+            ),
+        )
+
+        for label, actor, url, max_queries in benchmarks:
+            with self.subTest(view=label):
+                self._login(actor)
+
+                # Warm-up + constant O(1) query-count verification (no N+1 across 5,000 rows)
+                with CaptureQueriesContext(connection) as ctx:
+                    warm_resp = self.client.get(url, secure=True)
+                self.assertEqual(warm_resp.status_code, 200)
+                baseline_queries = len(ctx)
+                self.assertLessEqual(
+                    baseline_queries,
+                    max_queries,
+                    f"{label} executed {baseline_queries} SQL queries (expected O(1) <= {max_queries}).",
+                )
+
+                with self.assertNumQueries(baseline_queries):
+                    check_resp = self.client.get(url, secure=True)
+                self.assertEqual(check_resp.status_code, 200)
+
+                timings: list[float] = []
+                for _ in range(20):
+                    t0 = time.perf_counter()
+                    resp = self.client.get(url, secure=True)
+                    timings.append(time.perf_counter() - t0)
+                    self.assertEqual(resp.status_code, 200)
+
+                p95_latency = self._p95(timings)
+                self.assertLessEqual(
+                    p95_latency,
+                    3.0,
+                    f"{label} p95 render latency {p95_latency:.3f}s exceeded 3.0s limit at 5,000 records.",
+                )
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="tc050-test-display-signing-key-2026",
+)
+class CrossBrowserResponsiveNFR007TC050Tests(TestCase):
+    """TC-050 / NFR-007: Responsive Tailwind CSS v4 layouts across desktop, FMS crew monitor, and mobile viewports."""
+
+    def setUp(self) -> None:
+        from django.core import signing
+
+        cache.clear()
+        self.passcode = "Responsive#2026!"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="College of Arts and Sciences")
+        self.building = Building.objects.create(name="Main Academic Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-050",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-050",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-050",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-050",
+            given_name="Clara",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Standard FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+        self.display_token = signing.dumps(
+            {"unit_id": self.unit.unit_id},
+            key=settings.FMS_DISPLAY_SIGNING_KEY,
+            salt="crew.task-display",
+            compress=True,
+        )
+
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-05001",
+            details="Replace damaged corridor light fixture.",
+            room_number="102",
+            status=ServiceRequest.Status.PROCESSED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        cache.clear()
+        self.client.logout()
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc050_tailwind_sources_compiled_css_and_all_role_and_monitor_screens_are_responsive(self) -> None:
+        base_dir = Path(settings.BASE_DIR)
+        input_css = (base_dir / "assets" / "css" / "input.css").read_text(encoding="utf-8")
+        for expected_source in (
+            '../../core/templates',
+            '../../requester/templates',
+            '../../unit/templates',
+            '../../vpa/templates',
+            '../../director/templates',
+            '../../crew/templates',
+            '../../static/js',
+        ):
+            self.assertIn(expected_source, input_css)
+
+        compiled_css_path = base_dir / "static" / "css" / "app.css"
+        self.assertTrue(compiled_css_path.is_file(), "Compiled static/css/app.css must exist.")
+        self.assertGreater(compiled_css_path.stat().st_size, 10_000)
+
+        # Public / unauthenticated screens (auth + registration + public FMS wall monitor)
+        public_urls = (
+            reverse("core:login"),
+            reverse("requester:register"),
+            reverse("crew:task_display", kwargs={"token": self.display_token}),
+        )
+        for url in public_urls:
+            with self.subTest(public_url=url):
+                resp = self.client.get(url, secure=True)
+                self.assertEqual(resp.status_code, 200)
+                html = resp.content.decode("utf-8")
+                self.assertIn('<meta name="viewport"', html)
+                self.assertIn("width=device-width", html)
+                self.assertIn("/static/css/app.css", html)
+                for cdn in ("cdn.tailwindcss.com", "unpkg.com", "cdn.jsdelivr.net", "fonts.googleapis.com"):
+                    self.assertNotIn(cdn, html)
+
+        # Authenticated Must-Have workflows across VPA, Unit Director, Unit Staff,Requester, and Crew Roster
+        role_screens: tuple[tuple[UserAccount, tuple[str, ...]], ...] = (
+            (
+                self.vpa,
+                (
+                    reverse("vpa:dashboard"),
+                    reverse("vpa:approvals"),
+                    reverse("vpa:unit_register"),
+                    reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id}),
+                ),
+            ),
+            (
+                self.director,
+                (
+                    reverse("director:dashboard"),
+                    reverse("director:triage_queue"),
+                    reverse("director:other_units"),
+                    reverse("director:approvals"),
+                    reverse("director:unit_view", kwargs={"unit_id": self.unit.unit_id}),
+                ),
+            ),
+            (
+                self.staff,
+                (
+                    reverse("unit:dashboard"),
+                    reverse("unit:phone_request_encode"),
+                    reverse("crew:dashboard"),
+                    reverse("crew:create"),
+                ),
+            ),
+            (
+                self.requester,
+                (
+                    reverse("requester:dashboard"),
+                    reverse("requester:request_create"),
+                    reverse("requester:request_detail", kwargs={"request_id": self.sr.request_id}),
+                    reverse("core:passcode_change"),
+                ),
+            ),
+        )
+
+        for actor, urls in role_screens:
+            self._login(actor)
+            for url in urls:
+                with self.subTest(role=actor.role, url=url):
+                    resp = self.client.get(url, secure=True)
+                    self.assertEqual(resp.status_code, 200)
+                    html = resp.content.decode("utf-8")
+                    self.assertIn('<meta name="viewport"', html)
+                    self.assertIn("width=device-width", html)
+                    self.assertIn("/static/css/app.css", html)
+                    # Verify desktop sidebar + mobile drawer responsive shell bindings remain intact
+                    self.assertIn("desktop-sidebar", html)
+                    self.assertIn("railCollapsed ? 'w-20' : 'w-64'", html)
+                    self.assertIn("lg:hidden", html)
+                    for cdn in ("cdn.tailwindcss.com", "unpkg.com", "cdn.jsdelivr.net", "fonts.googleapis.com"):
+                        self.assertNotIn(cdn, html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class DataPrivacyRA10173NFR016TC226Tests(TestCase):
+    """TC-226 / NFR-016: RA 10173 data minimization, zero-PII monitoring, UI-only DECLINED/DISCARDED hiding, consent & 1-yr pruning."""
+
+    def setUp(self) -> None:
+        from decimal import Decimal
+
+        cache.clear()
+        self.passcode = "PrivacyRA10173#!"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="Office of the University Registrar")
+        self.building = Building.objects.create(name="Administration Building")
+
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-226",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.director = UserAccount.objects.create(
+            login_id="DIR-226",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-226",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.requester = UserAccount.objects.create(
+            login_id="EMP-RA9921",
+            given_name="uniquereqgiven",
+            family_name="uniquereqfamily",
+            affiliation="Registrar Secret Staff Note",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Standard FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+        self.crew = CrewMember.objects.create(
+            given_name="uniquecrewgiven",
+            family_name="uniquecrewfamily",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        # 1. SUBMITTED request in Director Triage Queue
+        self.triage_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-22601",
+            details="Broken window latch on second floor.",
+            room_number="A-204",
+            status=ServiceRequest.Status.SUBMITTED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=None,
+        )
+
+        # 2. Active PROCESSED request + Task with assigned Crew + phone caller PII
+        self.active_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-22602",
+            details="Burst water line near registrar counter.",
+            room_number="A-101",
+            caller_name="uniquecallerperson",
+            source=ServiceRequest.Source.PHONE,
+            is_emergency=True,
+            status=ServiceRequest.Status.PROCESSED,
+            triage_priority=PriorityLevel.RED,
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.active_task = Task.objects.create(
+            description="Repair registrar water pipe",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 12, 20, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 12, 20, 17, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 12, 20, 8, 30, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 12, 20, 15, 30, tzinfo=MANILA_TZ),
+            actual_duration_days=Decimal("0.29"),
+            delay_days=Decimal("0.00"),
+            satisfaction_rating=5,
+            status=Task.Status.CONFIRMED,
+            request=self.active_sr,
+        )
+        TaskAssignment.objects.create(task=self.active_task, crew=self.crew)
+
+        # 3. DECLINED request & DISCARDED task (hidden from IF-013 UI, preserved in PostgreSQL/DB & AuditLogEntry)
+        self.declined_sr = ServiceRequest.objects.create(
+            request_number="SR-2026-22603",
+            details="Declined structural alteration request.",
+            room_number="A-305",
+            status=ServiceRequest.Status.DECLINED,
+            decline_reason="Requires external capital project board.",
+            requester=self.requester,
+            office=self.office,
+            building=self.building,
+            unit=self.unit,
+        )
+        self.discarded_task = Task.objects.create(
+            description="Discarded structural wall removal task",
+            priority_level=PriorityLevel.BLUE,
+            planned_start=datetime(2026, 12, 21, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 12, 24, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.DISCARDED,
+            request=self.declined_sr,
+        )
+        self.decline_audit = AuditLogEntry.objects.create(
+            action=AuditLogEntry.Action.DIRECTOR_DECISION,
+            old_value="Request=For Approval; Task=Awaiting Approval",
+            new_value="Request=Declined; Task=Discarded",
+            reason="Requires external capital project board.",
+            user=self.director,
+            request=self.declined_sr,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _login(self, user: UserAccount) -> None:
+        cache.clear()
+        self.client.logout()
+        resp = self.client.post(
+            reverse("core:login"),
+            data={"login_id": user.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_tc226_zero_pii_monitoring_and_operational_only_director_triage(self) -> None:
+        # VPA Performance View (FR-051): 0 requester PII, 0 caller PII, 0 crew PII
+        self._login(self.vpa)
+        vpa_resp = self.client.get(reverse("vpa:unit_view", kwargs={"unit_id": self.unit.unit_id}), secure=True)
+        self.assertEqual(vpa_resp.status_code, 200)
+        vpa_html = vpa_resp.content.decode("utf-8")
+        self.assertIn("SR-2026-22602", vpa_html)
+        for forbidden_pii in (
+            "uniquereqgiven",
+            "uniquereqfamily",
+            "EMP-RA9921",
+            "Registrar Secret Staff Note",
+            "uniquecallerperson",
+            "uniquecrewgiven",
+            "uniquecrewfamily",
+            self.requester.passcode_hash,
+        ):
+            self.assertNotIn(forbidden_pii, vpa_html)
+
+        # Director Monitoring Dashboard & Unit View (FR-080): 0 crew PII
+        self._login(self.director)
+        for dir_url in (
+            reverse("director:dashboard"),
+            reverse("director:unit_view", kwargs={"unit_id": self.unit.unit_id}),
+        ):
+            dir_resp = self.client.get(dir_url, secure=True)
+            self.assertEqual(dir_resp.status_code, 200)
+            dir_html = dir_resp.content.decode("utf-8")
+            self.assertNotIn("uniquecrewgiven", dir_html)
+            self.assertNotIn("uniquecrewfamily", dir_html)
+            self.assertNotIn(self.requester.passcode_hash, dir_html)
+
+        # Director Triage Queue (FR-076): operational routing fields only, 0 crew/requester PII
+        triage_resp = self.client.get(reverse("director:triage_queue"), secure=True)
+        self.assertEqual(triage_resp.status_code, 200)
+        triage_html = triage_resp.content.decode("utf-8")
+        self.assertIn("SR-2026-22601", triage_html)
+        self.assertIn("Broken window latch on second floor.", triage_html)
+        self.assertIn("Administration Building", triage_html)
+        for forbidden in ("uniquecrewgiven", "uniquecrewfamily", "uniquereqgiven", "EMP-RA9921", self.requester.passcode_hash):
+            self.assertNotIn(forbidden, triage_html)
+
+    def test_tc226_unit_ui_hides_declined_and_discarded_while_preserving_db_and_audit_immutability(self) -> None:
+        self._login(self.staff)
+        unit_resp = self.client.get(reverse("unit:dashboard"), secure=True)
+        self.assertEqual(unit_resp.status_code, 200)
+        unit_html = unit_resp.content.decode("utf-8")
+        self.assertIn("SR-2026-22602", unit_html)
+        self.assertNotIn("SR-2026-22603", unit_html)
+        self.assertNotIn("Discarded structural wall removal task", unit_html)
+
+        # 100% preserved and immutable in database and AuditLogEntry (FR-041, BR-32)
+        self.assertTrue(
+            ServiceRequest.objects.filter(
+                request_id=self.declined_sr.request_id,
+                status=ServiceRequest.Status.DECLINED,
+            ).exists()
+        )
+        self.assertTrue(
+            Task.objects.filter(
+                task_id=self.discarded_task.task_id,
+                status=Task.Status.DISCARDED,
+            ).exists()
+        )
+        self.assertTrue(AuditLogEntry.objects.filter(pk=self.decline_audit.pk).exists())
+        with self.assertRaises(ServiceRequestDeletionError):
+            self.declined_sr.delete()
+
+    def test_tc226_registration_consent_https_headers_and_1_year_read_notification_pruning(self) -> None:
+        from datetime import timedelta
+        from io import StringIO
+        from django.core.management import call_command
+        from django.utils import timezone
+
+        # Explicit RA 10173 privacy consent required on registration (FR-055)
+        self.client.logout()
+        no_consent = self.client.post(
+            reverse("requester:register"),
+            data={
+                "given_name": "Elena",
+                "family_name": "Villanueva",
+                "login_id": "EMP-CONSENT1",
+                "office": self.office.office_id,
+                "affiliation": "Registrar Staff",
+                "passcode": "Consent#2026!",
+                "confirm_passcode": "Consent#2026!",
+            },
+            secure=True,
+        )
+        self.assertEqual(no_consent.status_code, 400)
+        self.assertFalse(UserAccount.objects.filter(login_id="EMP-CONSENT1").exists())
+
+        with_consent = self.client.post(
+            reverse("requester:register"),
+            data={
+                "given_name": "Elena",
+                "family_name": "Villanueva",
+                "login_id": "EMP-CONSENT1",
+                "office": self.office.office_id,
+                "affiliation": "Registrar Staff",
+                "passcode": "Consent#2026!",
+                "confirm_passcode": "Consent#2026!",
+                "privacy_consent": "on",
+            },
+            secure=True,
+        )
+        self.assertIn(with_consent.status_code, (200, 201, 302))
+        registered = UserAccount.objects.get(login_id="EMP-CONSENT1")
+        self.assertIsNotNone(registered.privacy_consent_at)
+
+        # Production HTTPS & cookie hardening baseline in settings.py
+        self.assertEqual(settings.SECURE_PROXY_SSL_HEADER, ("HTTP_X_FORWARDED_PROTO", "https"))
+        self.assertTrue(settings.SESSION_COOKIE_HTTPONLY)
+        self.assertTrue(settings.CSRF_COOKIE_HTTPONLY)
+        self.assertEqual(settings.X_FRAME_OPTIONS, "DENY")
+
+        # 1-year read notification pruning (AS-12): only read notifications > 365 days are deleted
+        now = timezone.now()
+        expired_read = Notification.objects.create(
+            message="Old read notification",
+            created_at=now - timedelta(days=370),
+            read_at=now - timedelta(days=366),
+            user=self.requester,
+            request=self.active_sr,
+        )
+
+        recent_read = Notification.objects.create(
+            message="Recent read notification",
+            created_at=now - timedelta(days=125),
+            read_at=now - timedelta(days=120),
+            user=self.requester,
+            request=self.active_sr,
+        )
+
+        expired_unread = Notification.objects.create(
+            message="Old unread notification must be kept",
+            created_at=now - timedelta(days=400),
+            read_at=None,
+            user=self.requester,
+            request=self.active_sr,
+        )
+
+        out = StringIO()
+        call_command("prune_read_notifications", stdout=out)
+        self.assertIn("Pruned 1 read notification(s)", out.getvalue())
+        self.assertFalse(Notification.objects.filter(pk=expired_read.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=recent_read.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=expired_unread.pk).exists())

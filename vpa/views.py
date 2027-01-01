@@ -149,7 +149,6 @@ def vpa_unit_view(request: HttpRequest, unit_id: int) -> HttpResponse:
         {
             "interface_id": "IF-011",
             "user_account": user,
-            "units": list_registered_units(),
             "page_limit": limit,
             "page_offset": offset,
             **unit_view_data,

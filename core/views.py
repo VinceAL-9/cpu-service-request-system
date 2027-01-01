@@ -1,9 +1,16 @@
-"""Shared authentication and entry-point views for all user classes."""
+"""Shared authentication, health-check, and entry-point views for all user classes."""
+
+from collections.abc import Iterable
+from datetime import datetime, time
+import logging
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib import messages
-from django.http import HttpRequest, HttpResponse
+from django.db import DatabaseError, connection
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
@@ -22,6 +29,60 @@ from core.models import (
     UserAccount,
 )
 from core.responses import plain_text_response
+
+logger = logging.getLogger(__name__)
+
+MANILA_TZ = ZoneInfo("Asia/Manila")
+OPERATIONAL_HOURS_START = time(7, 30)
+OPERATIONAL_HOURS_END = time(17, 0)
+WEEKDAY_AVAILABILITY_MINIMUM_PCT = 99.0
+
+
+def is_within_weekday_operational_window(dt: datetime) -> bool:
+    """Return True iff dt falls within Monday–Friday 07:30–17:00 Asia/Manila (NFR-013, CON-12)."""
+    aware = timezone.make_aware(dt, MANILA_TZ) if timezone.is_naive(dt) else dt
+    local_dt = aware.astimezone(MANILA_TZ)
+    if local_dt.weekday() >= 5:
+        return False
+    current_time = local_dt.time()
+    return OPERATIONAL_HOURS_START <= current_time <= OPERATIONAL_HOURS_END
+
+
+def compute_weekday_operational_uptime_pct(
+    probes: Iterable[tuple[datetime, bool]],
+) -> float:
+    """Compute percentage uptime strictly across weekday 07:30–17:00 UTC+08:00 probes (NFR-013, CON-12)."""
+    total = 0
+    healthy = 0
+    for ts, is_up in probes:
+        if not is_within_weekday_operational_window(ts):
+            continue
+        total += 1
+        if is_up:
+            healthy += 1
+    if total == 0:
+        return 100.0
+    return round((healthy / total) * 100.0, 2)
+
+
+@require_GET
+def healthz_view(request: HttpRequest) -> HttpResponse:
+    """NFR-013: Lightweight liveness/readiness probe returning 200 on healthy DB and 503 on DB outage."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            row = cursor.fetchone()
+        if not row or row[0] != 1:
+            raise DatabaseError("Unexpected database readiness probe result.")
+    except DatabaseError:
+        logger.exception("Database readiness check failed on /healthz/")
+        response = JsonResponse({"status": "unavailable"}, status=503)
+        add_never_cache_headers(response)
+        return response
+
+    response = JsonResponse({"status": "ok"}, status=200)
+    add_never_cache_headers(response)
+    return response
 
 
 @require_GET

@@ -20,6 +20,8 @@ from core.approvals import (
     approve_escalated_request,
     approve_pending_requester,
     decline_escalated_request,
+    get_director_monitoring_overview,
+    get_unit_monitoring_data,
     list_escalated_requests_for_level,
     list_pending_requester_registrations,
     notify_active_vpas,
@@ -108,6 +110,8 @@ __all__ = [
     "director_override_task_priority",
     "director_reject_requester",
     "escalate_to_vpa",
+    "get_director_monitoring_overview",
+    "get_director_unit_monitoring_data",
     "list_director_escalated_approvals",
     "list_director_pending_requesters",
     "list_incoming_triage_requests",
@@ -142,6 +146,16 @@ def list_director_pending_requesters() -> QuerySet[UserAccount]:
 def list_director_escalated_approvals() -> QuerySet[ServiceRequest]:
     """Return FOR APPROVAL requests escalated to the Unit Director (FR-052)."""
     return list_escalated_requests_for_level(EscalationLevel.DIRECTOR)
+
+
+def get_director_unit_monitoring_data(
+    unit_id: int,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, object] | None:
+    """Return zero-crew-PII monitoring data for a specific Service Unit (FR-080, NFR-012, NFR-016)."""
+    return get_unit_monitoring_data(unit_id, limit=limit, offset=offset)
 
 
 def director_approve_requester(*, actor: UserAccount, user_id: int) -> UserAccount:

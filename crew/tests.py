@@ -1,6 +1,7 @@
 """Unit tests for the Crew Roster and Public Task Display (IF-014, SRS v3.1 baseline)."""
 
 from datetime import datetime
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
@@ -620,3 +621,485 @@ class CrewAvailabilityDisplayTC201Tests(TestCase):
             secure=True,
         )
         self.assertEqual(r_bad.status_code, 400)
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="test-only-fms-display-signing-key-v31",
+)
+class CrewApplicationTests(TestCase):
+    """TC-039 / FR-039 & TC-040 / FR-040: Unauthenticated working-day Crew Task Display, SLA order, Overdue badge, status & split-name search."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Crew#039!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Hall")
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-039",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="Facilities Maintenance and Services 039",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+        self.crew_1 = CrewMember.objects.create(
+            given_name="Arturo",
+            family_name="Mendoza",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        self.crew_2 = CrewMember.objects.create(
+            given_name="Bernardo",
+            family_name="Navarro",
+            maintenance_level=4,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+
+        # Generate signed display token as Unit Staff, then log out completely (unauthenticated monitor!)
+        self.client.post(
+            reverse("core:login"),
+            data={"login_id": self.staff.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        link_resp = self.client.post(reverse("crew:create_task_display_link"), secure=True)
+        self.assertEqual(link_resp.status_code, 302)
+        self.display_url = link_resp["Location"]
+        self.token = self.display_url.rstrip("/").split("/")[-1]
+        self.data_url = reverse("crew:task_display_data", kwargs={"token": self.token})
+        self.client.logout()
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def _create_assigned_task(
+        self,
+        num: str,
+        desc: str,
+        prio: str,
+        status: str,
+        start: datetime,
+        end: datetime,
+        crew: CrewMember | None,
+    ) -> Task:
+        sr = ServiceRequest.objects.create(
+            request_number=num,
+            source=ServiceRequest.Source.WEB,
+            room_number="101",
+            details=f"Details for {desc}.",
+            status=ServiceRequest.Status.PROCESSED,
+            office=self.office,
+            building=self.building,
+            requester=self.staff,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description=desc,
+            priority_level=prio,
+            planned_start=start,
+            planned_end=end,
+            status=status,
+            request=sr,
+        )
+        if crew is not None:
+            TaskAssignment.objects.create(task=task, crew=crew)
+        return task
+
+    def test_tc039_weekday_unauthenticated_display_sla_order_overdue_badge_weekend_banner_and_headers(self) -> None:
+        weekday_now = datetime(2026, 5, 13, 14, 0, tzinfo=MANILA_TZ)  # Wednesday
+        weekday_date = weekday_now.date()
+
+        self._create_assigned_task(
+            "SR-2026-03901",
+            "Blue project duct painting",
+            PriorityLevel.BLUE,
+            Task.Status.PENDING,
+            datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 17, 0, tzinfo=MANILA_TZ),
+            self.crew_1,
+        )
+        self._create_assigned_task(
+            "SR-2026-03902",
+            "Red overdue valve repair",
+            PriorityLevel.RED,
+            Task.Status.IN_PROGRESS,
+            datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 11, 0, tzinfo=MANILA_TZ),  # < 14:00 -> Overdue
+            self.crew_2,
+        )
+        # Unassigned task & Finished task -> excluded from display
+        self._create_assigned_task(
+            "SR-2026-03903",
+            "Unassigned pending task",
+            PriorityLevel.RED,
+            Task.Status.PENDING,
+            datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 17, 0, tzinfo=MANILA_TZ),
+            None,
+        )
+        self._create_assigned_task(
+            "SR-2026-03904",
+            "Finished task excluded",
+            PriorityLevel.ORANGE,
+            Task.Status.FINISHED,
+            datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 10, 0, tzinfo=MANILA_TZ),
+            self.crew_1,
+        )
+
+        with (
+            patch("crew.views.timezone.localdate", return_value=weekday_date),
+            patch("crew.views.timezone.now", return_value=weekday_now),
+        ):
+            resp = self.client.get(self.display_url, secure=True)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Referrer-Policy"], "no-referrer")
+        self.assertEqual(resp["X-Robots-Tag"], "noindex, nofollow")
+        self.assertIn("no-store", resp["Cache-Control"])
+        html = resp.content.decode("utf-8")
+        self.assertIn("Red overdue valve repair", html)
+        self.assertIn("Blue project duct painting", html)
+        self.assertLess(html.index("Red overdue valve repair"), html.index("Blue project duct painting"))
+        self.assertIn("Bernardo Navarro", html)
+        self.assertIn("Arturo Mendoza", html)
+        self.assertIn("UTC+08:00", html)
+        self.assertIn("Overdue", html)
+        self.assertNotIn("Unassigned pending task", html)
+        self.assertNotIn("Finished task excluded", html)
+        self.assertNotIn("Urgency", html)
+
+        # Weekend (Saturday 2026-05-16) displays 0 tasks and weekend banner
+        saturday_date = datetime(2026, 5, 16, 10, 0, tzinfo=MANILA_TZ).date()
+        with patch("crew.views.timezone.localdate", return_value=saturday_date):
+            wknd_resp = self.client.get(self.display_url, secure=True)
+            wknd_json = self.client.get(self.data_url, secure=True).json()
+
+        self.assertEqual(wknd_resp.status_code, 200)
+        self.assertIn("The task display lists tasks on working days only.", wknd_resp.content.decode("utf-8"))
+        self.assertEqual(wknd_json["tasks"], [])
+        self.assertFalse(wknd_json["working_day"])
+
+        # Tampered token returns 404
+        bad_token_resp = self.client.get(
+            reverse("crew:task_display", kwargs={"token": "invalid-tampered-token"}),
+            secure=True,
+        )
+        self.assertEqual(bad_token_resp.status_code, 404)
+
+    def test_tc040_unauthenticated_status_filter_split_name_search_and_exact_no_matching_tasks(self) -> None:
+        weekday_now = datetime(2026, 5, 13, 10, 0, tzinfo=MANILA_TZ)
+        weekday_date = weekday_now.date()
+
+        self._create_assigned_task(
+            "SR-2026-04001",
+            "Pending carpentry hinge replacement",
+            PriorityLevel.ORANGE,
+            Task.Status.PENDING,
+            datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 16, 0, tzinfo=MANILA_TZ),
+            self.crew_1,  # Arturo Mendoza
+        )
+        self._create_assigned_task(
+            "SR-2026-04002",
+            "In progress electrical breaker check",
+            PriorityLevel.RED,
+            Task.Status.IN_PROGRESS,
+            datetime(2026, 5, 13, 9, 0, tzinfo=MANILA_TZ),
+            datetime(2026, 5, 13, 15, 0, tzinfo=MANILA_TZ),
+            self.crew_2,  # Bernardo Navarro
+        )
+
+        with (
+            patch("crew.views.timezone.localdate", return_value=weekday_date),
+            patch("crew.views.timezone.now", return_value=weekday_now),
+        ):
+            # 1) Filter by status=In Progress
+            j_prog = self.client.get(self.data_url, data={"status": "In Progress"}, secure=True).json()
+            self.assertEqual([t["request_number"] for t in j_prog["tasks"]], ["SR-2026-04002"])
+
+            # 2) Search by given name, family name, and full "Given Family" name
+            for q in ("arturo", "MENDOZA", "Arturo Mendoza"):
+                j_crew = self.client.get(self.data_url, data={"crew": q}, secure=True).json()
+                self.assertEqual([t["request_number"] for t in j_crew["tasks"]], ["SR-2026-04001"])
+
+            # 3) Non-matching search renders exact "no matching tasks"
+            j_none = self.client.get(self.data_url, data={"crew": "NonExistentTechnician"}, secure=True).json()
+            self.assertEqual(j_none["tasks"], [])
+
+            html_none = self.client.get(
+                self.display_url,
+                data={"crew": "NonExistentTechnician"},
+                secure=True,
+            ).content.decode("utf-8")
+            self.assertIn(
+                '<p id="no-match-state" class="px-6 py-12 text-center text-base font-medium text-slate-300" role="status" >no matching tasks</p>',
+                html_none,
+            )
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="test-only-fms-perf-signing-key-v31",
+)
+class TaskDisplayPerformanceTC045Tests(TestCase):
+    """TC-045 / NFR-002: 200-task, 100-query status & split-name search benchmark <= 2.0s p95 and O(1) SQL queries."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="CCS")
+        self.building = Building.objects.create(name="Uy Building")
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-045",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hash_passcode("Perf#045!Pass"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Benchmark Unit 045",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+
+        # Seed 20 crew members + 200 actively assigned open tasks for Wednesday 2026-05-13
+        crew_objs = [
+            CrewMember(
+                given_name=f"Tech{chr(65 + i)}",
+                family_name=f"Surname{chr(65 + (i % 10))}",
+                maintenance_level=(i % 4) + 1,
+                status=CrewMember.Status.OCCUPIED,
+                unit=self.unit,
+            )
+            for i in range(20)
+        ]
+        CrewMember.objects.bulk_create(crew_objs)
+        self.crews = list(CrewMember.objects.filter(unit=self.unit).order_by("crew_id"))
+
+        priorities = [PriorityLevel.RED, PriorityLevel.ORANGE, PriorityLevel.YELLOW, PriorityLevel.BLUE]
+        ranks = {PriorityLevel.RED: 4, PriorityLevel.ORANGE: 3, PriorityLevel.YELLOW: 2, PriorityLevel.BLUE: 1}
+        statuses = [Task.Status.PENDING, Task.Status.IN_PROGRESS]
+
+        sr_objs = [
+            ServiceRequest(
+                request_number=f"SR-2026-4{i:04d}",
+                source=ServiceRequest.Source.WEB,
+                room_number=f"R{i % 50}",
+                details=f"Benchmark maintenance request item #{i} for display performance.",
+                status=ServiceRequest.Status.PROCESSED,
+                triage_priority=priorities[i % 4],
+                office=self.office,
+                building=self.building,
+                requester=self.staff,
+                unit=self.unit,
+            )
+            for i in range(200)
+        ]
+        ServiceRequest.objects.bulk_create(sr_objs)
+        srs = list(ServiceRequest.objects.filter(unit=self.unit).order_by("request_id"))
+
+        start_dt = datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ)
+        end_dt = datetime(2026, 5, 13, 17, 0, tzinfo=MANILA_TZ)
+        task_objs = [
+            Task(
+                description=f"Benchmark task #{i} work item",
+                priority_level=priorities[i % 4],
+                priority_rank=ranks[priorities[i % 4]],
+                planned_start=start_dt,
+                planned_end=end_dt,
+                status=statuses[i % 2],
+                request=srs[i],
+            )
+            for i in range(200)
+        ]
+        Task.objects.bulk_create(task_objs)
+        tasks = list(Task.objects.filter(request__unit=self.unit).order_by("task_id"))
+
+        TaskAssignment.objects.bulk_create(
+            [TaskAssignment(task=tasks[i], crew=self.crews[i % len(self.crews)]) for i in range(200)]
+        )
+
+        from django.core import signing
+        from crew.views import DISPLAY_TOKEN_SALT
+
+        self.token = signing.dumps(
+            {"unit_id": self.unit.unit_id},
+            key="test-only-fms-perf-signing-key-v31",
+            salt=DISPLAY_TOKEN_SALT,
+            compress=True,
+        )
+        self.data_url = reverse("crew:task_display_data", kwargs={"token": self.token})
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_tc045_100_filter_and_search_queries_under_2s_with_constant_query_count(self) -> None:
+        import time
+
+        weekday_date = datetime(2026, 5, 13, 10, 0, tzinfo=MANILA_TZ).date()
+        query_Matrix = [
+            {},
+            {"status": "Pending"},
+            {"status": "In Progress"},
+            {"crew": "TechA"},
+            {"crew": "SurnameC"},
+            {"status": "Pending", "crew": "TechB"},
+            {"status": "In Progress", "crew": "TechD SurnameD"},
+            {"crew": "NoMatchCrew"},
+        ]
+
+        with patch("crew.views.timezone.localdate", return_value=weekday_date):
+            # Constant O(1) SQL queries across 10 vs 200 tasks: 1 Unit + 1 Task+Request + 1 Prefetch assignments = 3 queries!
+            with self.assertNumQueries(3):
+                r_all = self.client.get(self.data_url, secure=True)
+                self.assertEqual(r_all.status_code, 200)
+                self.assertEqual(len(r_all.json()["tasks"]), 200)
+
+            with self.assertNumQueries(3):
+                r0 = self.client.get(self.data_url, data={"status": "In Progress", "crew": "TechB"}, secure=True)
+                self.assertEqual(r0.status_code, 200)
+                self.assertEqual(len(r0.json()["tasks"]), 10)
+
+            latencies: list[float] = []
+            for idx in range(100):
+                params = query_Matrix[idx % len(query_Matrix)]
+                t0 = time.perf_counter()
+                resp = self.client.get(self.data_url, data=params, secure=True)
+                elapsed = time.perf_counter() - t0
+                self.assertEqual(resp.status_code, 200)
+                latencies.append(elapsed)
+
+        latencies.sort()
+        p95 = latencies[94]
+        self.assertLessEqual(p95, 2.0, f"NFR-002 p95 {p95:.4f}s exceeded 2.0s budget")
+
+
+@override_settings(
+    SESSION_COOKIE_SECURE=True,
+    CSRF_COOKIE_SECURE=True,
+    FMS_DISPLAY_SIGNING_KEY="test-only-fms-offline-signing-key-v31",
+)
+class CrewDisplayOfflineResyncNFR009TC168Tests(TestCase):
+    """TC-168 / NFR-009: Crew Task Display offline localStorage retention, UTC+08:00 timestamp banner, and <=10s auto-resync."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.office = Office.objects.create(name="CCS")
+        self.building = Building.objects.create(name="Uy Building")
+        self.staff = UserAccount.objects.create(
+            login_id="SUP-168",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hash_passcode("Offline#168!"),
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Offline Resync Unit 168",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.staff,
+        )
+        self.staff.unit = self.unit
+        self.staff.save(update_fields=["unit"])
+        self.crew = CrewMember.objects.create(
+            given_name="Arturo",
+            family_name="Mendoza",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit,
+        )
+        sr = ServiceRequest.objects.create(
+            request_number="SR-2026-16801",
+            source=ServiceRequest.Source.WEB,
+            room_number="105",
+            details="Repair air-conditioning drain pan.",
+            status=ServiceRequest.Status.PROCESSED,
+            office=self.office,
+            building=self.building,
+            requester=self.staff,
+            unit=self.unit,
+        )
+        task = Task.objects.create(
+            description="Clean condensate drain trap.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 13, 17, 0, tzinfo=MANILA_TZ),
+            status=Task.Status.IN_PROGRESS,
+            request=sr,
+        )
+        TaskAssignment.objects.create(task=task, crew=self.crew)
+
+        from django.core import signing
+        from crew.views import DISPLAY_TOKEN_SALT
+
+        self.token = signing.dumps(
+            {"unit_id": self.unit.unit_id},
+            key="test-only-fms-offline-signing-key-v31",
+            salt=DISPLAY_TOKEN_SALT,
+            compress=True,
+        )
+        self.display_url = reverse("crew:task_display", kwargs={"token": self.token})
+        self.data_url = reverse("crew:task_display_data", kwargs={"token": self.token})
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_tc168_payload_matches_js_validator_and_offline_retention_resync_contract(self) -> None:
+        from pathlib import Path
+        from django.conf import settings
+
+        weekday_date = datetime(2026, 5, 13, 10, 0, tzinfo=MANILA_TZ).date()
+        with patch("crew.views.timezone.localdate", return_value=weekday_date):
+            html_resp = self.client.get(self.display_url, secure=True)
+            json_state = self.client.get(self.data_url, secure=True).json()
+
+        self.assertEqual(html_resp.status_code, 200)
+        html = html_resp.content.decode("utf-8")
+        self.assertIn("Last updated:", html)
+        self.assertIn("UTC+08:00", html)
+        self.assertIn('id="initial-task-data"', html)
+
+        # Verify JSON payload satisfies every predicate of static/js/task-display.js::isDisplayState() & isTask()
+        self.assertIsInstance(json_state["tasks"], list)
+        self.assertEqual(len(json_state["tasks"]), 1)
+        self.assertIsInstance(json_state["working_day"], bool)
+        self.assertIsInstance(json_state["updated_at"], str)
+        t = json_state["tasks"][0]
+        self.assertIsInstance(t["task_id"], int)
+        self.assertIn(t["priority_level"], ("Red", "Orange", "Yellow", "Blue"))
+        self.assertNotIn("urgency", t)
+        self.assertEqual(t["crew_names"], ["Arturo Mendoza"])
+
+        # Verify task-display.js offline cache retention, single DocumentFragment paint, and <=10s resync polling
+        js_source = (Path(settings.BASE_DIR) / "static" / "js" / "task-display.js").read_text(encoding="utf-8")
+        self.assertIn("window.localStorage.setItem(storageKey, JSON.stringify(state))", js_source)
+        self.assertIn("window.localStorage.getItem(storageKey)", js_source)
+        self.assertIn("const refreshDelayMs = 5000;", js_source)  # 5s <= 10s NFR-009 resync ceiling
+        self.assertIn('window.addEventListener("offline"', js_source)
+        self.assertIn('window.addEventListener("online"', js_source)
+        self.assertIn("Offline — showing the last loaded tasks.", js_source)
+        self.assertIn("Last updated: ${formatTimestamp(state.updated_at)}", js_source)
+        self.assertIn("document.createDocumentFragment()", js_source)
+        self.assertIn("taskRows.replaceChildren(fragment)", js_source)

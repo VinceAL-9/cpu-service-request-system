@@ -1096,3 +1096,399 @@ class RequesterPrivacyIsolationTC018Tests(TestCase):
                     action=AuditLogEntry.Action.DENIED_ACCESS,
                 ).count()
                 self.assertEqual(after, before + 1)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterTaskFinishedNotificationTC019Tests(TestCase):
+    """TC-019 / FR-019: Notify requester on task finish with UTC+08:00 timestamp, <=200 chars, and 3x 1-minute retries."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Req#019!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-019",
+            given_name="Maria",
+            family_name="Santos",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-019",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Notification Unit 019",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-01901",
+            source=ServiceRequest.Source.WEB,
+            room_number="204",
+            details="Repair leaking overhead chilled-water pipe in lab 204.",
+            status=ServiceRequest.Status.PROCESSED,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace insulated copper elbow and pressure-test line.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 17, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 5, 11, 9, 0, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 5, 11, 14, 30, tzinfo=MANILA_TZ),
+            status=Task.Status.FINISHED,
+            request=self.sr,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_immediate_delivery_renders_utc8_on_requester_dashboard(self) -> None:
+        from core.notifications import notify_requester_task_finished
+
+        sleeps: list[float] = []
+        result = notify_requester_task_finished(
+            task=self.task,
+            actor=self.supervisor,
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(result.delivered)
+        self.assertEqual(result.attempts, 1)
+        self.assertEqual(result.retries, 0)
+        self.assertEqual(sleeps, [])
+        assert result.notification is not None
+        self.assertLessEqual(len(result.notification.message), 200)
+        self.assertIn("SR-2026-01901", result.notification.message)
+        self.assertIn("2026-05-11 14:30 (UTC+08:00)", result.notification.message)
+        self.assertIn("Please confirm completion and rate service.", result.notification.message)
+
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+        dash_html = self.client.get(reverse("requester:dashboard"), secure=True).content.decode("utf-8")
+        self.assertIn("SR-2026-01901", dash_html)
+        self.assertIn("Please confirm completion and rate service.", dash_html)
+
+    def test_transient_failures_retry_at_60s_and_permanent_exhaustion_audits_without_reverting_finished(self) -> None:
+        from core.notifications import notify_requester_task_finished
+
+        # 1) Succeeds on 3rd attempt (after 2 retries of 60s each)
+        real_create = Notification.objects.create
+        calls = {"n": 0}
+
+        def flaky_create(**kwargs):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise DatabaseError("transient db blip")
+            return real_create(**kwargs)
+
+        sleeps_transient: list[float] = []
+        with patch("core.notifications.Notification.objects.create", side_effect=flaky_create):
+            res_ok = notify_requester_task_finished(
+                task=self.task,
+                actor=self.supervisor,
+                sleep_fn=sleeps_transient.append,
+            )
+        self.assertTrue(res_ok.delivered)
+        self.assertEqual(res_ok.attempts, 3)
+        self.assertEqual(res_ok.retries, 2)
+        self.assertEqual(sleeps_transient, [60, 60])
+
+        # 2) Permanent failure exhausts 3 retries (4 attempts, three 60s intervals), logs audit, keeps Task Finished
+        sleeps_exhausted: list[float] = []
+        with patch("core.notifications.Notification.objects.create", side_effect=DatabaseError("notif table down")):
+            res_fail = notify_requester_task_finished(
+                task=self.task,
+                actor=self.supervisor,
+                sleep_fn=sleeps_exhausted.append,
+            )
+        self.assertFalse(res_fail.delivered)
+        self.assertEqual(res_fail.attempts, 4)
+        self.assertEqual(res_fail.retries, 3)
+        self.assertEqual(sleeps_exhausted, [60, 60, 60])
+        self.assertIsNotNone(res_fail.audit_log_entry)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterTaskDenialTC021Tests(TestCase):
+    """TC-021 / FR-021: Requester denies Finished task with mandatory reason, returning 1:1 task to Pending and notifying supervisor."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Req#021!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="College of Nursing")
+        self.building = Building.objects.create(name="Loreto D. Tupaz Building")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-021",
+            given_name="Liza",
+            family_name="Gomez",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-021",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Denial Unit 021",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-02101",
+            source=ServiceRequest.Source.WEB,
+            room_number="105",
+            details="Sink faucet still dripping after washer replacement.",
+            status=ServiceRequest.Status.PROCESSED,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Replace sink faucet cartridge.",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 12, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 5, 11, 8, 30, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 5, 11, 10, 30, tzinfo=MANILA_TZ),
+            status=Task.Status.FINISHED,
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_reason_rejected_400_valid_denial_resets_same_task_to_pending_notifies_supervisor_and_rolls_back_on_error(self) -> None:
+        url = reverse("requester:task_deny", kwargs={"request_id": self.sr.request_id})
+        orig_task_id = self.task.task_id
+
+        for bad_reason in ("", "   ", "d" * 501):
+            with self.subTest(reason_len=len(bad_reason)):
+                bad = self.client.post(
+                    url,
+                    data={"denial_reason": bad_reason},
+                    headers={"HX-Request": "true"},
+                    secure=True,
+                )
+                self.assertEqual(bad.status_code, 400)
+                self.task.refresh_from_db()
+                self.assertEqual(self.task.status, Task.Status.FINISHED)
+                self.assertEqual(Notification.objects.count(), 0)
+
+        # Simulated AuditLogEntry failure rolls back denial completely
+        with patch("requester.services.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
+            fail = self.client.post(
+                url,
+                data={"denial_reason": "Still leaking under pressure."},
+                headers={"HX-Request": "true"},
+                secure=True,
+            )
+        self.assertEqual(fail.status_code, 500)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self.assertEqual(Notification.objects.count(), 0)
+
+        # Valid denial resets the exact same 1:1 Task to Pending, saves denial_reason, audits, and notifies supervisor
+        reason = "Cold water tap still drips steadily; valve seat needs resurfacing."
+        ok = self.client.post(
+            url,
+            data={"denial_reason": reason},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.task_id, orig_task_id)
+        self.assertEqual(self.task.status, Task.Status.PENDING)
+        self.assertEqual(self.task.denial_reason, reason)
+        self.assertEqual(Task.objects.filter(request=self.sr).count(), 1)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.requester,
+                request=self.sr,
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value=Task.Status.FINISHED,
+                new_value=Task.Status.PENDING,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(user=self.supervisor, request=self.sr).exists()
+        )
+
+        # Denying an already-Pending task returns 409
+        again = self.client.post(url, data={"denial_reason": "Second denial"}, secure=True)
+        self.assertEqual(again.status_code, 409)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class RequesterStarRatingConfirmFR083TC218Tests(TestCase):
+    """TC-218 / FR-083: Mandatory 1-5 integer star rating confirmation with NO default (retiring Fair default)."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Req#218!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.office = Office.objects.create(name="University Library")
+        self.building = Building.objects.create(name="Henry Luce III Library")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-218",
+            given_name="Elena",
+            family_name="Villar",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.supervisor = UserAccount.objects.create(
+            login_id="SUP-218",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit = Unit.objects.create(
+            name="FMS Confirm Unit 218",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.supervisor,
+        )
+        self.supervisor.unit = self.unit
+        self.supervisor.save(update_fields=["unit"])
+
+        self.sr = ServiceRequest.objects.create(
+            request_number="SR-2026-21801",
+            source=ServiceRequest.Source.WEB,
+            room_number="201",
+            details="Replace flickering LED panel in periodical section.",
+            status=ServiceRequest.Status.PROCESSED,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit,
+        )
+        self.task = Task.objects.create(
+            description="Install new 40W LED flat panel fixture.",
+            priority_level=PriorityLevel.YELLOW,
+            planned_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 11, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 5, 11, 8, 30, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 5, 11, 9, 45, tzinfo=MANILA_TZ),
+            status=Task.Status.FINISHED,
+            request=self.sr,
+        )
+        self.client.post(
+            reverse("requester:login"),
+            data={"login_id": self.requester.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_no_default_checked_radio_missing_or_invalid_rating_blocked_400_and_valid_1_to_5_confirms_with_utc8(self) -> None:
+        detail_url = reverse("requester:request_detail", kwargs={"request_id": self.sr.request_id})
+        confirm_url = reverse("requester:task_confirm", kwargs={"request_id": self.sr.request_id})
+
+        detail_html = self.client.get(detail_url, secure=True).content.decode("utf-8")
+        self.assertIn("required — select 1 to 5 stars", detail_html)
+        self.assertNotIn("defaults to Fair", detail_html)
+        self.assertNotIn("checked", detail_html)
+
+        # Missing rating, legacy "Fair" string, 0, and 6 are all rejected with HTTP 400 and zero default applied
+        for bad_rating in ("", "Fair", "0", "6", "-1"):
+            with self.subTest(bad_rating=bad_rating):
+                bad = self.client.post(
+                    confirm_url,
+                    data={"satisfaction_rating": bad_rating, "feedback": "Attempt without valid 1..5 rating"},
+                    headers={"HX-Request": "true"},
+                    secure=True,
+                )
+                self.assertEqual(bad.status_code, 400)
+                self.assertIn("Please select a star rating from 1 to 5.", bad.content.decode("utf-8"))
+                self.task.refresh_from_db()
+                self.assertEqual(self.task.status, Task.Status.FINISHED)
+                self.assertIsNone(self.task.satisfaction_rating)
+                self.assertIsNone(self.task.confirmed_at)
+
+        # Audit failure rolls back confirmation completely
+        with patch("requester.services.AuditLogEntry.objects.create", side_effect=DatabaseError("audit down")):
+            fail = self.client.post(
+                confirm_url,
+                data={"satisfaction_rating": "5", "feedback": "Great job!"},
+                headers={"HX-Request": "true"},
+                secure=True,
+            )
+        self.assertEqual(fail.status_code, 500)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.FINISHED)
+        self.assertIsNone(self.task.satisfaction_rating)
+
+        # Valid 5-star confirmation saves integer rating, feedback, confirmed_at (UTC+08:00), and Status change audit
+        ok = self.client.post(
+            confirm_url,
+            data={"satisfaction_rating": "5", "feedback": "Fast, clean installation with zero glare."},
+            headers={"HX-Request": "true"},
+            secure=True,
+        )
+        self.assertEqual(ok.status_code, 200)
+        ok_html = ok.content.decode("utf-8")
+        self.assertIn("5 / 5 stars", ok_html)
+        self.assertIn("UTC+08:00", ok_html)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, Task.Status.CONFIRMED)
+        self.assertEqual(self.task.satisfaction_rating, 5)
+        self.assertEqual(self.task.feedback, "Fast, clean installation with zero glare.")
+        self.assertIsNotNone(self.task.confirmed_at)
+        self.assertTrue(
+            AuditLogEntry.objects.filter(
+                user=self.requester,
+                request=self.sr,
+                action=AuditLogEntry.Action.STATUS_CHANGE,
+                old_value=Task.Status.FINISHED,
+                new_value=Task.Status.CONFIRMED,
+            ).exists()
+        )

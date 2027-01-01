@@ -1,14 +1,15 @@
 {% extends "director/base.html" %}
+{% load ui %}
 
-{% block title %}Unit Director Dashboard — IF-011{% endblock %}
-{% block heading %}Unit Director Oversight{% endblock %}
-{% block subheading %}<p>Interface IF-011 — Phase 3 triage, cross-unit routing, escalated approvals, and SLA monitoring.</p>{% endblock %}
+{% block title %}Unit Director Monitoring Dashboard — IF-011{% endblock %}
+{% block heading %}Unit Director Monitoring{% endblock %}
+{% block subheading %}<p>Interface IF-011 — Operational SLA monitoring across supervised units and Other Units (zero crew PII). All timestamps in UTC+08:00.</p>{% endblock %}
 {% block actions %}
 <a class="inline-flex min-h-[44px] items-center justify-center rounded-full bg-cpu-gold hover:bg-cpu-gold-hover px-5 text-sm font-bold text-cpu-navy shadow-xs transition" href="{% url 'director:triage_queue' %}">Open triage queue</a>
 {% endblock %}
 
 {% block content %}
-<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-4" aria-label="Operational queues">
     <a href="{% url 'director:triage_queue' %}" class="flex items-center justify-between gap-3 rounded-2xl bg-white border border-cpu-ink/10 p-5 shadow-xs hover:border-cpu-navy/40 transition no-underline">
         <span class="text-sm font-semibold text-cpu-muted">Awaiting Phase 3 triage</span>
         <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ triage_count|default:0 }}</span>
@@ -21,5 +22,127 @@
         <span class="text-sm font-semibold text-cpu-muted">Pending approvals</span>
         <span class="text-2xl font-extrabold text-cpu-ink tabular-nums">{{ approvals_count|default:0 }}</span>
     </a>
+</div>
+
+<section class="grid grid-cols-2 lg:grid-cols-5 gap-4" aria-label="Supervised SLA KPIs">
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <p class="text-xs font-semibold text-cpu-muted">Supervised requests</p>
+        <p class="mt-1 text-2xl font-extrabold text-cpu-ink tabular-nums">{{ total_supervised_requests }}</p>
+    </div>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <p class="text-xs font-semibold text-cpu-muted">Supervised tasks</p>
+        <p class="mt-1 text-2xl font-extrabold text-cpu-ink tabular-nums">{{ total_supervised_tasks }}</p>
+    </div>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <p class="text-xs font-semibold text-cpu-muted">Delayed tasks</p>
+        <p class="mt-1 text-2xl font-extrabold text-cpu-ink tabular-nums">{{ delayed_tasks_count }}</p>
+    </div>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs">
+        <p class="text-xs font-semibold text-cpu-muted">Avg delay (days)</p>
+        <p class="mt-1 text-2xl font-extrabold text-cpu-ink tabular-nums">{% if avg_delay_days != None %}{{ avg_delay_days|floatformat:1 }}{% else %}—{% endif %}</p>
+    </div>
+    <div class="rounded-2xl bg-white border border-cpu-ink/10 p-4 shadow-xs col-span-2 lg:col-span-1">
+        <p class="text-xs font-semibold text-cpu-muted">Avg star rating</p>
+        <p class="mt-1 text-2xl font-extrabold text-cpu-ink tabular-nums">{% if avg_rating != None %}{{ avg_rating|floatformat:1 }} / 5{% else %}—{% endif %}</p>
+    </div>
+</section>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+    <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-3" aria-labelledby="dir-req-status-heading">
+        <h2 id="dir-req-status-heading" class="text-sm font-bold uppercase tracking-wider text-cpu-muted">Supervised requests by status</h2>
+        <dl class="space-y-2 text-sm tabular-nums">
+            {% for item in request_status_counts %}
+            <div class="flex items-center justify-between gap-2">
+                <dt class="font-medium text-cpu-ink-2">{{ item.status }}</dt>
+                <dd class="font-bold text-cpu-ink">{{ item.count }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+    </section>
+
+    <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-3" aria-labelledby="dir-task-status-heading">
+        <h2 id="dir-task-status-heading" class="text-sm font-bold uppercase tracking-wider text-cpu-muted">Supervised tasks by status</h2>
+        <dl class="space-y-2 text-sm tabular-nums">
+            {% for item in task_status_counts %}
+            <div class="flex items-center justify-between gap-2">
+                <dt class="font-medium text-cpu-ink-2">{{ item.status }}</dt>
+                <dd class="font-bold text-cpu-ink">{{ item.count }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+    </section>
+
+    <section class="rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 space-y-3" aria-labelledby="dir-prio-heading">
+        <h2 id="dir-prio-heading" class="text-sm font-bold uppercase tracking-wider text-cpu-muted">Tasks by layered SLA priority</h2>
+        <dl class="space-y-2 text-sm tabular-nums">
+            {% for item in priority_counts %}
+            <div class="flex items-center justify-between gap-2">
+                <dt>{% include "core/partials/_priority_badge.html" with level=item.priority %}</dt>
+                <dd class="font-bold text-cpu-ink">{{ item.count }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+    </section>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <section class="lg:col-span-8 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="supervised-units-heading">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="supervised-units-heading" class="text-lg font-bold text-cpu-ink">Supervised units (Under Director)</h2>
+            <span class="inline-flex items-center rounded-full bg-cpu-ink/5 px-3 py-1 text-xs font-bold text-cpu-ink-2">{{ supervised_units|length }} unit{{ supervised_units|length|pluralize }}</span>
+        </div>
+        {% if supervised_units %}
+        <div class="overflow-x-auto">
+            <table class="w-full border-collapse text-left tabular-nums text-sm">
+                <thead>
+                    <tr class="border-b border-cpu-ink/15 text-xs font-bold uppercase tracking-wider text-cpu-muted">
+                        <th scope="col" class="py-2.5 pr-4">Unit</th>
+                        <th scope="col" class="py-2.5 px-4 text-right">Requests</th>
+                        <th scope="col" class="py-2.5 px-4 text-right">Tasks</th>
+                        <th scope="col" class="py-2.5 px-4 text-right">Delayed</th>
+                        <th scope="col" class="py-2.5 px-4 text-right">Avg delay</th>
+                        <th scope="col" class="py-2.5 pl-4 text-right">Avg rating</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-cpu-ink/10">
+                    {% for row in supervised_units %}
+                    <tr class="hover:bg-cpu-paper/60 transition">
+                        <td class="py-3 pr-4 font-bold">
+                            <a class="text-cpu-navy hover:underline" href="{% url 'director:unit_view' row.unit.unit_id %}">{{ row.unit.name }}</a>
+                        </td>
+                        <td class="py-3 px-4 text-right text-cpu-ink">{{ row.total_requests }}</td>
+                        <td class="py-3 px-4 text-right text-cpu-ink">{{ row.total_tasks }}</td>
+                        <td class="py-3 px-4 text-right text-cpu-ink">{{ row.delayed_tasks_count }}</td>
+                        <td class="py-3 px-4 text-right text-cpu-muted">{% if row.avg_delay_days != None %}{{ row.avg_delay_days|floatformat:1 }}d{% else %}—{% endif %}</td>
+                        <td class="py-3 pl-4 text-right text-cpu-muted">{% if row.avg_rating != None %}{{ row.avg_rating|floatformat:1 }} / 5{% else %}—{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="text-sm text-cpu-muted">No supervised units registered yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="lg:col-span-4 rounded-3xl bg-white border border-cpu-ink/10 shadow-sm p-5 sm:p-6 space-y-4" aria-labelledby="other-units-summary-heading">
+        <div class="flex items-center justify-between gap-2">
+            <h2 id="other-units-summary-heading" class="text-lg font-bold text-cpu-ink">Other Units summary</h2>
+            <a class="text-xs font-bold text-cpu-navy hover:underline" href="{% url 'director:other_units' %}">View log</a>
+        </div>
+        <p class="text-xs text-cpu-muted">Requests routed outside active V1 FMS scope ({{ other_units_count }} logged).</p>
+        {% if other_units_summary %}
+        <dl class="space-y-2 text-sm tabular-nums">
+            {% for row in other_units_summary %}
+            <div class="flex items-center justify-between gap-2">
+                <dt class="font-medium text-cpu-ink-2">{{ row.unit.name }}</dt>
+                <dd class="font-bold text-cpu-ink">{{ row.routed_count }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+        {% else %}
+        <p class="text-sm text-cpu-muted">No Other Units configured.</p>
+        {% endif %}
+    </section>
 </div>
 {% endblock %}

@@ -172,6 +172,7 @@ def notify_requester_task_finished(
         request_number=service_request.request_number,
         task_id=task.task_id,
         task_description=task.description,
+        finished_at=task.actual_finish,
     )
     return deliver_in_system_notification(
         recipient=requester,

@@ -1,6 +1,6 @@
 # CPU Centralized Service Request and Task Monitoring System
 
-Internal service request and task monitoring system for **Central Philippine University (CPU)** — **VPA / Facilities Management Services (V1)**.
+Internal service request and task monitoring system for **Central Philippine University (CPU)** — **VPA / Unit Director / Facilities Management Services (SRS v3.1)**.
 
 ---
 
@@ -8,6 +8,7 @@ Internal service request and task monitoring system for **Central Philippine Uni
 
 - **Language:** Python 3.13+ (`.python-version`: `3.13`)
 - **Framework:** Django 6.1+
+- **Timezone Standard:** `Asia/Manila` (`UTC+08:00`, `USE_TZ = True`, `NFR-019`)
 - **Frontend Styling:** Tailwind CSS v4 via `django-tailwind-cli` (pinned standalone Tailwind CLI `4.3.5`, zero Node.js/npm required)
 - **Interactivity:** HTMX (`django-htmx` + vendored `htmx.min.js` `2.0.4`) and Alpine.js (vendored `alpine.min.js` `3.14.9`, `alpine-collapse.min.js`, `alpine-focus.min.js`)
 - **Typography & Assets:** Self-hosted `Plus Jakarta Sans` font and CPU seal assets served via Django staticfiles (`{% asset %}` cache-busting tag; zero external runtime CDNs)
@@ -22,52 +23,68 @@ Internal service request and task monitoring system for **Central Philippine Uni
 ```text
 cpu-service-request-system/
 ├── assets/
-│   └── css/input.css       # Tailwind v4 source (@source globs, CPU @theme tokens, base/component styles)
+│   └── css/input.css       # Tailwind v4 source (@source globs across all 6 apps + static/js, CPU @theme tokens)
 ├── config/                 # Django project configuration
-│   ├── settings.py         # Neon PostgreSQL, dotenv, INSTALLED_APPS, tailwind CLI, role & security settings
-│   ├── urls.py             # Root URL routing mounting core, vpa, unit, requester, crew
+│   ├── settings.py         # Neon PostgreSQL, Asia/Manila TZ, INSTALLED_APPS, Tailwind CLI, RBAC & security settings
+│   ├── urls.py             # Root URL routing mounting core, vpa, director, unit, requester, crew
 │   ├── asgi.py
 │   └── wsgi.py
-├── core/                   # Shared domain foundation (models, auth/RBAC, middleware, shell UI)
-│   ├── management/commands/preview.py  # Local SQLite sample-data preview server command
-│   ├── migrations/         # Database migrations (0001_initial.py)
-│   ├── templatetags/ui.py  # Shared UI template tags (initials, first_name, {% asset %}, {% preview_mode %})
+├── core/                   # Shared domain foundation (11-entity v3.1 models, auth/RBAC, triage, approvals, audit, UI)
+│   ├── management/commands/
+│   │   ├── preview.py                    # Local SQLite sample-data preview server command
+│   │   ├── prune_read_notifications.py   # 1-year RA 10173 read-notification retention pruning (AS-12, NFR-016)
+│   │   └── seed_initial_accounts.py      # Idempotent seed command for Offices, Buildings, Units, VPA & Director
+│   ├── migrations/         # Database migrations (0001_initial .. 0003_alter_unit_supervisor)
+│   ├── templatetags/ui.py  # Shared UI template tags (manila_dt, manila_audit_dt, manila_input, {% asset %})
 │   ├── templates/core/     # Shared auth shell (base.html), app shell (app_base.html), partials/
-│   ├── models.py           # 11-entity SRS data schema
-│   ├── auth.py             # Shared session auth, Unit login cooldown, RBAC, and audit logging
+│   ├── approvals.py        # Shared zero-PII IF-011 monitoring, requester approvals, escalations & priority overrides
+│   ├── audit.py            # Transactional AuditLogEntry helpers with UTC+08:00 timestamps (FR-075)
+│   ├── auth.py             # Dynamic salted passcode auth, 5s per-account cooldown, RBAC, and self-service rotation
 │   ├── middleware.py       # UserAccountSessionMiddleware + django_htmx.middleware.HtmxMiddleware
+│   ├── models.py           # 11-entity SRS v3.1 data schema
+│   ├── notifications.py    # Completion notifications with 3x 60s retries and 365-day read pruning (FR-019, NFR-016)
 │   ├── preview.py          # Sample preview data & one-click role switcher helpers
 │   ├── responses.py        # Shared HTTP response & is_htmx() dual-mode helpers
-│   ├── forms.py            # Shared LoginForm
-│   ├── views.py            # Shared home/login/logout & preview views
-│   ├── urls.py             # Shared routes ("/", "/login/", "/logout/", "/preview/...")
-│   └── tests.py            # Schema, RBAC (TC-001), shell, and isolation tests
-├── vpa/                    # VPA user-class application (IF-001, "/vpa/")
-│   ├── forms.py            # VPALoginForm, approval & unit registration forms
-│   ├── services.py         # VPA auth, oversight aggregations, and approval workflows
-│   ├── templates/vpa/      # Dashboard, approvals, unit_register, unit_view, and HTMX partials/
+│   ├── routing.py          # SR-YYYY-NNNNN generator and Unit Director Phase 3 triage queueing (FR-059)
+│   ├── storage.py          # Pure-stdlib PNG/JPEG validator & signed Cloudinary photo upload helper (FR-016, NFR-003)
+│   ├── triage.py           # 17 standard categories, request types, and working-day SLA deadline engine (FR-076)
+│   ├── forms.py            # Shared LoginForm & PasscodeChangeForm
+│   ├── views.py            # Shared home/login/logout/passcode/healthz & deletion-block views
+│   ├── urls.py             # Shared routes ("/", "/healthz/", "/login/", "/logout/", "/account/passcode/")
+│   └── tests.py            # Schema, RBAC, audit, timezone, performance (5k), responsive, healthz & RA 10173 tests
+├── vpa/                    # VPA user-class application (IF-011, "/vpa/")
+│   ├── forms.py            # VPALoginForm, requester/escalation decisions, VPA override & unit CRUD forms
+│   ├── services.py         # VPA auth, zero-PII unit performance monitoring, override & unit governance
+│   ├── templates/vpa/      # Dashboard, approvals, unit_register, unit_edit, unit_view, and HTMX partials/
 │   ├── views.py            # Dual-mode HTMX views + OOB tally/toast updates
 │   ├── urls.py
 │   └── tests.py
-├── unit/                   # Unit Secretary/Supervisor user-class application (IF-002, "/unit/")
-│   ├── forms.py            # Unit login, task conversion, assignment, reschedule & phone forms
-│   ├── services.py         # Unit-scoped task services & crew preemption
-│   ├── templates/unit/     # Dashboard, task forms, and HTMX partials/
+├── director/               # Unit Director user-class application (IF-011, "/director/")
+│   ├── forms.py            # DirectorLoginForm, Phase3TriageForm, escalation & approval forms
+│   ├── services.py         # Director auth, Phase 3 triage routing, Other Units log, VPA escalation & zero-crew-PII monitoring
+│   ├── templates/director/ # Monitoring dashboard, unit_view, triage_queue, other_units, approvals & HTMX partials/
+│   ├── views.py            # Dual-mode HTMX Phase 3 triage, escalation, approvals & monitoring views
+│   ├── urls.py
+│   └── tests.py
+├── unit/                   # Unit Secretary/Supervisor user-class application (IF-013, "/unit/")
+│   ├── forms.py            # Unit login, simplified task conversion/edit, escalation, assignment, tracking & phone forms
+│   ├── services.py         # Unit-scoped task operations, discretionary crew pull-out & Phase 4 duration/delay tracking
+│   ├── templates/unit/     # Dashboard, task forms, Phase 4 tracking, and HTMX partials/
 │   ├── views.py            # Dual-mode HTMX task transitions & assignment refreshes
 │   ├── urls.py
 │   └── tests.py
-├── requester/              # Requester user-class application (IF-003, "/requester/")
-│   ├── forms.py            # Requester portal forms
-│   ├── services.py         # Request creation, tracking, and confirmation/denial services
-│   ├── templates/requester/  # Dashboard, request_create, request_detail, auth & HTMX partials/
-│   ├── views.py            # Dual-mode HTMX status filtering, detail & confirmation views
+├── requester/              # Requester user-class application (IF-012, "/requester/")
+│   ├── forms.py            # Split-name registration (RA 10173 consent), intake (optional photo) & 1-5 star confirm forms
+│   ├── services.py         # Request submission to Director triage, status tracking, 5-star confirmation & rework denial
+│   ├── templates/requester/# Dashboard, request_create, request_detail, auth & HTMX partials/
+│   ├── views.py            # Dual-mode HTMX status filtering, detail & 5-star confirmation views
 │   ├── urls.py
 │   └── tests.py
-├── crew/                   # Crew Roster & FMS Task Display ("/crew/", IF-004 / IF-005)
-│   ├── forms.py            # CrewFilterForm & CrewMemberForm
-│   ├── services.py         # Unit-scoped crew roster & working-day task monitor services
+├── crew/                   # Crew Roster & FMS Public Task Display ("/crew/", IF-013 / IF-014)
+│   ├── forms.py            # CrewFilterForm & split-name CrewMemberForm (On Leave / Available)
+│   ├── services.py         # Unit-scoped crew roster CRUD & working-day public task monitor services
 │   ├── templates/crew/     # Roster, detail, form, task_display, and HTMX partials/
-│   ├── views.py            # Dual-mode HTMX roster, CRUD & token-scoped task display
+│   ├── views.py            # Dual-mode HTMX roster, On Leave toggle, CRUD & token-scoped public task display
 │   ├── urls.py
 │   └── tests.py
 ├── static/                 # Collected static assets (source CSS stays outside STATICFILES_DIRS)
@@ -75,7 +92,7 @@ cpu-service-request-system/
 │   ├── fonts/              # Self-hosted Plus Jakarta Sans woff2 fonts
 │   ├── img/                # CPU seal assets
 │   └── js/
-│       ├── task-display.js # Alpine.data("taskDisplay") kiosk filter, localStorage & 5s sync
+│       ├── task-display.js # Alpine.data("taskDisplay") kiosk filter, localStorage offline cache & 5s auto-resync
 │       └── vendor/         # Vendored htmx.min.js, alpine.min.js, alpine-collapse.min.js, alpine-focus.min.js
 ├── manage.py
 ├── pyproject.toml
@@ -95,133 +112,96 @@ git checkout -b <branch>
 git pull origin <branch>
 git branch --set-upstream-to=origin/<branch> <branch>
 
-uv lock
 uv sync
-.venv/Scripts/activate
-```
-
-Optionally activate the virtual environment directly (or prefix commands with `uv run`):
-
-```powershell
-.venv\Scripts\Activate.ps1
 ```
 
 ### 2. Configure Environment Variables
 
 Create a `.env` file in the repository root (`BASE_DIR / ".env"`). **Never commit `.env` or secret connection strings.**
 
-Required keys:
+Environment keys:
 
 - `DATABASE_URL` — Pooled Neon PostgreSQL connection string (`postgresql://...`), used for normal runtime with `conn_max_age=600`, `conn_health_checks=True`, and `ssl_require=True`. When `DATABASE_URL` is unset, `config/settings.py` falls back to local `db.sqlite3`.
-- `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string used for migrations and direct database maintenance outside PgBouncer. (`manage.py test` runs against isolated in-memory SQLite `:memory:` as configured in `config/settings.py`.)
-- `FMS_DISPLAY_SIGNING_KEY` — A private random key used to sign permanent, unit-scoped public task-display links. Generate one with `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it private in `.env` or the hosting platform's secret settings.
+- `DIRECT_URL` — Direct (non-pooled) Neon PostgreSQL connection string used for `manage.py migrate` outside PgBouncer. (`manage.py test` runs against isolated in-memory SQLite `:memory:`.)
+- `FMS_DISPLAY_SIGNING_KEY` — Private random key used to sign permanent, unit-scoped public task-display links (`/crew/display/<token>/`, `IF-014`). Generate one with `uv run python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- `CLOUDINARY_URL` *(optional)* — Standard `cloudinary://<api_key>:<api_secret>@<cloud_name>` credential (`IF-010`) used by `core/storage.py` to upload validated `JPG`/`PNG` (`<= 5 MB`) request photos (`FR-016`, `NFR-003`).
 
-Unit staff can open the FMS monitor from their unit dashboard. The link is a permanent bearer URL scoped to that unit; anyone with it can view the task display, so only use it on the intended monitor and do not post it publicly. Rotating `FMS_DISPLAY_SIGNING_KEY` invalidates all existing links. The display keeps its last loaded task state in browser `localStorage` and polls for updates every five seconds, resyncing immediately when the browser reports that connectivity has returned.
-
-### 3. Verify Database & Apply Migrations
+### 3. Verify Database, Apply Migrations & Seed Initial Records
 
 ```powershell
 uv run python manage.py check --database default
 uv run python manage.py migrate
-uv run python manage.py showmigrations core
+uv run python manage.py seed_initial_accounts
 ```
 
-### 4. Run Tests & Local Server
+### 4. Frontend Build & Assets (Tailwind CSS v4 + HTMX + Alpine.js)
 
 ```powershell
-uv run python manage.py test
-uv run python manage.py runserver
+uv run python manage.py tailwind build
+uv run python manage.py collectstatic --noinput
 ```
 
-### 5. Frontend Build & Assets (Tailwind CSS v4 + HTMX + Alpine.js)
-
-- **CSS Source & Output:** `assets/css/input.css` is compiled via `django-tailwind-cli` (`TAILWIND_CLI_VERSION = '4.3.5'`, standalone binary cached in `.django_tailwind_cli/`, zero Node.js required) into `static/css/app.css`.
-- **Vendored & Monitor JS:** Minified `htmx.min.js`, `alpine-collapse.min.js`, `alpine-focus.min.js`, and `alpine.min.js` are self-hosted in `static/js/vendor/` (no external runtime CDNs). The public FMS wall-monitor script lives in `static/js/task-display.js` (`Alpine.data("taskDisplay", ...)`).
-- **HTMX + CSRF & Dual-Mode Conventions:** `CSRF_COOKIE_HTTPONLY = True` remains enabled; `core/templates/core/app_base.html` sets `hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'` on `<body>` and configures `<meta name="htmx-config">` so `400`, `409`, and `422` HTML validation partials swap cleanly. Views check `core.responses.is_htmx(request)` with `@vary_on_headers("HX-Request")` and fall back to standard full-page renders/redirects when JS/HTMX headers are absent.
-- **Commands:**
-  ```powershell
-  uv run python manage.py tailwind build
-  uv run python manage.py tailwind watch
-  uv run python manage.py collectstatic --noinput
-  ```
-- **Production / Render Build:** Run `uv run python manage.py tailwind build` before `uv run python manage.py collectstatic --noinput`.
-
-### 6. Local Preview Mode (`manage.py preview`)
-
-When `DATABASE_URL` is unset, you can launch a local SQLite (`db.sqlite3`) preview server seeded with sample accounts and data for one-click role switching:
-
-- `/preview/` — Role chooser
-- `/preview/requester/` — Requester Portal (`IF-003`)
-- `/preview/unit/` — Unit Staff Operations (`IF-002`)
-- `/preview/vpa/` — VPA Oversight & Approvals (`IF-001`)
-
-`manage.py preview` refuses to run if `DATABASE_URL` is set in `.env` or your environment so sample accounts never touch a real Neon database.
-
-Unit Secretaries and Supervisors sign in at `/unit/login/` with their account ID and
-15-character passcode. Successful sign-in opens the existing unit operations dashboard at
-`/unit/`; failed attempts trigger a five-second cooldown. The shared `/login/` route also
-uses the Unit authentication policy for linked unit accounts.
-
-## Passcode Security
-
-Passcode rules are enforced on the server for every registration and login route:
-
-- VPA accounts require exactly 20 characters.
-- Unit Secretary/Supervisor accounts require exactly 15 characters.
-- Requester accounts require exactly 15 characters.
-
-When an account is created, the submitted passcode is converted by
-`core.auth.hash_passcode` into a salted Django cryptographic hash before it is saved in
-`UserAccount.passcode_hash`. During login, the system checks the entered length for the
-account's role and then verifies the passcode with the stored hash; it never compares or
-stores the plaintext value. The shared `/login/` route now applies the same role-specific
-length policy as the dedicated VPA, Unit, and Requester portals.
-
-This protects the whole authentication flow: invalid-length passcodes cannot be used to
-log in, and a database inspection exposes only salted hashes rather than usable credentials.
-
-### Files changed for this requirement
-
-| File | Why it changed |
-| :--- | :--- |
-| `core/auth.py` | Added the shared role-to-length policy and enforced it in the shared login authenticator before checking the stored hash. |
-| `README.md` | Records the behavior and the security impact in plain language for future maintainers. |
-
-The dedicated role services already use the same hashing helper and already validate their
-own lengths, so no database migration or CSS change is needed for this incremental update.
+- `assets/css/input.css` scans `core/templates`, `requester/templates`, `unit/templates`, `vpa/templates`, `director/templates`, `crew/templates`, and `static/js`, compiling to `static/css/app.css` with zero external runtime CDNs (`NFR-007`).
 
 ---
 
-## Data Schema Overview (`core/models.py`)
+## Render Deployment & Weekday Operational Availability (`NFR-013`)
 
-The database implements the **11-entity SRS schema** (`DR-001` through `DR-088`):
+- **Health-Check Endpoint (`GET /healthz/`):**
+  - Configured as the Render HTTP health-check path (`/healthz/`).
+  - Executes a lightweight `SELECT 1` database readiness probe against the pooled Neon PostgreSQL connection (`conn_max_age=600`, `conn_health_checks=True`, `ssl_require=True`).
+  - Returns never-cached HTTP `200` `{"status": "ok"}` when healthy and HTTP `503` `{"status": "unavailable"}` during database outages without exposing connection metadata or tracebacks.
+- **Operational Availability Window (`NFR-013`, `CON-12`):**
+  - Target service availability is **>= 99.0%** (target `>= 99.5%`) during campus weekday operating hours: **Monday–Friday, 07:30–17:00 `Asia/Manila` (`UTC+08:00`)**.
+  - Per `CON-12`, weekend overtime availability commitments are outside system scope.
+
+---
+
+## Authentication, Passcode Security & RA 10173 Data Privacy (`NFR-014`, `NFR-016`, `NFR-017`, `NFR-018`)
+
+- **Unified Dynamic Salted Passcodes (`NFR-014`, `FR-082`):**
+  - Across all four authenticated roles (`VPA`, `Unit Director`, `Unit Secretary or Supervisor`, and `Requester`), passcodes must be `8..128` characters and include at least **one letter**, **one digit**, and **one symbol**.
+  - All passcodes are salted and hashed via `core.auth.hash_passcode` (`django.contrib.auth.hashers.make_password`); plaintext passcodes are never stored or logged.
+  - Authenticated users can rotate their passcode at `/account/passcode/` with session cycle protection and atomic audit logging.
+- **Unified Login Cooldown (`NFR-017`):**
+  - Every failed login attempt across `/login/`, `/vpa/login/`, `/director/login/`, `/unit/login/`, and `/requester/login/` enforces a 5-second per-account cooldown returning HTTP `429` with `Retry-After` and an audit entry.
+- **RA 10173 Data Minimization & Immutability (`NFR-016`, `FR-041`):**
+  - VPA Unit Performance View (`/vpa/units/<id>/`, `FR-051`) exposes **0** requester/caller PII and **0** crew PII.
+  - Unit Director Monitoring Dashboard (`/director/`, `/director/units/<id>/`, `FR-080`) exposes **0** crew PII, and Phase 3 Triage (`/director/triage/`, `FR-076`) queries only operational routing fields.
+  - Hiding `DECLINED` requests and `DISCARDED` tasks on `/unit/` (`IF-013`, `FR-062`, `BR-32`) is strictly a UI query filter; 100% of `ServiceRequest` and `AuditLogEntry` records remain immutable (`on_delete=models.PROTECT` + database delete-prevention trigger).
+  - Read notifications older than 365 days are pruned via `uv run python manage.py prune_read_notifications` (`AS-12`).
+
+---
+
+## Data Schema Overview (`core/models.py` — SRS v3.1)
 
 | Model | Table | Purpose |
 | :--- | :--- | :--- |
 | `Office` | `office` | Requesting university offices/departments |
 | `Building` | `building` | Campus buildings with optional plumbing area (`A`, `B`, `None`) |
-| `UserAccount` | `user_account` | Standalone user accounts (`Requester`, `Unit Secretary or Supervisor`, `VPA`) |
-| `Unit` | `unit` | Maintenance units under the VPA with budget limits and intake form details |
-| `CrewMember` | `crew_member` | Maintenance personnel assigned to a unit (`Plumbing`, `Carpentry`, `General`) |
-| `ServiceRequest` | `service_request` | Submitted web/phone maintenance requests (`SR-YYYY-NNNNN`) |
-| `RequestPhoto` | `request_photo` | Supporting photo metadata (`JPG`/`PNG`, `1..5120` KB, Cloudinary URL) |
-| `Task` | `task` | Scheduled maintenance task (`1:1` with `ServiceRequest`) |
-| `TaskAssignment` | `task_assignment` | Links tasks to assigned/released `CrewMember` records |
-| `AuditLogEntry` | `audit_log_entry` | Immutable audit trail for state transitions and security events |
-| `Notification` | `notification` | In-app notifications tied to a user and service request |
+| `UserAccount` | `user_account` | Standalone accounts (`VPA`, `Unit Director`, `Unit Secretary or Supervisor`, `Requester`) with split `given_name`/`family_name` and RA 10173 `privacy_consent_at` |
+| `Unit` | `unit` | Service units (`Under Unit Director` active in V1, or `Other Units` logged/routed outside V1 scope) |
+| `CrewMember` | `crew_member` | Unit-scoped maintenance personnel (`given_name`, `family_name`, `maintenance_level` `1..4`, `Available` / `Occupied` / `On Leave`) |
+| `ServiceRequest` | `service_request` | Immutable web/phone service requests (`SR-YYYY-NNNNN`) with Phase 3 triage category, request type, layered SLA priority & `target_completion_at` |
+| `RequestPhoto` | `request_photo` | Optional supporting photo metadata (`JPG`/`PNG`, `1..5120` KB, Cloudinary HTTPS URL) |
+| `Task` | `task` | `1:1` task with layered SLA priority (`Red`/`Orange`/`Yellow`/`Blue`), `UTC+08:00` datetimes, `actual_duration_days`, `delay_days` & mandatory `1..5` star rating |
+| `TaskAssignment` | `task_assignment` | Links tasks to assigned/released `CrewMember` records with mandatory pull-out `release_reason` |
+| `AuditLogEntry` | `audit_log_entry` | Transactional, immutable audit trail formatted in `Asia/Manila` (`UTC+08:00`) |
+| `Notification` | `notification` | In-app notifications (`<= 200` chars) with 3× 60s completion retries and 1-year read retention |
 
-### Key Architectural Rules & Constraints
+### Database Check Constraints & Composite Indexes
 
-- **Immutability (`FR-041`, `BR-17`, `DR-009`):** Every `ForeignKey` and `OneToOneField` uses `on_delete=models.PROTECT`. Accounts and records are never hard-deleted (`UserAccount.is_active` is used for soft deactivation).
-- **Explicit Scope Exclusions:** No student accounts (`CON-04`), no inventory/procurement tables (`CON-05`), no QR feedback tables (`CON-06`), and no external auditor roles (`AS-07`).
-- **Database Check Constraints & Indexes:**
-  - `unit_budget_limit_non_negative`: `budget_limit >= 0.00`
+- **Check Constraints:**
   - `crew_maintenance_level_range`: `maintenance_level` in `1..4`
   - `request_photo_size_kb_range`: `file_size_kb` in `1..5120`
-  - `task_priority_level_range`: `priority_level` in `1..4`
-  - `task_estimated_cost_non_negative`: `estimated_total_cost >= 0.00`
+  - `task_priority_rank_range`: `priority_rank` in `1..4` (`Red=4`, `Orange=3`, `Yellow=2`, `Blue=1`)
   - `task_planned_end_after_start`: `planned_end >= planned_start`
-  - Indexes: `idx_sr_unit_status`, `idx_sr_requester_submitted`, and `idx_task_queue_priority`
+  - `task_satisfaction_rating_range`: `satisfaction_rating IS NULL OR satisfaction_rating IN (1..5)`
+- **Composite Indexes (`NFR-012` — `<= 3.0s` p95 at 5,000 records):**
+  - `idx_sr_unit_status_sub` on `ServiceRequest(unit, status, -submitted_at)`
+  - `idx_sr_status_triaged` on `ServiceRequest(status, -triaged_at)`
+  - `idx_sr_requester_submitted` on `ServiceRequest(requester, -submitted_at)`
+  - `idx_task_status_prio_start` on `Task(status, -priority_rank, planned_start)`
 
 ---
 
@@ -231,10 +211,9 @@ The database implements the **11-entity SRS schema** (`DR-001` through `DR-088`)
 | :--- | :--- |
 | `uv run python manage.py check` | Run Django system checks |
 | `uv run python manage.py tailwind build` | Compile and minify `assets/css/input.css` into `static/css/app.css` |
-| `uv run python manage.py tailwind watch` | Watch templates/JS and rebuild `static/css/app.css` during development |
 | `uv run python manage.py collectstatic --noinput` | Collect static assets into gitignored `staticfiles/` |
-| `uv run python manage.py preview` | Start local SQLite preview server with sample data (requires `DATABASE_URL` unset) |
-| `uv run python manage.py makemigrations core` | Generate new migrations for `core` |
+| `uv run python manage.py seed_initial_accounts` | Seed initial CPU offices, buildings, units, VPA, and Unit Director |
+| `uv run python manage.py prune_read_notifications` | Delete read notifications older than 365 days (`AS-12`, `NFR-016`) |
+| `uv run python manage.py preview` | Start local SQLite preview server with sample data (`DATABASE_URL` unset) |
 | `uv run python manage.py migrate` | Apply migrations to the configured database |
-| `uv run python manage.py showmigrations core` | Inspect applied migrations in `core` |
-| `uv run python manage.py test` | Run the test suite (uses isolated in-memory SQLite `:memory:`) |
+| `uv run python manage.py test` | Run the complete test suite (isolated in-memory SQLite `:memory:`) |

@@ -7,10 +7,11 @@ import logging
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
-from django.db.models import Case, CharField, Exists, OuterRef, Prefetch, ProtectedError, Q, QuerySet, Value, When
+from django.db.models import Case, CharField, Exists, F, OuterRef, Prefetch, ProtectedError, Q, QuerySet, Value, When
 from django.utils import timezone
 
 from core.models import CrewMember, NAME_VALIDATOR, PlumbingArea, Task, TaskAssignment, UserAccount
+from core.templatetags.ui import format_manila_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -212,10 +213,11 @@ def list_task_display_payload(
         released_at__isnull=True,
     )
     if normalized_crew:
-        assignment_exists = assignment_exists.filter(
-            Q(crew__given_name__icontains=normalized_crew)
-            | Q(crew__family_name__icontains=normalized_crew)
-        )
+        for token in normalized_crew.split():
+            assignment_exists = assignment_exists.filter(
+                Q(crew__given_name__icontains=token)
+                | Q(crew__family_name__icontains=token)
+            )
 
     tasks = (
         Task.objects.select_related("request")
@@ -228,6 +230,7 @@ def list_task_display_payload(
             "planned_end",
             "status",
             "request__request_number",
+            "request__target_completion_at",
         )
         .filter(
             request__unit_id=unit_id,
@@ -239,7 +242,12 @@ def list_task_display_payload(
         .prefetch_related(
             Prefetch("assignments", queryset=active_assignments, to_attr="active_assignments")
         )
-        .order_by("-priority_rank", "planned_start", "task_id")
+        .order_by(
+            "-priority_rank",
+            F("request__target_completion_at").asc(nulls_last=True),
+            "planned_start",
+            "task_id",
+        )
     )
     return [
         {
@@ -250,6 +258,8 @@ def list_task_display_payload(
             "priority_rank": task.priority_rank,
             "planned_start": timezone.localtime(task.planned_start, current_tz).isoformat(),
             "planned_end": timezone.localtime(task.planned_end, current_tz).isoformat(),
+            "planned_start_display": format_manila_datetime(task.planned_start),
+            "planned_end_display": format_manila_datetime(task.planned_end),
             "status": task.status,
             "is_overdue": task.planned_end < reference_now and task.status != Task.Status.FINISHED,
             "crew_names": sorted(

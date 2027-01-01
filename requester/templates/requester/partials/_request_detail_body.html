@@ -153,7 +153,7 @@
                     {% if service_request.task and service_request.task.status == "Confirmed" %}
                     <div>
                         <dt class="text-xs font-semibold uppercase tracking-wider text-cpu-muted">Satisfaction rating</dt>
-                        <dd class="mt-0.5 font-bold text-cpu-ink">{{ service_request.task.satisfaction_rating }}</dd>
+                        <dd class="mt-0.5 font-bold text-cpu-ink">{{ service_request.task.satisfaction_rating }} / 5 star{{ service_request.task.satisfaction_rating|pluralize }}</dd>
                     </div>
                     {% if service_request.task.confirmed_at %}
                     <div>
@@ -185,7 +185,7 @@
         <section class="rounded-3xl bg-white border border-cpu-gold/60 shadow-sm p-5 sm:p-6 space-y-5" id="confirm-completion" aria-labelledby="confirm-completion-heading">
             <div>
                 <h2 id="confirm-completion-heading" class="text-lg font-bold text-cpu-ink">Confirm completion and rate service</h2>
-                <p class="text-sm text-cpu-muted mt-1">Review the completed work, optionally rate the service, and confirm closure.</p>
+                <p class="text-sm text-cpu-muted mt-1">Select a required 1-to-5 star rating, optionally add written comments, and confirm closure.</p>
             </div>
             <form
                 class="flex flex-col gap-5"
@@ -200,24 +200,30 @@
                 @submit="submitting = true"
             >
                 {% csrf_token %}
-                <fieldset class="field"{% if confirmation_form.satisfaction_rating.errors %} data-invalid="true"{% endif %}>
-                    <legend class="text-sm font-bold text-cpu-ink">Satisfaction rating <span class="font-normal text-cpu-muted">(optional — defaults to Fair)</span></legend>
-                    <div class="chips">
+                <fieldset
+                    class="field"
+                    {% if confirmation_form.satisfaction_rating.errors %}data-invalid="true" aria-invalid="true" aria-describedby="id_satisfaction_rating_error"{% endif %}
+                >
+                    <legend class="text-sm font-bold text-cpu-ink">Star rating <span class="font-normal text-cpu-muted">(required — select 1 to 5 stars)</span></legend>
+                    <div class="chips" role="radiogroup" aria-label="Star rating from 1 to 5">
+                        {% with selected_rating=confirmation_form.satisfaction_rating.value|default_if_none:""|stringformat:"s" %}
                         {% for value, label in rating_choices %}
                         <label class="chip">
                             <input
                                 type="radio"
+                                id="id_satisfaction_rating_{{ value }}"
                                 name="satisfaction_rating"
                                 value="{{ value }}"
-                                {% if confirmation_form.satisfaction_rating.value == value %}checked{% endif %}
+                                {% if selected_rating == value|stringformat:"s" %}checked{% endif %}
                             >
                             <span class="min-h-[44px]">{{ label }}</span>
                         </label>
                         {% endfor %}
+                        {% endwith %}
                     </div>
-                    {% for error in confirmation_form.satisfaction_rating.errors %}
-                    <p class="field-error" role="alert">{{ error }}</p>
-                    {% endfor %}
+                    {% if confirmation_form.satisfaction_rating.errors %}
+                    <p id="id_satisfaction_rating_error" class="field-error" role="alert">{{ confirmation_form.satisfaction_rating.errors.0 }}</p>
+                    {% endif %}
                 </fieldset>
 
                 <div class="field" x-ref="fbWrap" @input="fbLen = $event.target.value.length"{% if confirmation_form.feedback.errors %} data-invalid="true"{% endif %}>

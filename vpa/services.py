@@ -22,9 +22,11 @@ from core.approvals import (
     RequesterApprovalError,
     RequesterRejectionError,
     TaskPriorityOverrideError,
+    UnitMonitoringTaskRow as UnitViewTaskRow,
     approve_escalated_request as shared_approve_escalated_request,
     approve_pending_requester,
     decline_escalated_request as shared_decline_escalated_request,
+    get_unit_monitoring_data,
     list_escalated_requests_for_level,
     list_pending_requester_registrations,
     override_open_task_priority,
@@ -347,111 +349,9 @@ def set_unit_active_status(
     return unit
 
 
-class UnitViewTaskRow(TypedDict):
-    """PII-free task row projection for VPA Performance View (FR-051, NFR-016)."""
-
-    task_id: int
-    request_id: int
-    request_number: str
-    description: str
-    priority_level: str
-    priority_rank: int
-    status: str
-    planned_start: object
-    planned_end: object
-    actual_start: object
-    actual_finish: object
-    delay_days: int | None
-    actual_duration_days: object
-    satisfaction_rating: int | None
-    request_status: str
-    submitted_at: object
-
-
 def get_vpa_unit_view_data(unit_id: int, *, limit: int = 50, offset: int = 0) -> dict[str, object] | None:
-    """Return PII-free monitoring metrics and rows for a Service Unit (FR-051, NFR-012, NFR-016)."""
-    unit = (
-        Unit.objects.only("unit_id", "name", "supervision_group", "is_active")
-        .filter(unit_id=unit_id)
-        .first()
-    )
-    if unit is None:
-        return None
-
-    request_counts = dict(
-        ServiceRequest.objects.filter(unit_id=unit_id)
-        .values_list("status")
-        .annotate(cnt=Count("request_id"))
-    )
-    task_qs = Task.objects.filter(request__unit_id=unit_id)
-    task_counts = dict(task_qs.values_list("status").annotate(cnt=Count("task_id")))
-    priority_counts = dict(task_qs.values_list("priority_level").annotate(cnt=Count("task_id")))
-    aggregates = task_qs.aggregate(
-        avg_delay_days=Avg("delay_days"),
-        avg_rating=Avg("satisfaction_rating"),
-    )
-
-    total_requests = sum(request_counts.values())
-    total_tasks = sum(task_counts.values())
-    rows: list[UnitViewTaskRow] = [
-        {
-            "task_id": row["task_id"],
-            "request_id": row["request_id"],
-            "request_number": row["request__request_number"],
-            "description": row["description"],
-            "priority_level": row["priority_level"],
-            "priority_rank": row["priority_rank"],
-            "status": row["status"],
-            "planned_start": row["planned_start"],
-            "planned_end": row["planned_end"],
-            "actual_start": row["actual_start"],
-            "actual_finish": row["actual_finish"],
-            "delay_days": row["delay_days"],
-            "actual_duration_days": row["actual_duration_days"],
-            "satisfaction_rating": row["satisfaction_rating"],
-            "request_status": row["request__status"],
-            "submitted_at": row["request__submitted_at"],
-        }
-        for row in task_qs.order_by("-priority_rank", "planned_start", "task_id").values(
-            "task_id",
-            "request_id",
-            "request__request_number",
-            "description",
-            "priority_level",
-            "priority_rank",
-            "status",
-            "planned_start",
-            "planned_end",
-            "actual_start",
-            "actual_finish",
-            "delay_days",
-            "actual_duration_days",
-            "satisfaction_rating",
-            "request__status",
-            "request__submitted_at",
-        )[offset : offset + limit]
-    ]
-
-    return {
-        "unit": unit,
-        "total_requests": total_requests,
-        "total_tasks": total_tasks,
-        "request_status_counts": [
-            {"status": status, "count": request_counts.get(status, 0)}
-            for status in ServiceRequest.Status.values
-        ],
-        "task_status_counts": [
-            {"status": status, "count": task_counts.get(status, 0)}
-            for status in Task.Status.values
-        ],
-        "priority_counts": [
-            {"priority": level, "count": priority_counts.get(level, 0)}
-            for level in PriorityLevel.values
-        ],
-        "avg_delay_days": aggregates["avg_delay_days"],
-        "avg_rating": aggregates["avg_rating"],
-        "tasks": rows,
-    }
+    """Return PII-free monitoring metrics and rows for a Service Unit via shared core monitoring service (FR-051, NFR-012, NFR-016)."""
+    return get_unit_monitoring_data(unit_id, limit=limit, offset=offset)
 
 
 def _get_unit_recipient(service_request: ServiceRequest) -> UserAccount | None:

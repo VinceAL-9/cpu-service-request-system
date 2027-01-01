@@ -1250,3 +1250,178 @@ class VPAApprovalsScreenTC187Tests(TestCase):
         self.assertNotIn("HiddenAffiliationV187", html)
         self.assertNotIn("SecretCrew", html)
         self.assertNotIn("TechnicianName", html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class VPAPerformanceViewTC186Tests(TestCase):
+    """TC-186 / FR-051: VPA Unit Performance View metrics, status/priority/delay/rating aggregations, and zero requester/crew PII."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Vpa#186!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.vpa = UserAccount.objects.create(
+            login_id="VPA-186",
+            given_name="Elena",
+            family_name="Mendoza",
+            passcode_hash=hashed,
+            role=UserAccount.Role.VPA,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup = UserAccount.objects.create(
+            login_id="SUP-186",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_pop = Unit.objects.create(
+            name="FMS Performance Unit 186",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.sup,
+        )
+        self.unit_empty = Unit.objects.create(
+            name="FMS Empty Unit 186",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Empty unit form.",
+            supervisor=self.sup,
+        )
+        self.sup.unit = self.unit_pop
+        self.sup.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Engineering")
+        self.building = Building.objects.create(name="Engineering Building")
+        self.requester = UserAccount.objects.create(
+            login_id="PII-REQID-186",
+            given_name="ConfidentialGiven",
+            family_name="ConfidentialFamily",
+            affiliation="ConfidentialAffiliation186",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("vpa:login"),
+            data={"login_id": self.vpa.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_empty_unit_and_populated_unit_metrics_with_zero_requester_caller_or_crew_pii(self) -> None:
+        from core.models import CrewMember, TaskAssignment
+        from vpa.services import get_vpa_unit_view_data
+
+        # 1) Empty unit renders zero counts cleanly
+        empty_resp = self.client.get(
+            reverse("vpa:unit_view", kwargs={"unit_id": self.unit_empty.unit_id}),
+            secure=True,
+        )
+        self.assertEqual(empty_resp.status_code, 200)
+        empty_html = empty_resp.content.decode("utf-8")
+        self.assertIn("No tasks recorded for this unit yet.", empty_html)
+
+        # 2) Populate requests, tasks, delays, 1..5 ratings, phone caller PII, and crew PII
+        crew = CrewMember.objects.create(
+            given_name="SecretCrewGiven",
+            family_name="SecretCrewFamily",
+            maintenance_level=4,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit_pop,
+        )
+        sr1 = ServiceRequest.objects.create(
+            request_number="SR-2026-18601",
+            source=ServiceRequest.Source.PHONE,
+            is_emergency=True,
+            caller_name="SecretPhoneCallerName",
+            caller_department="Engineering Deanery",
+            room_number="101",
+            details="Main riser pressure regulator replacement.",
+            status=ServiceRequest.Status.PROCESSED,
+            triage_priority=PriorityLevel.RED,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit_pop,
+        )
+        t1 = Task.objects.create(
+            description="Replace main pressure regulator valve.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 17, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 5, 12, 8, 0, tzinfo=MANILA_TZ),
+            actual_duration_days="1.00",
+            delay_days=2,
+            satisfaction_rating=5,
+            status=Task.Status.CONFIRMED,
+            request=sr1,
+        )
+        TaskAssignment.objects.create(task=t1, crew=crew)
+
+        sr2 = ServiceRequest.objects.create(
+            request_number="SR-2026-18602",
+            source=ServiceRequest.Source.WEB,
+            room_number="202",
+            details="Corridor luminaire rewiring.",
+            status=ServiceRequest.Status.PROCESSED,
+            triage_priority=PriorityLevel.ORANGE,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit_pop,
+        )
+        Task.objects.create(
+            description="Rewire corridor luminaire circuit.",
+            priority_level=PriorityLevel.ORANGE,
+            planned_start=datetime(2026, 5, 13, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 13, 17, 0, tzinfo=MANILA_TZ),
+            delay_days=0,
+            satisfaction_rating=3,
+            status=Task.Status.CONFIRMED,
+            request=sr2,
+        )
+
+        # Service dictionary check: zero PII keys in task projection
+        data = get_vpa_unit_view_data(self.unit_pop.unit_id)
+        assert data is not None
+        self.assertEqual(data["total_requests"], 2)
+        self.assertEqual(data["total_tasks"], 2)
+        self.assertEqual(data["delayed_tasks_count"], 1)
+        self.assertAlmostEqual(float(data["avg_delay_days"]), 1.0)  # type: ignore[arg-type]
+        self.assertAlmostEqual(float(data["avg_rating"]), 4.0)  # type: ignore[arg-type]
+        for row in data["tasks"]:  # type: ignore[union-attr]
+            for forbidden_key in ("requester", "caller_name", "crew", "crew_names", "estimated_total_cost", "urgency"):
+                self.assertNotIn(forbidden_key, row)
+
+        # HTTP HTML check: zero PII substrings anywhere in body
+        resp = self.client.get(
+            reverse("vpa:unit_view", kwargs={"unit_id": self.unit_pop.unit_id}),
+            secure=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn("SR-2026-18601", html)
+        self.assertIn("SR-2026-18602", html)
+        self.assertIn("4.0 / 5", html)
+        self.assertIn("5 / 5", html)
+        self.assertIn("UTC+08:00", html)
+        for pii in (
+            "ConfidentialGiven",
+            "ConfidentialFamily",
+            "PII-REQID-186",
+            "ConfidentialAffiliation186",
+            "SecretPhoneCallerName",
+            "SecretCrewGiven",
+            "SecretCrewFamily",
+        ):
+            self.assertNotIn(pii, html)
+        for retired in ("Budget limit", "Estimated cost", "Overtime"):
+            self.assertNotIn(retired, html)

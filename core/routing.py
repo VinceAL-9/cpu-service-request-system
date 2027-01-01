@@ -33,9 +33,25 @@ def generate_next_request_number(year: int) -> str:
 
 
 def list_director_triage_inbox() -> QuerySet[ServiceRequest]:
-    """Return SUBMITTED requests awaiting Unit Director Phase 3 triage (FR-059, FR-076)."""
+    """Return SUBMITTED requests awaiting Unit Director Phase 3 triage with operational fields only (FR-059, FR-076, NFR-016)."""
     return (
-        ServiceRequest.objects.select_related("requester", "office", "building")
+        ServiceRequest.objects.select_related("office", "building")
+        .only(
+            "request_id",
+            "request_number",
+            "details",
+            "room_number",
+            "job_type",
+            "work_category",
+            "other_category_text",
+            "is_emergency",
+            "status",
+            "submitted_at",
+            "office__office_id",
+            "office__name",
+            "building__building_id",
+            "building__name",
+        )
         .prefetch_related("photos")
         .filter(
             status=ServiceRequest.Status.SUBMITTED,

@@ -88,14 +88,32 @@ def _unit_for_display_token(token: str) -> Unit | None:
 
 @require_GET
 def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
-    """Render the public, read-only task monitor addressed by its unit's bearer token."""
+    """Render the public, read-only task monitor addressed by its unit's bearer token (FR-039, FR-040)."""
     unit = _unit_for_display_token(token)
     if unit is None:
         return plain_text_response("Task display link is invalid.", status=404, never_cache=True)
 
     today = timezone.localdate()
     now = timezone.now()
-    tasks = list_task_display_payload(unit.unit_id, today=today)
+    working_day = is_task_display_working_day(today)
+    status_filter = (request.GET.get("status") or "").strip()
+    crew_query = (request.GET.get("crew") or "").strip()
+    has_active_filter = bool(status_filter or crew_query)
+
+    all_tasks = list_task_display_payload(unit.unit_id, today=today, now=now)
+    tasks = (
+        list_task_display_payload(
+            unit.unit_id,
+            today=today,
+            status=status_filter or None,
+            crew_query=crew_query or None,
+            now=now,
+        )
+        if has_active_filter
+        else all_tasks
+    )
+    show_no_match = bool(working_day and has_active_filter and all_tasks and not tasks)
+
     response = render(
         request,
         "crew/task_display.html",
@@ -103,8 +121,13 @@ def task_display_view(request: HttpRequest, token: str) -> HttpResponse:
             "unit": unit,
             "token": token,
             "tasks": tasks,
+            "initial_tasks": all_tasks,
+            "active_status": status_filter,
+            "active_crew_query": crew_query,
+            "show_no_match": show_no_match,
+            "has_any_tasks": bool(all_tasks),
             "today": today.isoformat(),
-            "working_day": is_task_display_working_day(today),
+            "working_day": working_day,
             "updated_at": now.isoformat(),
             "updated_at_dt": now,
         },

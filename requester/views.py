@@ -226,7 +226,7 @@ def service_request_detail_view(request: HttpRequest, request_id: int) -> HttpRe
 @vary_on_headers("HX-Request")
 @role_required(UserAccount.Role.REQUESTER)
 def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
-    """IF-003 / FR-020 / UC-06: Confirm a Finished task with satisfaction rating (default Fair) and optional feedback."""
+    """IF-012 / FR-083 / UC-23: Confirm a Finished task with mandatory 1..5 integer star rating (no default) and optional feedback."""
     user: UserAccount = request.user_account  # type: ignore[attr-defined]
     form = TaskConfirmationForm(request.POST)
     form.is_valid()
@@ -271,10 +271,12 @@ def task_confirm_view(request: HttpRequest, request_id: int) -> HttpResponse:
             service_request=service_request,
             confirmation_form=form,
             error_message=exc.message,
+            oob_toast_message=exc.message if is_htmx(request) else "",
+            oob_toast_level="error",
             status=status_map.get(exc.error_code, 500),
         )
 
-    success_msg = f"Completion confirmed with rating '{task.satisfaction_rating}'."
+    success_msg = f"Completion confirmed with {task.satisfaction_rating}-star rating."
     if is_htmx(request):
         try:
             service_request = get_requester_service_request(

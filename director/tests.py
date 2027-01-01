@@ -1306,3 +1306,167 @@ class DirectorApprovalsScreenTC187Tests(TestCase):
         self.assertNotIn("PrivateName", html)
         self.assertNotIn("REQ-PII-187", html)
         self.assertNotIn("SecretAffiliation187", html)
+
+
+@override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
+class DirectorMonitoringDashboardTC215Tests(TestCase):
+    """TC-215 / FR-080: Unit Director Monitoring Dashboard (/director/ & /director/units/<id>/), Other Units summary, zero crew PII."""
+
+    def setUp(self) -> None:
+        cache.clear()
+        self.passcode = "Dir#215!Pass"
+        hashed = hash_passcode(self.passcode)
+        self.director = UserAccount.objects.create(
+            login_id="DIR-215",
+            given_name="Marco",
+            family_name="Reyes",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_DIRECTOR,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.sup = UserAccount.objects.create(
+            login_id="SUP-215",
+            given_name="Ramon",
+            family_name="Bautista",
+            passcode_hash=hashed,
+            role=UserAccount.Role.UNIT_STAFF,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+        )
+        self.unit_fms = Unit.objects.create(
+            name="FMS Supervised Unit 215",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="FMS form.",
+            supervisor=self.sup,
+        )
+        self.unit_empty = Unit.objects.create(
+            name="FMS Empty Supervised 215",
+            supervision_group=Unit.SupervisionGroup.UNDER_DIRECTOR,
+            request_form_details="Empty form.",
+            supervisor=self.sup,
+        )
+        self.unit_other = Unit.objects.create(
+            name="EMC Other Unit 215",
+            supervision_group=Unit.SupervisionGroup.OTHER_UNITS,
+            request_form_details="EMC form.",
+            supervisor=None,
+        )
+        self.sup.unit = self.unit_fms
+        self.sup.save(update_fields=["unit"])
+
+        self.office = Office.objects.create(name="College of Arts")
+        self.building = Building.objects.create(name="Roblee Hall")
+        self.requester = UserAccount.objects.create(
+            login_id="REQ-215",
+            given_name="PrivateReqGiven",
+            family_name="PrivateReqFamily",
+            passcode_hash=hashed,
+            role=UserAccount.Role.REQUESTER,
+            account_status=UserAccount.AccountStatus.ACTIVE,
+            is_active=True,
+            office=self.office,
+        )
+        self.client.post(
+            reverse("director:login"),
+            data={"login_id": self.director.login_id, "passcode": self.passcode},
+            secure=True,
+        )
+
+    def tearDown(self) -> None:
+        cache.clear()
+
+    def test_director_dashboard_and_unit_drilldown_kpis_other_units_empty_state_and_zero_crew_pii(self) -> None:
+        from core.models import CrewMember, TaskAssignment
+
+        # Empty unit drilldown renders cleanly
+        empty_resp = self.client.get(
+            reverse("director:unit_view", kwargs={"unit_id": self.unit_empty.unit_id}),
+            secure=True,
+        )
+        self.assertEqual(empty_resp.status_code, 200)
+        self.assertIn("No tasks recorded for this unit yet.", empty_resp.content.decode("utf-8"))
+
+        # Populate supervised FMS task + crew assignment + Other Units routed request
+        crew = CrewMember.objects.create(
+            given_name="ConfidentialCrewGiven",
+            family_name="ConfidentialCrewSurname",
+            maintenance_level=3,
+            status=CrewMember.Status.OCCUPIED,
+            unit=self.unit_fms,
+        )
+        sr_fms = ServiceRequest.objects.create(
+            request_number="SR-2026-21501",
+            source=ServiceRequest.Source.WEB,
+            room_number="105",
+            details="Repair lecture hall main breaker.",
+            status=ServiceRequest.Status.PROCESSED,
+            triage_priority=PriorityLevel.RED,
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit_fms,
+        )
+        t_fms = Task.objects.create(
+            description="Replace 100A lecture hall breaker.",
+            priority_level=PriorityLevel.RED,
+            planned_start=datetime(2026, 5, 11, 8, 0, tzinfo=MANILA_TZ),
+            planned_end=datetime(2026, 5, 11, 17, 0, tzinfo=MANILA_TZ),
+            actual_start=datetime(2026, 5, 11, 8, 30, tzinfo=MANILA_TZ),
+            actual_finish=datetime(2026, 5, 13, 8, 30, tzinfo=MANILA_TZ),
+            actual_duration_days="2.00",
+            delay_days=3,
+            satisfaction_rating=4,
+            status=Task.Status.CONFIRMED,
+            request=sr_fms,
+        )
+        TaskAssignment.objects.create(task=t_fms, crew=crew)
+
+        ServiceRequest.objects.create(
+            request_number="SR-2026-21502",
+            source=ServiceRequest.Source.WEB,
+            room_number="STUDIO",
+            details="Projector calibration routed to EMC.",
+            status=ServiceRequest.Status.ROUTED,
+            triage_priority=PriorityLevel.YELLOW,
+            other_unit_contact="EMC Lead",
+            office=self.office,
+            building=self.building,
+            requester=self.requester,
+            unit=self.unit_other,
+        )
+
+        dash_resp = self.client.get(reverse("director:dashboard"), secure=True)
+        self.assertEqual(dash_resp.status_code, 200)
+        dash_html = dash_resp.content.decode("utf-8")
+        self.assertIn("FMS Supervised Unit 215", dash_html)
+        self.assertIn("EMC Other Unit 215", dash_html)
+        self.assertIn("3.0", dash_html)
+        self.assertIn("4.0 / 5", dash_html)
+        self.assertNotIn("ConfidentialCrewGiven", dash_html)
+        self.assertNotIn("ConfidentialCrewSurname", dash_html)
+
+        unit_resp = self.client.get(
+            reverse("director:unit_view", kwargs={"unit_id": self.unit_fms.unit_id}),
+            secure=True,
+        )
+        self.assertEqual(unit_resp.status_code, 200)
+        unit_html = unit_resp.content.decode("utf-8")
+        self.assertIn("SR-2026-21501", unit_html)
+        self.assertIn("UTC+08:00", unit_html)
+        self.assertIn("4 / 5", unit_html)
+        self.assertNotIn("ConfidentialCrewGiven", unit_html)
+        self.assertNotIn("ConfidentialCrewSurname", unit_html)
+        self.assertNotIn("PrivateReqGiven", unit_html)
+        self.assertNotIn("PrivateReqFamily", unit_html)
+
+        # Unit Staff & Requester blocked with 403
+        for actor in (self.sup, self.requester):
+            self.client.logout()
+            self.client.post(
+                reverse("core:login"),
+                data={"login_id": actor.login_id, "passcode": self.passcode},
+                secure=True,
+            )
+            r = self.client.get(reverse("director:unit_view", kwargs={"unit_id": self.unit_fms.unit_id}), secure=True)
+            self.assertEqual(r.status_code, 403)

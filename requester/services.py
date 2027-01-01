@@ -842,26 +842,31 @@ def deny_finished_task(
                 )
 
                 unit = (
-                    Unit.objects.select_related("supervisor")
+                    Unit.objects.select_related("supervisor", "secretary")
                     .filter(unit_id=service_request.unit_id)
                     .first()
                     if service_request.unit_id is not None
                     else None
                 )
-                supervisor = unit.supervisor if unit is not None else None
-                if (
-                    supervisor is not None
-                    and supervisor.role == UserAccount.Role.UNIT_STAFF
-                    and supervisor.is_active
-                    and supervisor.account_status == UserAccount.AccountStatus.ACTIVE
-                ):
+                recipient: UserAccount | None = None
+                if unit is not None:
+                    for candidate in (unit.supervisor, unit.secretary):
+                        if (
+                            candidate is not None
+                            and candidate.role == UserAccount.Role.UNIT_STAFF
+                            and candidate.is_active
+                            and candidate.account_status == UserAccount.AccountStatus.ACTIVE
+                        ):
+                            recipient = candidate
+                            break
+                if recipient is not None:
                     Notification.objects.create(
                         message=_format_task_denied_notification_message(
                             request_number=service_request.request_number,
                             task_id=task.task_id,
                             denial_reason=normalized_reason,
                         ),
-                        user=supervisor,
+                        user=recipient,
                         request=service_request,
                     )
     except TaskDenialError:

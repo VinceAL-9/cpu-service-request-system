@@ -9,6 +9,7 @@ app_name = "core"
 
 urlpatterns = [
     path("", views.home_view, name="home"),
+    path("healthz/", views.healthz_view, name="healthz"),
     path("login/", views.login_view, name="login"),
     path("logout/", views.logout_view, name="logout"),
     path("account/passcode/", views.passcode_change_view, name="passcode_change"),
